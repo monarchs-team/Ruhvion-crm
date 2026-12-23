@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { Role } from "@prisma/client";
 import { prisma } from "./prisma";
-import { AppAction, AppModule, canPerform } from "./permissions";
+import { AppAction, AppModule, canPerform, hasCompanyWideBranchAccess } from "./permissions";
 import { verifySameOrigin } from "./security";
 
 export const SESSION_COOKIE_NAME = "ruvian_session";
@@ -46,6 +46,7 @@ export interface TenantContext {
   userId: string;
   userEmail: string;
   userName: string;
+  isSystemAdmin: boolean;
   companyId: string;
   companyName: string;
   companySlug: string;
@@ -53,6 +54,9 @@ export interface TenantContext {
   defaultTaxRate: number;
   country: string;
   role: Role;
+  allBranchesAccess: boolean;
+  allowedBranchIds: string[];
+  defaultBranchId: string | null;
   sessionId: string;
 }
 
@@ -130,14 +134,23 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
     if (session.userId !== uid || session.companyId !== cid) return null;
     if (!session.user.isActive || !session.company.isActive) return null;
 
-    const membership = await prisma.membership.findUnique({
-      where: {
-        companyId_userId: {
-          companyId: session.companyId,
-          userId: session.userId,
+    const [membership, defaultBranch] = await Promise.all([
+      prisma.membership.findUnique({
+        where: {
+          companyId_userId: {
+            companyId: session.companyId,
+            userId: session.userId,
+          },
         },
-      },
-    });
+        include: {
+          branchAssignments: { select: { branchId: true } },
+        },
+      }),
+      prisma.branch.findFirst({
+        where: { companyId: session.companyId, isDefault: true, isActive: true },
+        select: { id: true },
+      }),
+    ]);
 
     if (!membership || !membership.isActive) return null;
 
@@ -145,10 +158,17 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       return null;
     }
 
+    const allBranchesAccess = hasCompanyWideBranchAccess(
+      membership.role,
+      session.user.isSystemAdmin,
+      membership.allBranchesAccess,
+    );
+
     return {
       userId: session.user.id,
       userEmail: session.user.email,
       userName: session.user.fullName,
+      isSystemAdmin: session.user.isSystemAdmin,
       companyId: session.company.id,
       companyName: session.company.name,
       companySlug: session.company.slug,
@@ -156,6 +176,9 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       defaultTaxRate: Number(session.company.defaultTaxRate),
       country: session.company.country,
       role: membership.role,
+      allBranchesAccess,
+      allowedBranchIds: membership.branchAssignments.map((b) => b.branchId),
+      defaultBranchId: defaultBranch?.id ?? null,
       sessionId: session.id,
     };
   } catch {
@@ -191,7 +214,7 @@ export async function requireTenant(
     };
   }
 
-  if (allowedRoles && !allowedRoles.includes(ctx.role) && ctx.role !== Role.ADMIN) {
+  if (allowedRoles && !allowedRoles.includes(ctx.role) && ctx.role !== Role.ADMIN && ctx.role !== Role.SYSTEM_ADMIN) {
     return {
       error: NextResponse.json(
         { error: "Insufficient role permissions" },
@@ -210,6 +233,50 @@ export async function requireTenant(
   }
 
   return { ctx };
+}
+
+export function canAccessBranchRecord(
+  ctx: Pick<TenantContext, "allBranchesAccess" | "allowedBranchIds">,
+  recordBranchId: string | null | undefined,
+): boolean {
+  if (ctx.allBranchesAccess) return true;
+  if (!recordBranchId) return false;
+  return ctx.allowedBranchIds.includes(recordBranchId);
+}
+
+export function getBranchFilter(
+  ctx: Pick<TenantContext, "allBranchesAccess" | "allowedBranchIds">,
+  requestedBranchId?: string | null,
+): { where: Record<string, unknown> } | { error: NextResponse } {
+  if (ctx.allBranchesAccess) {
+    return { where: requestedBranchId ? { branchId: requestedBranchId } : {} };
+  }
+  if (requestedBranchId) {
+    if (!ctx.allowedBranchIds.includes(requestedBranchId)) {
+      return { error: NextResponse.json({ error: "Branch access denied" }, { status: 403 }) };
+    }
+    return { where: { branchId: requestedBranchId } };
+  }
+  return { where: { branchId: { in: ctx.allowedBranchIds } } };
+}
+
+export function resolveBranchIdForWrite(
+  ctx: Pick<TenantContext, "allBranchesAccess" | "allowedBranchIds" | "defaultBranchId">,
+  requestedBranchId?: string | null,
+): { branchId: string | null } | { error: NextResponse } {
+  if (ctx.allBranchesAccess) {
+    return { branchId: requestedBranchId || ctx.defaultBranchId || null };
+  }
+  if (requestedBranchId) {
+    if (!ctx.allowedBranchIds.includes(requestedBranchId)) {
+      return { error: NextResponse.json({ error: "Branch access denied" }, { status: 403 }) };
+    }
+    return { branchId: requestedBranchId };
+  }
+  if (ctx.allowedBranchIds.length === 0) {
+    return { error: NextResponse.json({ error: "No branch assigned to your account" }, { status: 403 }) };
+  }
+  return { branchId: ctx.allowedBranchIds[0] };
 }
 
 export async function nextDocNumber(companyId: string, docType: string, fallbackPrefix: string): Promise<string> {

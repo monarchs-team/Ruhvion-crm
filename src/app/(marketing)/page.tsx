@@ -38,7 +38,7 @@ export default function HomePage() {
               Run your entire company from <span className="text-brand-400">one unified workspace</span>.
             </h1>
             <p className="max-w-xl text-base text-slate-300 sm:text-lg">
-              Ruvian CRM brings CRM & Sales, Site Inspections, Estimations, BOQ/POQ, Projects, Finance, Procurement, Inventory, HR, and Analytics together — built for independent multi-company SaaS teams.
+              Ruhvian CRM brings CRM & Sales, Site Inspections, Estimations, BOQ/POQ, Projects, Finance, Procurement, Inventory, HR, and Analytics together — built for independent multi-company SaaS teams.
             </p>
             <div className="flex flex-wrap gap-3">
               <Link
@@ -68,7 +68,7 @@ export default function HomePage() {
                 <span className="h-2.5 w-2.5 rounded-full bg-rose-400" />
                 <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
                 <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-                <span className="ml-2 text-xs font-medium text-slate-400">ruvian.app / company-workspace</span>
+                <span className="ml-2 text-xs font-medium text-slate-400">ruhvian.app / company-workspace</span>
               </div>
               <span className="rounded-md bg-brand-500/20 px-2 py-0.5 text-[10px] font-bold text-brand-300">LIVE SAAS</span>
             </div>

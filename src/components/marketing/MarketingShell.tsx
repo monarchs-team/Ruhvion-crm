@@ -8,7 +8,7 @@ export function RuvianLogo({ dark = false }: { dark?: boolean }) {
         <Layers className="h-5 w-5" />
       </span>
       <span className={`text-lg font-extrabold tracking-tight ${dark ? "text-white" : "text-slate-900"}`}>
-        RUVIAN <span className={dark ? "text-brand-400" : "text-brand-600"}>CRM</span>
+        RUHVIAN <span className={dark ? "text-brand-400" : "text-brand-600"}>CRM</span>
       </span>
     </Link>
   );
@@ -78,7 +78,7 @@ export function MarketingFooter() {
         <div>
           <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Company</h4>
           <ul className="space-y-2 text-sm">
-            <li><Link href="/about" className="hover:text-white">About Ruvian</Link></li>
+            <li><Link href="/about" className="hover:text-white">About Ruhvian</Link></li>
             <li><Link href="/contact" className="hover:text-white">Contact Sales</Link></li>
           </ul>
         </div>
@@ -91,7 +91,7 @@ export function MarketingFooter() {
         </div>
       </div>
       <div className="border-t border-slate-800 py-5 text-center text-xs text-slate-500">
-        © {new Date().getFullYear()} Ruvian CRM. Multi-Tenant Business Management SaaS.
+        © {new Date().getFullYear()} Ruhvian CRM. Multi-Tenant Business Management SaaS.
       </div>
     </footer>
   );

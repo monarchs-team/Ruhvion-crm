@@ -5,8 +5,29 @@
 @layer base {
   html,
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
+    @apply bg-[#f0eee9] text-slate-900 antialiased transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Sunrow-style thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 113, 108, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 113, 108, 0.45);
 }
 
 @media print {
@@ -15,5 +36,6 @@
   }
   body {
     background: white !important;
+    color: black !important;
   }
 }

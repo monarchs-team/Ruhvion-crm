@@ -1,20 +1,23 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireTenant } from "@/lib/auth";
+import { getBranchFilter, requireTenant } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
 
 export async function GET(req: Request) {
-  const auth = await requireTenant(req);
+  const auth = await requireTenant(req, undefined, { module: "reports", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
+  const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
+  if ("error" in bf) return bf.error;
 
   try {
     const [enquiries, quotations, projects, invoices, purchaseBills, expenses, clients, vendors, payments, attendances, auditLogs] =
       await Promise.all([
-        prisma.enquiry.findMany({ where: { companyId }, orderBy: { enquiryDate: "desc" } }),
-        prisma.quotation.findMany({ where: { companyId }, orderBy: { quoteDate: "desc" } }),
+        prisma.enquiry.findMany({ where: { companyId, ...bf.where }, orderBy: { enquiryDate: "desc" } }),
+        prisma.quotation.findMany({ where: { companyId, ...bf.where }, orderBy: { quoteDate: "desc" } }),
         prisma.project.findMany({
-          where: { companyId },
+          where: { companyId, ...bf.where },
           include: {
             expenses: { select: { totalAmount: true } },
             purchaseBills: { select: { totalAmount: true } },

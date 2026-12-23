@@ -13,7 +13,16 @@ export async function GET() {
     include: { company: { select: { id: true, name: true, slug: true, currency: true, country: true } } },
   });
   return NextResponse.json({
-    user: { id: ctx.userId, email: ctx.userEmail, fullName: ctx.userName, role: ctx.role, roleTier: getRoleTier(ctx.role) },
+    user: {
+      id: ctx.userId,
+      email: ctx.userEmail,
+      fullName: ctx.userName,
+      isSystemAdmin: ctx.isSystemAdmin,
+      role: ctx.role,
+      roleTier: getRoleTier(ctx.role),
+      allBranchesAccess: ctx.allBranchesAccess,
+      allowedBranchIds: ctx.allowedBranchIds,
+    },
     permissions: buildPermissionMap(ctx.role),
     company: {
       id: ctx.companyId,
@@ -22,6 +31,7 @@ export async function GET() {
       currency: ctx.currency,
       defaultTaxRate: ctx.defaultTaxRate,
       country: ctx.country,
+      defaultBranchId: ctx.defaultBranchId,
     },
     companies: memberships.map((m) => ({ ...m.company, role: m.role })),
   });

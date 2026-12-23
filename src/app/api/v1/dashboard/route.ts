@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireTenant } from "@/lib/auth";
+import { getBranchFilter, requireTenant } from "@/lib/auth";
 import { handleApiError, num } from "@/lib/api";
 
 export async function GET(req: Request) {
-  const auth = await requireTenant(req);
+  const auth = await requireTenant(req, undefined, { module: "dashboard", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
+  const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
+  if ("error" in bf) return bf.error;
 
   try {
     const [
@@ -32,11 +35,11 @@ export async function GET(req: Request) {
       clientCount,
     ] = await Promise.all([
       prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, slug: true, currency: true, defaultTaxRate: true, trnNumber: true, logoUrl: true, onboardingDismissed: true, country: true, planTier: true } }),
-      prisma.enquiry.findMany({ where: { companyId }, select: { id: true, status: true, enquiryDate: true } }),
-      prisma.estimation.findMany({ where: { companyId }, select: { id: true, status: true, grandTotal: true } }),
-      prisma.quotation.findMany({ where: { companyId }, select: { id: true, grandTotal: true, approvalStatus: true, clientStage: true, quoteDate: true } }),
+      prisma.enquiry.findMany({ where: { companyId, ...bf.where }, select: { id: true, status: true, enquiryDate: true } }),
+      prisma.estimation.findMany({ where: { companyId, ...bf.where }, select: { id: true, status: true, grandTotal: true } }),
+      prisma.quotation.findMany({ where: { companyId, ...bf.where }, select: { id: true, grandTotal: true, approvalStatus: true, clientStage: true, quoteDate: true } }),
       prisma.project.findMany({
-        where: { companyId },
+        where: { companyId, ...bf.where },
         include: {
           expenses: { select: { totalAmount: true } },
           purchaseBills: { select: { totalAmount: true } },

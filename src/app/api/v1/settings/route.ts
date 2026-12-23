@@ -2,20 +2,32 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hashPassword, logAudit, requireTenant } from "@/lib/auth";
+import { canAccessBranchRecord, hashPassword, logAudit, requireTenant } from "@/lib/auth";
+import { canAssignRole, canManageWorkspaceUsers, isPlatformAdmin, resolveNewMembershipBranchPolicy, resolveRoleChangePolicy } from "@/lib/permissions";
 import { handleApiError, num } from "@/lib/api";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "settings", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
 
   try {
     const [company, branches, memberships, taxCodes, sequences, services, expenseHeaders, gradeCategories, termsTemplates] =
       await Promise.all([
         prisma.company.findUnique({ where: { id: companyId } }),
-        prisma.branch.findMany({ where: { companyId, isActive: true }, orderBy: { isDefault: "desc" } }),
-        prisma.membership.findMany({ where: { companyId }, include: { user: { select: { id: true, email: true, fullName: true, username: true, lastLoginAt: true, isActive: true } } }, orderBy: { createdAt: "asc" } }),
+        prisma.branch.findMany({
+          where: { companyId, isActive: true, ...(ctx.allBranchesAccess ? {} : { id: { in: ctx.allowedBranchIds } }) },
+          orderBy: { isDefault: "desc" },
+        }),
+        prisma.membership.findMany({
+          where: { companyId },
+          include: {
+            user: { select: { id: true, email: true, fullName: true, username: true, lastLoginAt: true, isActive: true, isSystemAdmin: true } },
+            branchAssignments: { select: { branchId: true, branch: { select: { id: true, name: true, code: true } } } },
+          },
+          orderBy: { createdAt: "asc" },
+        }),
         prisma.taxCode.findMany({ where: { companyId, isActive: true }, orderBy: { isDefault: "desc" } }),
         prisma.numberSequence.findMany({ where: { companyId }, orderBy: { docType: "asc" } }),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
@@ -27,7 +39,15 @@ export async function GET(req: Request) {
     return NextResponse.json({
       company: company ? { ...company, defaultTaxRate: num(company.defaultTaxRate) } : null,
       branches,
-      users: memberships.map((m) => ({ membershipId: m.id, role: m.role, ...m.user, isActive: m.isActive && m.user.isActive })),
+      users: memberships.map((m) => ({
+        membershipId: m.id,
+        role: m.role,
+        allBranchesAccess: m.allBranchesAccess,
+        branchIds: m.branchAssignments.map((b) => b.branchId),
+        branches: m.branchAssignments.map((b) => b.branch),
+        ...m.user,
+        isActive: m.isActive && m.user.isActive,
+      })),
       taxCodes: taxCodes.map((t) => ({ ...t, rate: num(t.rate) })),
       sequences,
       services: services.map((s) => ({ ...s, defaultRate: num(s.defaultRate) })),
@@ -49,14 +69,17 @@ export async function POST(req: Request) {
 
   try {
     if (entity === "branch") {
+      if (!ctx.allBranchesAccess) {
+        return NextResponse.json({ error: "Only company-wide admins can create new branches" }, { status: 403 });
+      }
       const data = z.object({ name: z.string().min(2), code: z.string().min(2).max(10), address: z.string().optional(), phone: z.string().optional() }).parse(body);
       const b = await prisma.branch.create({ data: { companyId: ctx.companyId, name: data.name, code: data.code.toUpperCase(), address: data.address || null, phone: data.phone || null } });
       return NextResponse.json(b, { status: 201 });
     }
 
     if (entity === "user") {
-      if (ctx.role !== Role.ADMIN) {
-        return NextResponse.json({ error: "Only ADMIN users can create or invite workspace users" }, { status: 403 });
+      if (!canManageWorkspaceUsers(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: "Only ADMIN, GENERAL_MANAGER, or BRANCH_ADMIN can create or invite workspace users" }, { status: 403 });
       }
       const data = z.object({
         fullName: z.string().min(2),
@@ -64,7 +87,32 @@ export async function POST(req: Request) {
         username: z.string().optional(),
         password: z.string().min(8),
         role: z.nativeEnum(Role).default(Role.STAFF),
+        allBranchesAccess: z.boolean().optional(),
+        branchIds: z.array(z.string()).optional(),
       }).parse(body);
+
+      if (!canAssignRole(ctx.role, ctx.isSystemAdmin, data.role)) {
+        return NextResponse.json({ error: `Your role (${ctx.role}) cannot assign role ${data.role}` }, { status: 403 });
+      }
+
+      const requestedBranchIds = data.branchIds ?? [];
+      const companyBranches = await prisma.branch.findMany({
+        where: { companyId: ctx.companyId, isActive: true },
+        select: { id: true },
+      });
+
+      const policy = resolveNewMembershipBranchPolicy({
+        targetRole: data.role,
+        requestedBranchIds,
+        explicitAllBranchesAccess: data.allBranchesAccess,
+        actorAllBranchesAccess: ctx.allBranchesAccess,
+        actorAllowedBranchIds: ctx.allowedBranchIds,
+        companyValidBranchIds: companyBranches.map((b) => b.id),
+      });
+
+      if (!policy.ok) {
+        return NextResponse.json({ error: policy.error }, { status: policy.status });
+      }
 
       const email = data.email.toLowerCase().trim();
       let user = await prisma.user.findUnique({ where: { email } });
@@ -74,11 +122,40 @@ export async function POST(req: Request) {
           data: { email, username: data.username || null, fullName: data.fullName, passwordHash },
         });
       }
-      const membership = await prisma.membership.upsert({
+
+      const existingMembership = await prisma.membership.findUnique({
         where: { companyId_userId: { companyId: ctx.companyId, userId: user.id } },
-        create: { companyId: ctx.companyId, userId: user.id, role: data.role },
-        update: { role: data.role, isActive: true },
       });
+
+      if (user.id === ctx.userId && !isPlatformAdmin(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: "Users cannot modify their own role or branch assignments" }, { status: 403 });
+      }
+
+      const membership = existingMembership
+        ? await prisma.membership.update({
+            where: { id: existingMembership.id },
+            data: {
+              role: data.role,
+              allBranchesAccess: data.allBranchesAccess !== undefined ? policy.allBranchesAccess : existingMembership.allBranchesAccess,
+              isActive: true,
+            },
+          })
+        : await prisma.membership.create({
+            data: {
+              companyId: ctx.companyId,
+              userId: user.id,
+              role: data.role,
+              allBranchesAccess: policy.allBranchesAccess,
+            },
+          });
+
+      if (policy.assignedBranchIds.length > 0) {
+        await prisma.membershipBranch.deleteMany({ where: { membershipId: membership.id } });
+        await prisma.membershipBranch.createMany({
+          data: policy.assignedBranchIds.map((branchId) => ({ membershipId: membership.id, branchId })),
+        });
+      }
+
       await logAudit(ctx.companyId, ctx.userId, "INVITE", "User", user.id, `Assigned ${user.email} as ${data.role}`);
       return NextResponse.json(membership, { status: 201 });
     }
@@ -153,6 +230,9 @@ export async function PATCH(req: Request) {
     }
 
     if (entity === "branch") {
+      if (!canAccessBranchRecord(ctx, String(body.id))) {
+        return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      }
       const updated = await prisma.branch.updateMany({
         where: { id: String(body.id), companyId: ctx.companyId },
         data: {
@@ -166,13 +246,61 @@ export async function PATCH(req: Request) {
     }
 
     if (entity === "user_role") {
-      if (ctx.role !== Role.ADMIN) return NextResponse.json({ error: "Only ADMIN can modify user roles" }, { status: 403 });
+      if (!canManageWorkspaceUsers(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: "Insufficient permissions to modify user roles" }, { status: 403 });
+      }
       const roleVal = z.nativeEnum(Role).parse(body.role);
-      const updated = await prisma.membership.updateMany({
-        where: { id: String(body.id), companyId: ctx.companyId },
-        data: { role: roleVal, isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined },
+
+      const [targetMembership, companyBranches] = await Promise.all([
+        prisma.membership.findFirst({
+          where: { id: String(body.id), companyId: ctx.companyId },
+          include: { branchAssignments: { select: { branchId: true } } },
+        }),
+        prisma.branch.findMany({
+          where: { companyId: ctx.companyId, isActive: true },
+          select: { id: true, isDefault: true },
+        }),
+      ]);
+      if (!targetMembership) return NextResponse.json({ error: "User membership not found" }, { status: 404 });
+
+      const policy = resolveRoleChangePolicy({
+        actorUserId: ctx.userId,
+        actorRole: ctx.role,
+        actorIsSystemAdmin: ctx.isSystemAdmin,
+        actorAllBranchesAccess: ctx.allBranchesAccess,
+        actorAllowedBranchIds: ctx.allowedBranchIds,
+        targetUserId: targetMembership.userId,
+        targetCurrentAllBranchesAccess: targetMembership.allBranchesAccess,
+        targetCurrentBranchIds: targetMembership.branchAssignments.map((b) => b.branchId),
+        newRole: roleVal,
+        requestedBranchIds: Array.isArray(body.branchIds) ? body.branchIds.map(String) : undefined,
+        explicitAllBranchesAccess: body.allBranchesAccess !== undefined ? Boolean(body.allBranchesAccess) : undefined,
+        companyValidBranchIds: companyBranches.map((b) => b.id),
+        defaultBranchId: companyBranches.find((b) => b.isDefault)?.id ?? ctx.defaultBranchId,
       });
-      if (updated.count === 0) return NextResponse.json({ error: "User membership not found" }, { status: 404 });
+
+      if (!policy.ok) {
+        return NextResponse.json({ error: policy.error }, { status: policy.status });
+      }
+
+      await prisma.membership.update({
+        where: { id: targetMembership.id },
+        data: {
+          role: roleVal,
+          allBranchesAccess: policy.allBranchesAccess,
+          isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
+        },
+      });
+
+      if (policy.shouldUpdateBranches) {
+        await prisma.membershipBranch.deleteMany({ where: { membershipId: targetMembership.id } });
+        if (policy.assignedBranchIds.length > 0) {
+          await prisma.membershipBranch.createMany({
+            data: policy.assignedBranchIds.map((branchId) => ({ membershipId: targetMembership.id, branchId })),
+          });
+        }
+      }
+
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Membership", String(body.id), `Changed role to ${roleVal}`);
       return NextResponse.json({ ok: true });
     }
@@ -255,13 +383,26 @@ export async function DELETE(req: Request) {
     if (entity === "branch") {
       const b = await prisma.branch.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!b || b.isDefault) return NextResponse.json({ error: "Default HQ branch cannot be archived" }, { status: 400 });
+      if (!canAccessBranchRecord(ctx, b.id)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       await prisma.branch.update({ where: { id: b.id }, data: { isActive: false } });
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     if (entity === "user") {
-      const m = await prisma.membership.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!canManageWorkspaceUsers(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: "Insufficient permissions to deactivate users" }, { status: 403 });
+      }
+      const m = await prisma.membership.findFirst({
+        where: { id, companyId: ctx.companyId },
+        include: { branchAssignments: { select: { branchId: true } } },
+      });
       if (!m) return NextResponse.json({ error: "User not found" }, { status: 404 });
       if (m.userId === ctx.userId) return NextResponse.json({ error: "You cannot deactivate your own admin account" }, { status: 400 });
+      if (!ctx.allBranchesAccess) {
+        const targetBranches = m.branchAssignments.map((b) => b.branchId);
+        if (m.allBranchesAccess || targetBranches.some((bid) => !ctx.allowedBranchIds.includes(bid))) {
+          return NextResponse.json({ error: "Branch Admin cannot deactivate users outside their permitted branches" }, { status: 403 });
+        }
+      }
       await prisma.membership.update({ where: { id: m.id }, data: { isActive: false } });
       await logAudit(ctx.companyId, ctx.userId, "ARCHIVE", "Membership", m.id, `Deactivated user membership ${m.id}`);
       return NextResponse.json({ ok: true, mode: "archived" });

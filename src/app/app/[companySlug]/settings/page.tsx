@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
+import { canManageWorkspaceUsers, isCompanyWideRole } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
@@ -28,6 +29,7 @@ export default function SettingsPage() {
   const canCreate = can("settings", "create");
   const canDelete = can("settings", "delete");
   const isAdmin = role === "ADMIN";
+  const canManageUsers = canManageWorkspaceUsers(role);
 
   const load = useCallback(async () => {
     const json = await apiFetch("/api/v1/settings");
@@ -187,7 +189,19 @@ export default function SettingsPage() {
               <h3 className="text-sm font-bold text-slate-900">Workspace Users & Role Permissions</h3>
               <p className="text-[11px] text-slate-500">ADMIN: full access + delete · MANAGER: edit + approve (no delete) · STAFF: daily create/edit (no approve/delete/settings)</p>
             </div>
-            {isAdmin && <Button size="sm" onClick={() => { setEditingId(null); setForm({ role: "STAFF" }); setModal("user"); }}><Plus className="h-3.5 w-3.5" /> Add User</Button>}
+            {canManageUsers && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  const defaultBranch = data.branches.find((b: any) => b.isDefault) || data.branches[0];
+                  setEditingId(null);
+                  setForm({ role: "STAFF", branchIds: defaultBranch ? [defaultBranch.id] : [] });
+                  setModal("user");
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> Add User
+              </Button>
+            )}
           </div>
           <table className="w-full text-left text-xs">
             <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Email</th><th className="py-2 pr-3">Role</th><th className="py-2 pr-3 whitespace-nowrap">Last Login</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
@@ -199,7 +213,7 @@ export default function SettingsPage() {
                   <td className="py-2.5 pr-3">
                     {isAdmin ? (
                       <select className="rounded border border-slate-200 px-2 py-1 text-[11px]" value={u.role} onChange={(e) => updateUserRole(u.membershipId, e.target.value)}>
-                        {["ADMIN", "MANAGER", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => <option key={r} value={r}>{r}</option>)}
+                        {["SYSTEM_ADMIN", "ADMIN", "BRANCH_ADMIN", "GENERAL_MANAGER", "MANAGER", "SITE_INSPECTOR", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => <option key={r} value={r}>{r}</option>)}
                       </select>
                     ) : <Badge label={u.role} />}
                   </td>
@@ -328,7 +342,39 @@ export default function SettingsPage() {
           <Field label="Full Name" required><Input required value={form.fullName || ""} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></Field>
           <Field label="Email" required><Input type="email" required value={form.email || ""} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
           <Field label="Temporary Password (min 8 chars)" required><Input type="password" minLength={8} required value={form.password || ""} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field>
-          <Field label="Role"><Select value={form.role || "STAFF"} onChange={(e) => setForm({ ...form, role: e.target.value })}>{["ADMIN", "MANAGER", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => <option key={r} value={r}>{r}</option>)}</Select></Field>
+          <Field label="Role">
+            <Select value={form.role || "STAFF"} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+              {["BRANCH_ADMIN", "SITE_INSPECTOR", "MANAGER", "GENERAL_MANAGER", "ADMIN", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </Select>
+          </Field>
+          {!isCompanyWideRole(form.role || "STAFF") && (
+            <Field label="Assigned Branches" required>
+              <div className="max-h-32 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2.5">
+                {data.branches.map((b: any) => {
+                  const selected: string[] = Array.isArray(form.branchIds) ? form.branchIds : [];
+                  const checked = selected.includes(b.id);
+                  return (
+                    <label key={b.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...selected, b.id]
+                            : selected.filter((id) => id !== b.id);
+                          setForm({ ...form, branchIds: next });
+                        }}
+                      />
+                      <span>{b.name} ({b.code})</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">Branch-restricted roles require at least one assigned branch.</p>
+            </Field>
+          )}
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Add User</Button></div>
         </form>
       </Modal>

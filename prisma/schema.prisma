@@ -12,8 +12,12 @@ datasource db {
 // ============================================================================
 
 enum Role {
+  SYSTEM_ADMIN
   ADMIN
+  BRANCH_ADMIN
+  GENERAL_MANAGER
   MANAGER
+  SITE_INSPECTOR
   STAFF
   SALES
   ENGINEER
@@ -93,6 +97,8 @@ model Company {
   payrollRuns           PayrollRun[]
   vehicles              Vehicle[]
   driverAssignments     DriverAssignment[]
+  approvalHistories     ApprovalHistory[]
+  workflowTransitions   WorkflowTransitionLog[]
 }
 
 model Branch {
@@ -108,6 +114,16 @@ model Branch {
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
+  membershipAssignments MembershipBranch[]
+  enquiries             Enquiry[]
+  inspections           SiteInspection[]
+  estimations           Estimation[]
+  boqs                  Boq[]
+  quotations            Quotation[]
+  projects              Project[]
+  approvalHistories     ApprovalHistory[]
+  workflowTransitions   WorkflowTransitionLog[]
+
   @@unique([companyId, code])
   @@index([companyId])
 }
@@ -117,34 +133,53 @@ model User {
   email        String    @unique
   username     String?
   fullName     String
-  passwordHash String
-  phone        String?
-  isActive     Boolean   @default(true)
-  lastLoginAt  DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  passwordHash  String
+  phone         String?
+  isSystemAdmin Boolean   @default(false)
+  isActive      Boolean   @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
-  memberships Membership[]
-  sessions    Session[]
-  auditLogs   AuditLog[]
+  memberships         Membership[]
+  sessions            Session[]
+  auditLogs           AuditLog[]
+  approvalHistories   ApprovalHistory[]
+  workflowTransitions WorkflowTransitionLog[]
 }
 
 model Membership {
-  id           String   @id @default(cuid())
-  companyId    String
-  userId       String
-  role         Role     @default(VIEWER)
-  extraAccess  Json?
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                String   @id @default(cuid())
+  companyId         String
+  userId            String
+  role              Role     @default(VIEWER)
+  allBranchesAccess Boolean  @default(true)
+  extraAccess       Json?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchAssignments MembershipBranch[]
 
   @@unique([companyId, userId])
   @@index([companyId])
   @@index([userId])
+}
+
+model MembershipBranch {
+  id           String   @id @default(cuid())
+  membershipId String
+  branchId     String
+  createdAt    DateTime @default(now())
+
+  membership Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  branch     Branch     @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([membershipId, branchId])
+  @@index([membershipId])
+  @@index([branchId])
 }
 
 model Session {
@@ -349,33 +384,39 @@ model Client {
 }
 
 model Enquiry {
-  id             String   @id @default(cuid())
-  companyId      String
-  inquiryNo      String
-  enquiryDate    DateTime @default(now())
-  clientType     String   @default("NEW_LEAD") // NEW_LEAD | EXISTING_CLIENT
-  clientId       String?
-  companyName    String
-  pocName        String
-  pocMobile      String
-  pocEmail       String?
-  sitePersonName String?
-  siteContactNo  String?
-  siteEmail      String?
-  location       String?
-  address        String?
-  mapUrl         String?
-  scopeOfWorks   String
-  inspectionDate DateTime?
-  leadSource     String?
-  loggedByName   String?
-  status         String   @default("RECEIVED")
-  // RECEIVED | INSPECTION_SCHEDULED | INSPECTION_COMPLETED | ESTIMATED | QUOTED | APPROVED | REJECTED | CONVERTED | CLOSED
-  lostReason     String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                 String    @id @default(cuid())
+  companyId          String
+  branchId           String?
+  inquiryNo          String
+  enquiryDate        DateTime  @default(now())
+  clientType         String    @default("NEW_LEAD") // NEW_LEAD | EXISTING_CLIENT
+  clientId           String?
+  companyName        String
+  pocName            String
+  pocMobile          String
+  pocEmail           String?
+  sitePersonName     String?
+  siteContactNo      String?
+  siteEmail          String?
+  location           String?
+  address            String?
+  mapUrl             String?
+  scopeOfWorks       String
+  inspectionDate     DateTime?
+  inspectionRequired Boolean   @default(true)
+  leadSource         String?
+  loggedByName       String?
+  status             String    @default("RECEIVED")
+  // RECEIVED | CLARIFICATION_REQUIRED | FINALIZED | INSPECTION_SCHEDULED | INSPECTION_COMPLETED | ESTIMATED | QUOTED | APPROVED | REJECTED | CONVERTED | CLOSED
+  isFinalized        Boolean   @default(false)
+  finalizedBy        String?
+  finalizedAt        DateTime?
+  lostReason         String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   company     Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch      Branch?          @relation(fields: [branchId], references: [id], onDelete: SetNull)
   client      Client?          @relation(fields: [clientId], references: [id], onDelete: SetNull)
   inspections SiteInspection[]
   estimations Estimation[]
@@ -386,6 +427,7 @@ model Enquiry {
 
   @@unique([companyId, inquiryNo])
   @@index([companyId, status])
+  @@index([companyId, branchId])
 }
 
 model Activity {
@@ -410,46 +452,57 @@ model Activity {
 }
 
 model SiteInspection {
-  id            String    @id @default(cuid())
-  companyId     String
-  enquiryId     String
-  inspectorName String
-  scheduledAt   DateTime
-  actualDate    DateTime?
-  findings      String?
-  notes         String?
-  status        String    @default("SCHEDULED") // SCHEDULED | COMPLETED | REPORT_CREATED | VERIFIED | REWORK_REQUIRED
-  verifiedBy    String?
-  verifiedAt    DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  companyId       String
+  branchId        String?
+  enquiryId       String
+  inspectorUserId String?
+  inspectorName   String
+  scheduledAt     DateTime
+  actualDate      DateTime?
+  findings        String?
+  notes           String?
+  status          String    @default("SCHEDULED") // SCHEDULED | COMPLETED | REPORT_CREATED | VERIFIED | REWORK_REQUIRED
+  verifiedBy      String?
+  verifiedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch  Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
   enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
 
   @@index([companyId, status])
+  @@index([companyId, branchId])
 }
 
 model Estimation {
-  id            String    @id @default(cuid())
-  companyId     String
-  estNo         String
-  enquiryId     String
-  companyName   String
-  version       Int       @default(1)
-  purchaseTotal Decimal   @default(0) @db.Decimal(14, 2)
-  labourTotal   Decimal   @default(0) @db.Decimal(14, 2)
-  overheadTotal Decimal   @default(0) @db.Decimal(14, 2)
-  miscTotal     Decimal   @default(0) @db.Decimal(14, 2)
-  grandTotal    Decimal   @default(0) @db.Decimal(14, 2)
-  status        String    @default("DRAFT") // DRAFT | SUBMITTED | APPROVED | REVISED | REJECTED
-  approvedBy    String?
-  approvedAt    DateTime?
-  notes         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id                String    @id @default(cuid())
+  companyId         String
+  branchId          String?
+  estNo             String
+  enquiryId         String
+  companyName       String
+  version           Int       @default(1)
+  purchaseTotal     Decimal   @default(0) @db.Decimal(14, 2)
+  labourTotal       Decimal   @default(0) @db.Decimal(14, 2)
+  overheadTotal     Decimal   @default(0) @db.Decimal(14, 2)
+  miscTotal         Decimal   @default(0) @db.Decimal(14, 2)
+  grandTotal        Decimal   @default(0) @db.Decimal(14, 2)
+  status            String    @default("DRAFT") // DRAFT | SUBMITTED | MANAGER_APPROVED | APPROVED | REVISED | REJECTED
+  managerApprovedBy String?
+  managerApprovedAt DateTime?
+  gmApprovedBy      String?
+  gmApprovedAt      DateTime?
+  approvedBy        String?
+  approvedAt        DateTime?
+  rejectionReason   String?
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   company    Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch     Branch?          @relation(fields: [branchId], references: [id], onDelete: SetNull)
   enquiry    Enquiry          @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
   lines      EstimationLine[]
   boqs       Boq[]
@@ -457,6 +510,7 @@ model Estimation {
 
   @@unique([companyId, estNo])
   @@index([companyId, status])
+  @@index([companyId, branchId])
 }
 
 model EstimationLine {
@@ -475,6 +529,7 @@ model EstimationLine {
 model Boq {
   id           String   @id @default(cuid())
   companyId    String
+  branchId     String?
   boqNo        String
   docType      String   @default("BOQ") // BOQ | POQ (kept distinct until business rules confirmed)
   enquiryId    String?
@@ -492,6 +547,7 @@ model Boq {
   updatedAt    DateTime @updatedAt
 
   company    Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch     Branch?     @relation(fields: [branchId], references: [id], onDelete: SetNull)
   enquiry    Enquiry?    @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
   estimation Estimation? @relation(fields: [estimationId], references: [id], onDelete: SetNull)
   quotation  Quotation?  @relation(fields: [quotationId], references: [id], onDelete: SetNull)
@@ -500,6 +556,7 @@ model Boq {
 
   @@unique([companyId, boqNo])
   @@index([companyId, docType])
+  @@index([companyId, branchId])
 }
 
 model BoqLine {
@@ -517,32 +574,38 @@ model BoqLine {
 }
 
 model Quotation {
-  id             String    @id @default(cuid())
-  companyId      String
-  quoteNo        String
-  revision       Int       @default(1)
-  enquiryId      String?
-  estimationId   String?
-  clientId       String?
-  companyName    String
-  quoteDate      DateTime  @default(now())
-  subtotal       Decimal   @default(0) @db.Decimal(14, 2)
-  taxRate        Decimal   @default(5.0) @db.Decimal(5, 2)
-  taxAmount      Decimal   @default(0) @db.Decimal(14, 2)
-  grandTotal     Decimal   @default(0) @db.Decimal(14, 2)
-  approvalStatus String    @default("DRAFT") // DRAFT | PENDING | APPROVED | REJECTED
-  clientStage    String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
-  clientPoNumber String?
-  clientPoUrl    String?
-  sentAt         DateTime?
-  confirmedAt    DateTime?
-  scopeIncludes  String?
-  scopeExcludes  String?
-  paymentTerms   String?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  companyId       String
+  branchId        String?
+  quoteNo         String
+  revision        Int       @default(1)
+  enquiryId       String?
+  estimationId    String?
+  clientId        String?
+  companyName     String
+  quoteDate       DateTime  @default(now())
+  subtotal        Decimal   @default(0) @db.Decimal(14, 2)
+  taxRate         Decimal   @default(5.0) @db.Decimal(5, 2)
+  taxAmount       Decimal   @default(0) @db.Decimal(14, 2)
+  grandTotal      Decimal   @default(0) @db.Decimal(14, 2)
+  approvalStatus  String    @default("DRAFT") // DRAFT | PENDING | APPROVED | REJECTED
+  approvedBy      String?
+  approvedByRole  Role?
+  approvedAt      DateTime?
+  rejectionReason String?
+  clientStage     String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
+  clientPoNumber  String?
+  clientPoUrl     String?
+  sentAt          DateTime?
+  confirmedAt     DateTime?
+  scopeIncludes   String?
+  scopeExcludes   String?
+  paymentTerms    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   company    Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch     Branch?         @relation(fields: [branchId], references: [id], onDelete: SetNull)
   enquiry    Enquiry?        @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
   estimation Estimation?     @relation(fields: [estimationId], references: [id], onDelete: SetNull)
   client     Client?         @relation(fields: [clientId], references: [id], onDelete: SetNull)
@@ -552,6 +615,53 @@ model Quotation {
 
   @@unique([companyId, quoteNo])
   @@index([companyId, approvalStatus, clientStage])
+  @@index([companyId, branchId])
+}
+
+model ApprovalHistory {
+  id              String   @id @default(cuid())
+  companyId       String
+  branchId        String?
+  entityType      String   // ESTIMATION | QUOTATION | ENQUIRY
+  entityId        String
+  revision        Int      @default(1)
+  stage           String   // MANAGER | GENERAL_MANAGER | QUOTATION_APPROVAL
+  decision        String   // APPROVED | REJECTED | REVISION_REQUESTED
+  approverId      String?
+  approverName    String
+  approverRole    Role
+  comments        String?
+  rejectionReason String?
+  decidedAt       DateTime @default(now())
+
+  company  Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch   Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  approver User?   @relation(fields: [approverId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, entityType, entityId])
+  @@index([companyId, decidedAt])
+}
+
+model WorkflowTransitionLog {
+  id          String   @id @default(cuid())
+  companyId   String
+  branchId    String?
+  entityType  String   // ENQUIRY | SITE_INSPECTON | BOQ | ESTIMATION | QUOTATION
+  entityId    String
+  fromStage   String?
+  toStage     String
+  changedById String?
+  changedBy   String
+  changedAt   DateTime @default(now())
+  reason      String?
+  comments    String?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch  Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  user    User?   @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, entityType, entityId])
+  @@index([companyId, changedAt])
 }
 
 model QuotationLine {
@@ -573,6 +683,7 @@ model QuotationLine {
 model Project {
   id          String    @id @default(cuid())
   companyId   String
+  branchId    String?
   projectCode String
   name        String
   jobType     String    @default("PROJECT") // PROJECT | JOBCARD | AMC
@@ -590,6 +701,7 @@ model Project {
   updatedAt   DateTime  @updatedAt
 
   company        Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch         Branch?               @relation(fields: [branchId], references: [id], onDelete: SetNull)
   client         Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
   quotation      Quotation?            @relation(fields: [quotationId], references: [id], onDelete: SetNull)
   boqs           Boq[]
@@ -607,6 +719,7 @@ model Project {
 
   @@unique([companyId, projectCode])
   @@index([companyId, status])
+  @@index([companyId, branchId])
 }
 
 model ProjectScheduleItem {

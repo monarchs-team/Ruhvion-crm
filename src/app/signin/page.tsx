@@ -36,7 +36,7 @@ export default function SignInPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-xl">
           <div className="mb-6 flex flex-col items-center text-center">
             <RuvianLogo />
-            <h1 className="mt-4 text-2xl font-extrabold text-slate-900">Sign in to Ruvian CRM</h1>
+            <h1 className="mt-4 text-2xl font-extrabold text-slate-900">Sign in to Ruhvian CRM</h1>
             <p className="mt-1 text-xs text-slate-500">Your email automatically opens your assigned company workspace.</p>
           </div>
 

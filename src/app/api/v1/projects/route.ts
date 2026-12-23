@@ -1,18 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { logAudit, nextDocNumber, requireTenant } from "@/lib/auth";
+import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
+  const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
+  if ("error" in bf) return bf.error;
 
   try {
     const [projects, workOrders, drawings, tasks, clients, employees] = await Promise.all([
       prisma.project.findMany({
-        where: { companyId },
+        where: { companyId, ...bf.where },
         include: {
           scheduleItems: { orderBy: { startDate: "asc" } },
           expenses: { select: { totalAmount: true } },
@@ -79,9 +82,12 @@ export async function POST(req: Request) {
       }).parse(body);
 
       const projectCode = await nextDocNumber(ctx.companyId, "PROJECT", "PRJ-");
+      const resolvedBranch = resolveBranchIdForWrite(ctx, body.branchId || null);
+      if ("error" in resolvedBranch) return resolvedBranch.error;
       const project = await prisma.project.create({
         data: {
           companyId: ctx.companyId,
+          branchId: resolvedBranch.branchId,
           projectCode,
           name: data.name,
           jobType: data.jobType,
@@ -245,6 +251,9 @@ export async function PATCH(req: Request) {
 
   try {
     if (entity === "project" || entity === "project_update") {
+      const existing = await prisma.project.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const data: Record<string, unknown> = {};
       if (body.name) data.name = String(body.name);
       if (body.jobType) data.jobType = String(body.jobType);
@@ -254,8 +263,7 @@ export async function PATCH(req: Request) {
       if (body.boqBudget !== undefined) data.boqBudget = num(body.boqBudget);
       if (body.status) data.status = String(body.status);
       if (body.progressPct !== undefined) data.progressPct = Math.min(100, Math.max(0, Number(body.progressPct)));
-      const updated = await prisma.project.updateMany({ where: { id, companyId: ctx.companyId }, data });
-      if (updated.count === 0) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      await prisma.project.update({ where: { id: existing.id }, data });
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Project", id, `Updated project ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -313,8 +321,10 @@ export async function DELETE(req: Request) {
 
   try {
     if (entity === "project") {
-      const del = await prisma.project.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      const existing = await prisma.project.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await prisma.project.delete({ where: { id: existing.id } });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Project", id, `Deleted project ${id}`);
       return NextResponse.json({ ok: true });
     }

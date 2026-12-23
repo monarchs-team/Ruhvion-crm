@@ -5,19 +5,22 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowRight,
   Briefcase,
+  Calendar as CalendarIcon,
   CheckCircle2,
   ClipboardCheck,
   DollarSign,
   Landmark,
   Receipt,
   RefreshCw,
+  Sparkles,
   TrendingUp,
   Users,
   X,
 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
-import { Badge, Button, Card, EmptyState, PageHeader } from "@/components/ui/primitives";
+import { Badge, Button, Card, EmptyState, KpiTile } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 interface DashboardData {
@@ -97,10 +100,15 @@ export default function DashboardPage() {
   }
 
   if (loading && !data) {
-    return <div className="p-8 text-center text-sm text-slate-500">Loading workspace dashboard...</div>;
+    return (
+      <div className="grid gap-4 lg:grid-cols-12">
+        <div className="h-56 animate-pulse rounded-3xl bg-white/60 lg:col-span-8 dark:bg-zinc-900/60" />
+        <div className="h-56 animate-pulse rounded-3xl bg-white/60 lg:col-span-4 dark:bg-zinc-900/60" />
+      </div>
+    );
   }
   if (error || !data) {
-    return <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700">{error || "Unable to load dashboard"}</div>;
+    return <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700">{error || "Unable to load dashboard"}</div>;
   }
 
   const cur = data.company.currency;
@@ -108,233 +116,513 @@ export default function DashboardPage() {
   const incompleteSteps = data.onboardingSteps.filter((s) => !s.done);
   const base = `/app/${companySlug}`;
 
-  const kpiCards = [
-    { label: "Open Enquiries / Pipeline", value: String(data.kpis.openEnquiries), sub: formatMoney(data.kpis.pipelineValue, cur), icon: TrendingUp, href: `${base}/crm`, tone: "text-brand-600 bg-brand-50" },
-    { label: "Pending Approvals", value: String(data.kpis.pendingApprovals), sub: "Quotes, estimates & leave", icon: ClipboardCheck, href: `${base}/crm`, tone: "text-amber-600 bg-amber-50" },
-    { label: "Active Projects", value: String(data.kpis.activeProjects), sub: `${data.kpis.totalProjects} total jobs`, icon: Briefcase, href: `${base}/projects`, tone: "text-indigo-600 bg-indigo-50" },
-    { label: "Revenue Billed", value: formatMoney(data.kpis.totalRevenueBilled, cur), sub: `${formatMoney(data.kpis.totalCollected, cur)} collected`, icon: Receipt, href: `${base}/finance`, tone: "text-emerald-600 bg-emerald-50" },
-    { label: "Pending Receivables", value: formatMoney(data.kpis.pendingReceivables, cur), sub: data.kpis.overdueReceivables > 0 ? `${formatMoney(data.kpis.overdueReceivables, cur)} overdue` : "No overdue invoices", icon: DollarSign, href: `${base}/finance`, tone: data.kpis.overdueReceivables > 0 ? "text-rose-600 bg-rose-50" : "text-slate-600 bg-slate-100" },
-    { label: "Cash & Bank Balance", value: formatMoney(data.kpis.cashAndBankBalance, cur), sub: `${data.accounts.length} active accounts`, icon: Landmark, href: `${base}/finance`, tone: "text-sky-600 bg-sky-50" },
-  ];
+  const now = new Date();
+  const hour = now.getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const formattedDate = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+
+  // Collection % for donut chart
+  const collectionPct =
+    data.kpis.totalRevenueBilled > 0
+      ? Math.min(100, Math.round((data.kpis.totalCollected / data.kpis.totalRevenueBilled) * 100))
+      : 100;
+
+  // Health score for dark teal Sunrow insight card
+  const healthScore = Math.max(
+    40,
+    Math.min(
+      98,
+      Math.round(
+        100 -
+          (data.kpis.overdueReceivables > 0 ? 15 : 0) -
+          Math.min(15, data.kpis.pendingApprovals * 3) -
+          (data.workforce.expiringDocs30d > 0 ? 5 : 0),
+      ),
+    ),
+  );
+
+  const keyInsight =
+    data.kpis.overdueReceivables > 0
+      ? `${formatMoney(data.kpis.overdueReceivables, cur)} in overdue invoices requires follow-up.`
+      : data.kpis.pendingApprovals > 0
+      ? `${data.kpis.pendingApprovals} pending approvals waiting in CRM & Workforce.`
+      : "Portfolio cashflow, approvals, and schedules are running smoothly.";
+
+  // Mini Calendar dates for current month
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const monthLabel = now.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const firstDayIdx = (new Date(year, month, 1).getDay() + 6) % 7; // Mon=0..Sun=6
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const todayDate = now.getDate();
+
+  const eventDays = new Set<number>();
+  for (const t of data.pendingTasks) {
+    if (t.dueDate) {
+      const d = new Date(t.dueDate);
+      if (d.getMonth() === month && d.getFullYear() === year) eventDays.add(d.getDate());
+    }
+  }
+  for (const a of data.pendingActivities) {
+    const d = new Date(a.dueDate);
+    if (d.getMonth() === month && d.getFullYear() === year) eventDays.add(d.getDate());
+  }
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title={`${data.company.name} — Dashboard`}
-        subtitle={`${data.company.country} · ${cur} · Default Tax ${data.company.defaultTaxRate}%`}
-        actions={
-          <Button variant="secondary" size="sm" onClick={load}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </Button>
-        }
-      />
-
-      {/* Non-blocking Onboarding Banner (replaces Star Fab's 29 bank redirects!) */}
+    <div className="space-y-4">
+      {/* Onboarding Checklist */}
       {!data.company.onboardingDismissed && incompleteSteps.length > 0 && (
-        <Card className="border-brand-200 bg-brand-50/60 p-4">
+        <Card className="border-emerald-200/80 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-brand-700">Workspace Setup Checklist</p>
-              <p className="mt-0.5 text-xs text-slate-600">All modules work right now using default Cash/Petty Cash accounts. Finish setup anytime:</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {data.onboardingSteps.map((s) => (
-                  <span
-                    key={s.key}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
-                      s.done ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-white text-slate-700"
+              <p className="text-sm font-bold text-slate-900 dark:text-stone-100">
+                Complete workspace setup ({data.onboardingSteps.length - incompleteSteps.length}/{data.onboardingSteps.length})
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {data.onboardingSteps.map((step) => (
+                  <Link
+                    key={step.key}
+                    href={`${base}/settings`}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                      step.done
+                        ? "bg-emerald-200/70 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200"
+                        : "bg-white/90 text-stone-700 border border-stone-200 hover:border-brand-400 dark:bg-zinc-900 dark:text-stone-300 dark:border-zinc-700"
                     }`}
                   >
-                    <CheckCircle2 className={`h-3.5 w-3.5 ${s.done ? "text-emerald-600" : "text-slate-300"}`} />
-                    {s.label}
-                  </span>
+                    <CheckCircle2 className={`h-3.5 w-3.5 ${step.done ? "text-emerald-600" : "text-stone-400"}`} />
+                    {step.label}
+                  </Link>
                 ))}
               </div>
             </div>
-            <button type="button" onClick={dismissOnboarding} className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700">
+            <button onClick={dismissOnboarding} className="rounded-full p-1 text-stone-500 hover:bg-white/70" title="Dismiss">
               <X className="h-4 w-4" />
             </button>
           </div>
         </Card>
       )}
 
-      {/* 6 Focused KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {kpiCards.map((k) => (
-          <Link key={k.label} href={k.href}>
-            <Card className="p-5 transition hover:border-brand-300 hover:shadow-md">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-500">{k.label}</p>
-                  <p className="mt-1.5 truncate text-2xl font-extrabold tracking-tight text-slate-900">{k.value}</p>
-                  <p className="mt-1 truncate text-xs text-slate-500">{k.sub}</p>
+      {/* Main Sunrow Asymmetric Grid */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* LEFT 8 COLUMNS */}
+        <div className="space-y-4 lg:col-span-8">
+          {/* Hero Greeting + Dark Teal Insight Card */}
+          <Card className="p-5 sm:p-6">
+            <div className="grid gap-5 md:grid-cols-12 md:items-center">
+              <div className="space-y-3 md:col-span-7">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 dark:text-zinc-400">
+                    <CalendarIcon className="h-3.5 w-3.5" /> {formattedDate}
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={load} title="Refresh workspace">
+                    <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                  </Button>
                 </div>
-                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${k.tone}`}>
-                  <k.icon className="h-5 w-5" />
-                </span>
+                <div>
+                  <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-stone-100">
+                    {greeting}, {data.company.name.split(" ")[0]}
+                  </h1>
+                  <p className="mt-1.5 text-sm text-stone-600 dark:text-zinc-400">
+                    {data.kpis.activeProjects} active projects, {data.kpis.pendingApprovals} pending approvals, and{" "}
+                    {data.kpis.openEnquiries} open enquiries in your pipeline.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" /> Live · {data.company.country}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
+                    Pipeline: {formatMoney(data.kpis.pipelineValue, cur)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
+                    {data.workforce.presentToday}/{data.workforce.totalEmployees} Staff On-Site
+                  </span>
+                </div>
+              </div>
+
+              {/* Sunrow Dark Forest Teal Insight Card */}
+              <div className="rounded-2xl bg-gradient-to-br from-[#0f2e2b] via-[#133834] to-[#0a211f] p-4 text-white shadow-lg md:col-span-5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200">
+                    <Sparkles className="h-3 w-3" /> Workspace Insights
+                  </span>
+                </div>
+                <div className="mt-4 flex items-center gap-4">
+                  <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
+                    <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
+                      <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="6" />
+                      <circle
+                        cx="32"
+                        cy="32"
+                        r="26"
+                        fill="none"
+                        stroke="#34d399"
+                        strokeWidth="6"
+                        strokeLinecap="round"
+                        strokeDasharray={`${(healthScore / 100) * 163.36} 163.36`}
+                      />
+                    </svg>
+                    <span className="absolute text-lg font-extrabold tabular-nums">{healthScore}</span>
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-white">Delivery Confidence</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-100/80">
+                      {healthScore >= 80 ? "Strong operational health across active jobs." : "Attention needed on overdue or pending items."}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 rounded-xl bg-white/10 px-3 py-2 text-[11px] text-emerald-50">
+                  <span className="font-bold text-emerald-300">Key insight:</span> {keyInsight}
+                </div>
+                <Link
+                  href={`${base}/reports`}
+                  className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/15 py-2 text-xs font-bold text-white transition hover:bg-white/25"
+                >
+                  View full reports <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            </div>
+          </Card>
+
+          {/* 6 Sunrow Soft Pastel KPI Tiles */}
+          <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+            <Link href={`${base}/crm`}>
+              <KpiTile
+                tone="mint"
+                label="Open Enquiries"
+                value={String(data.kpis.openEnquiries)}
+                sub={`${data.kpis.totalEnquiries} total`}
+                icon={TrendingUp}
+              />
+            </Link>
+            <Link href={`${base}/projects`}>
+              <KpiTile
+                tone="frost"
+                label="Active Projects"
+                value={String(data.kpis.activeProjects)}
+                sub={`${data.kpis.totalProjects} total jobs`}
+                icon={Briefcase}
+              />
+            </Link>
+            <Link href={`${base}/finance`}>
+              <KpiTile
+                tone={data.kpis.overdueReceivables > 0 ? "rose" : "frost"}
+                label="Receivables"
+                value={formatMoney(data.kpis.pendingReceivables, cur)}
+                sub={data.kpis.overdueReceivables > 0 ? `${formatMoney(data.kpis.overdueReceivables, cur)} overdue` : "No overdue"}
+                icon={DollarSign}
+              />
+            </Link>
+            <Link href={`${base}/finance`}>
+              <KpiTile
+                tone="frost"
+                label="Revenue Billed"
+                value={formatMoney(data.kpis.totalRevenueBilled, cur)}
+                sub={`${formatMoney(data.kpis.totalCollected, cur)} collected`}
+                icon={Receipt}
+              />
+            </Link>
+            <Link href={`${base}/crm`}>
+              <KpiTile
+                tone={data.kpis.pendingApprovals > 0 ? "amber" : "frost"}
+                label="Approvals"
+                value={String(data.kpis.pendingApprovals)}
+                sub="Quotes, est. & leave"
+                icon={ClipboardCheck}
+              />
+            </Link>
+            <Link href={`${base}/finance`}>
+              <KpiTile
+                tone="frost"
+                label="Cash & Bank"
+                value={formatMoney(data.kpis.cashAndBankBalance, cur)}
+                sub={`${data.accounts.length} accounts`}
+                icon={Landmark}
+              />
+            </Link>
+          </div>
+
+          {/* 3-Card Sunrow Analytics Row */}
+          <div className="grid gap-4 md:grid-cols-3">
+            {/* Collection & Spend Donut */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Collection Utilization</h2>
+                <Link href={`${base}/finance`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+                  Finance →
+                </Link>
+              </div>
+              <div className="my-4 flex justify-center">
+                <div className="relative flex h-32 w-32 items-center justify-center">
+                  <svg className="h-32 w-32 -rotate-90" viewBox="0 0 100 100">
+                    <circle cx="50" cy="50" r="38" fill="none" stroke="currentColor" className="text-stone-200 dark:text-zinc-800" strokeWidth="12" />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="38"
+                      fill="none"
+                      stroke="#0d9488"
+                      strokeWidth="12"
+                      strokeLinecap="round"
+                      strokeDasharray={`${(collectionPct / 100) * 238.76} 238.76`}
+                    />
+                  </svg>
+                  <div className="absolute text-center">
+                    <p className="text-xl font-extrabold tabular-nums text-slate-900 dark:text-stone-100">{collectionPct}%</p>
+                    <p className="text-[10px] font-medium text-stone-500 dark:text-zinc-400">collected</p>
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-stone-500 dark:text-zinc-400">Total Billed</span>
+                  <span className="font-bold tabular-nums">{formatMoney(data.kpis.totalRevenueBilled, cur)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-stone-500 dark:text-zinc-400">Collected</span>
+                  <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{formatMoney(data.kpis.totalCollected, cur)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-stone-500 dark:text-zinc-400">Operating Expenses</span>
+                  <span className="font-bold tabular-nums">{formatMoney(data.kpis.totalExpenses, cur)}</span>
+                </div>
               </div>
             </Card>
-          </Link>
-        ))}
-      </div>
 
-      {/* Pipeline + Financial Snapshot */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Enquiry Pipeline</h2>
-            <Link href={`${base}/crm`} className="text-xs font-semibold text-brand-600 hover:underline">Open CRM →</Link>
-          </div>
-          <div className="space-y-3">
-            {data.pipelineStages.map((s) => (
-              <div key={s.stage} className="space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="font-medium text-slate-700">{s.stage.replace(/_/g, " ")}</span>
-                  <span className="font-bold text-slate-900">{s.count}</span>
-                </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-brand-500 to-indigo-500"
-                    style={{ width: `${Math.max(s.count > 0 ? 10 : 0, (s.count / maxStage) * 100)}%` }}
-                  />
-                </div>
+            {/* Sales Pipeline Chart */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Sales Pipeline</h2>
+                <Link href={`${base}/crm`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+                  CRM →
+                </Link>
               </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card className="p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Accounts & Workforce Overview</h2>
-            <Link href={`${base}/finance`} className="text-xs font-semibold text-brand-600 hover:underline">View Finance →</Link>
-          </div>
-          <div className="space-y-2.5">
-            {data.accounts.map((a) => (
-              <div key={a.id} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs">
-                <div>
-                  <p className="font-semibold text-slate-800">{a.name}</p>
-                  <p className="text-[10px] text-slate-500">{a.accountType.replace(/_/g, " ")}</p>
-                </div>
-                <span className="font-bold text-slate-900">{formatMoney(a.currentBalance, a.currency)}</span>
-              </div>
-            ))}
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
-            <div className="rounded-lg bg-slate-50 p-2.5 text-center">
-              <Users className="mx-auto h-4 w-4 text-brand-600" />
-              <p className="mt-1 text-base font-bold text-slate-900">{data.workforce.totalEmployees}</p>
-              <p className="text-[10px] text-slate-500">Employees</p>
-            </div>
-            <div className="rounded-lg bg-emerald-50 p-2.5 text-center">
-              <p className="mt-1 text-base font-bold text-emerald-700">{data.workforce.presentToday}</p>
-              <p className="text-[10px] text-emerald-700">Present Today</p>
-            </div>
-            <div className="rounded-lg bg-amber-50 p-2.5 text-center">
-              <p className="mt-1 text-base font-bold text-amber-700">{data.workforce.pendingLeaves}</p>
-              <p className="text-[10px] text-amber-700">Leave Pending</p>
-            </div>
-            <div className="rounded-lg bg-rose-50 p-2.5 text-center">
-              <AlertTriangle className="mx-auto h-3.5 w-3.5 text-rose-600" />
-              <p className="text-base font-bold text-rose-700">{data.workforce.expiringDocs30d}</p>
-              <p className="text-[10px] text-rose-700">Docs Expiring</p>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Active Projects Progress Table */}
-      <Card className="p-5">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">Active Projects & Progress</h2>
-          <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-600 hover:underline">Manage Projects →</Link>
-        </div>
-        {data.projectSummaries.length === 0 ? (
-          <EmptyState title="No projects yet" description="Convert an approved quotation or create a project/jobcard." />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                  <th className="py-2 pr-3">Code</th>
-                  <th className="py-2 pr-3">Project / Job</th>
-                  <th className="py-2 pr-3">Client</th>
-                  <th className="py-2 pr-3">Quoted</th>
-                  <th className="py-2 pr-3">Actual Cost</th>
-                  <th className="py-2 pr-3">Progress</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.projectSummaries.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 pr-3 font-mono font-semibold text-brand-700">{p.projectCode}</td>
-                    <td className="py-2.5 pr-3 font-medium text-slate-900">{p.name}</td>
-                    <td className="py-2.5 pr-3 text-slate-600">{p.clientName}</td>
-                    <td className="py-2.5 pr-3 font-semibold text-slate-800">{formatMoney(p.quotedValue, cur)}</td>
-                    <td className="py-2.5 pr-3 text-slate-700">{formatMoney(p.actualCost, cur)}</td>
-                    <td className="py-2.5 pr-3">
-                      <div className="flex items-center gap-2">
-                        <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200">
-                          <div className="h-full rounded-full bg-brand-600" style={{ width: `${p.progressPct}%` }} />
-                        </div>
-                        <span className="font-semibold text-slate-700">{p.progressPct}%</span>
-                      </div>
-                    </td>
-                    <td className="py-2.5"><Badge status={p.status} /></td>
-                  </tr>
+              <div className="mt-4 space-y-2.5">
+                {data.pipelineStages.map((st) => (
+                  <div key={st.stage} className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="font-medium text-stone-600 dark:text-zinc-400">{st.stage.replace(/_/g, " ")}</span>
+                      <span className="font-bold tabular-nums text-slate-900 dark:text-stone-100">{st.count}</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-stone-100 dark:bg-zinc-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-brand-600 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${Math.max(st.count > 0 ? 10 : 0, (st.count / maxStage) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+              </div>
+            </Card>
 
-      {/* Pending Tasks / Follow-ups & Audit Feed */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="p-5">
-          <h2 className="mb-3 text-sm font-bold text-slate-900">Pending Tasks & Follow-ups</h2>
-          {data.pendingTasks.length === 0 && data.pendingActivities.length === 0 ? (
-            <EmptyState title="All caught up!" description="No pending tasks or follow-ups." />
-          ) : (
-            <div className="space-y-2">
-              {data.pendingTasks.map((t) => (
-                <div key={t.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-800">{t.title}</p>
-                    <p className="text-[10px] text-slate-500">Task · {t.project?.projectCode || "General"} · Due {formatDate(t.dueDate)}</p>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => toggleTask(t.id)}>Done</Button>
-                </div>
-              ))}
-              {data.pendingActivities.map((a) => (
-                <div key={a.id} className="flex items-center justify-between gap-3 rounded-lg border border-blue-100 bg-blue-50/40 px-3 py-2 text-xs">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-800">{a.title}</p>
-                    <p className="text-[10px] text-slate-500">{a.kind.replace(/_/g, " ")} · {a.client?.name || "Lead"} · Due {formatDate(a.dueDate)}</p>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => toggleActivity(a.id)}>Complete</Button>
-                </div>
+            {/* Site / Project Performance */}
+            <Card className="p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Project Performance</h2>
+                <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+                  View all →
+                </Link>
+              </div>
+              <div className="mt-3 space-y-2.5">
+                {data.projectSummaries.length === 0 ? (
+                  <EmptyState title="No active projects" />
+                ) : (
+                  data.projectSummaries.slice(0, 4).map((p) => {
+                    const overBudget = p.boqBudget > 0 && p.actualCost > p.boqBudget;
+                    return (
+                      <div key={p.id} className="rounded-xl border border-stone-200/70 bg-stone-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-800/50">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-900 dark:text-stone-100">{p.name}</p>
+                            <p className="truncate text-[10px] text-stone-500 dark:text-zinc-400">{p.projectCode} · {p.clientName}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-xs font-extrabold tabular-nums">{p.progressPct}%</p>
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                overBudget
+                                  ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                                  : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                              }`}
+                            >
+                              {overBudget ? "Over budget" : "On track"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </Card>
+          </div>
+        </div>
+
+        {/* RIGHT 4 COLUMNS (Sunrow Calendar + Tasks) */}
+        <div className="space-y-4 lg:col-span-4">
+          {/* Interactive Mini Calendar */}
+          <Card className="p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Calendar</h2>
+              <span className="text-xs font-semibold text-stone-500 dark:text-zinc-400">{monthLabel}</span>
+            </div>
+            <div className="mt-3 grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-stone-400">
+              {["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => (
+                <div key={d} className="py-1">{d}</div>
               ))}
             </div>
-          )}
+            <div className="grid grid-cols-7 gap-1 text-center text-xs">
+              {Array.from({ length: firstDayIdx }).map((_, idx) => (
+                <div key={`empty-${idx}`} />
+              ))}
+              {Array.from({ length: daysInMonth }).map((_, idx) => {
+                const day = idx + 1;
+                const isToday = day === todayDate;
+                const hasEvent = eventDays.has(day);
+                return (
+                  <div
+                    key={day}
+                    className={`relative flex h-8 flex-col items-center justify-center rounded-xl font-semibold tabular-nums ${
+                      isToday
+                        ? "bg-[#181b1a] text-white shadow-sm dark:bg-emerald-500 dark:text-zinc-950"
+                        : "text-stone-700 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    <span>{day}</span>
+                    {hasEvent && (
+                      <span className={`h-1 w-1 rounded-full ${isToday ? "bg-emerald-300" : "bg-brand-600"}`} />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Upcoming Pending Cheques / Deadlines */}
+            <div className="mt-4 border-t border-stone-200/70 pt-3 dark:border-zinc-800">
+              <p className="text-xs font-bold text-slate-900 dark:text-stone-100">
+                Upcoming & Cheques ({data.pendingCheques.length})
+              </p>
+              <div className="mt-2 space-y-1.5">
+                {data.pendingCheques.slice(0, 3).map((ch) => (
+                  <div key={ch.id} className="flex items-center justify-between text-xs">
+                    <span className="truncate text-stone-600 dark:text-zinc-400">
+                      <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      {ch.partyName} (#{ch.chequeNo})
+                    </span>
+                    <span className="font-bold tabular-nums">{formatMoney(ch.amount, cur)}</span>
+                  </div>
+                ))}
+                {data.pendingCheques.length === 0 && (
+                  <p className="text-xs text-stone-400">No pending PDC cheques.</p>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {/* My Tasks & Follow-ups */}
+          <Card className="p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">My Tasks & Follow-ups</h2>
+              <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+                View all →
+              </Link>
+            </div>
+            <div className="mt-3 space-y-2">
+              {data.pendingTasks.length === 0 && data.pendingActivities.length === 0 ? (
+                <EmptyState title="All caught up!" description="No pending tasks or follow-ups." />
+              ) : (
+                <>
+                  {data.pendingTasks.slice(0, 4).map((t) => (
+                    <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-stone-200/70 bg-stone-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-800/50">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900 dark:text-stone-100">{t.title}</p>
+                        <p className="text-[10px] text-stone-500 dark:text-zinc-400">
+                          {t.project?.projectCode || "General"} · {formatDate(t.dueDate)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge status={t.priority} />
+                        <Button size="sm" variant="secondary" onClick={() => toggleTask(t.id)}>
+                          Done
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                  {data.pendingActivities.slice(0, 3).map((a) => (
+                    <div key={a.id} className="flex items-center justify-between gap-2 rounded-xl border border-stone-200/70 bg-stone-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-800/50">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900 dark:text-stone-100">{a.title}</p>
+                        <p className="text-[10px] text-stone-500 dark:text-zinc-400">
+                          {a.client?.name || a.kind} · {formatDate(a.dueDate)}
+                        </p>
+                      </div>
+                      <Button size="sm" variant="secondary" onClick={() => toggleActivity(a.id)}>
+                        Done
+                      </Button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          </Card>
+        </div>
+      </div>
+
+      {/* Bottom Row: Cash Accounts + Workforce + Recent Audit Trail */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="p-5">
+          <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-stone-100">Cash & Bank Accounts</h2>
+          <div className="space-y-2">
+            {data.accounts.map((acc) => (
+              <div key={acc.id} className="flex items-center justify-between rounded-xl bg-stone-50/80 px-3 py-2 text-xs dark:bg-zinc-800/60">
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-stone-100">{acc.name}</p>
+                  <p className="text-[10px] text-stone-500 dark:text-zinc-400">{acc.accountType}</p>
+                </div>
+                <span className="font-extrabold tabular-nums">{formatMoney(acc.currentBalance, acc.currency)}</span>
+              </div>
+            ))}
+          </div>
         </Card>
 
         <Card className="p-5">
-          <h2 className="mb-3 text-sm font-bold text-slate-900">Recent Company Activity</h2>
-          {data.recentActivity.length === 0 ? (
-            <EmptyState title="No activity yet" />
-          ) : (
-            <div className="space-y-2.5">
-              {data.recentActivity.map((log) => (
-                <div key={log.id} className="flex items-start justify-between gap-3 border-b border-slate-100 pb-2 text-xs last:border-0">
-                  <div className="min-w-0">
-                    <p className="font-medium text-slate-800">{log.summary}</p>
-                    <p className="text-[10px] text-slate-500">{log.user?.fullName || "System"} · {log.entity} ({log.action})</p>
-                  </div>
-                  <span className="shrink-0 text-[10px] text-slate-400">{formatDate(log.createdAt)}</span>
-                </div>
-              ))}
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Workforce Snapshot</h2>
+            <Users className="h-4 w-4 text-stone-400" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="rounded-xl bg-emerald-50/80 p-3 dark:bg-emerald-950/40">
+              <p className="text-stone-500 dark:text-zinc-400">Active Staff</p>
+              <p className="mt-1 text-lg font-extrabold tabular-nums">{data.workforce.totalEmployees}</p>
             </div>
-          )}
+            <div className="rounded-xl bg-stone-50 p-3 dark:bg-zinc-800/60">
+              <p className="text-stone-500 dark:text-zinc-400">Present Today</p>
+              <p className="mt-1 text-lg font-extrabold tabular-nums">{data.workforce.presentToday}</p>
+            </div>
+            <div className="rounded-xl bg-amber-50/80 p-3 dark:bg-amber-950/40">
+              <p className="text-stone-500 dark:text-zinc-400">Pending Leaves</p>
+              <p className="mt-1 text-lg font-extrabold tabular-nums">{data.workforce.pendingLeaves}</p>
+            </div>
+            <div className="rounded-xl bg-rose-50/80 p-3 dark:bg-rose-950/40">
+              <p className="text-stone-500 dark:text-zinc-400">Expiring Visas</p>
+              <p className="mt-1 text-lg font-extrabold tabular-nums">{data.workforce.expiringDocs30d}</p>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-stone-100">Recent Audit Activity</h2>
+          <div className="space-y-2">
+            {data.recentActivity.slice(0, 5).map((log) => (
+              <div key={log.id} className="flex items-start justify-between gap-2 border-b border-stone-100 pb-2 text-xs last:border-0 dark:border-zinc-800">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-slate-800 dark:text-stone-200">{log.summary}</p>
+                  <p className="text-[10px] text-stone-400">{log.user?.fullName || "System"} · {log.action}</p>
+                </div>
+                <span className="shrink-0 text-[10px] text-stone-400">{formatDate(log.createdAt)}</span>
+              </div>
+            ))}
+          </div>
         </Card>
       </div>
     </div>

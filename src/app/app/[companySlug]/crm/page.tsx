@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { ArrowRightCircle, Check, Download, Pencil, Plus, Printer, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { downloadCsv, formatDate, formatMoney } from "@/lib/utils";
 
 type TabId = "enquiries" | "inspections" | "estimations" | "boq" | "quotations" | "clients" | "activities";
@@ -159,6 +159,34 @@ export default function CrmPage() {
       />
 
       <AlertBanner feedback={feedback} onClose={() => setFeedback(null)} />
+
+      {/* Sunrow Soft KPI Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiTile
+          tone="mint"
+          label="Enquiries"
+          value={String(data.enquiries.length)}
+          sub={`${data.enquiries.filter((e: any) => !["CLOSED", "REJECTED", "CONVERTED"].includes(e.status)).length} active in pipeline`}
+        />
+        <KpiTile
+          tone="frost"
+          label="Site Inspections"
+          value={String(data.inspections.length)}
+          sub={`${data.inspections.filter((i: any) => i.status === "VERIFIED").length} verified`}
+        />
+        <KpiTile
+          tone="amber"
+          label="Estimations"
+          value={String(data.estimations.length)}
+          sub={`${data.estimations.filter((e: any) => e.status === "SUBMITTED" || e.status === "MANAGER_APPROVED").length} pending approval`}
+        />
+        <KpiTile
+          tone="sky"
+          label="Quotations"
+          value={String(data.quotations.length)}
+          sub={`${data.quotations.filter((qt: any) => qt.clientStage === "CONFIRMED").length} confirmed`}
+        />
+      </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs

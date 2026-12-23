@@ -18,14 +18,17 @@ export function Button({
     <button
       {...props}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:cursor-not-allowed disabled:opacity-50",
-        size === "sm" && "px-2.5 py-1.5 text-xs",
-        size === "md" && "px-3.5 py-2 text-sm",
+        "inline-flex items-center justify-center gap-1.5 rounded-full font-semibold transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.98]",
+        size === "sm" && "px-3 py-1.5 text-xs",
+        size === "md" && "px-4 py-2 text-sm",
         size === "lg" && "px-5 py-2.5 text-sm",
-        variant === "primary" && "bg-brand-600 text-white shadow-sm hover:bg-brand-700",
-        variant === "secondary" && "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
+        variant === "primary" &&
+          "bg-[#181b1a] text-white shadow-sm hover:bg-zinc-800 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400",
+        variant === "secondary" &&
+          "border border-stone-200/90 bg-white/90 text-stone-700 shadow-xs hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-stone-200 dark:hover:bg-zinc-800",
         variant === "danger" && "bg-rose-600 text-white hover:bg-rose-700",
-        variant === "ghost" && "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+        variant === "ghost" &&
+          "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
         className,
       )}
     >
@@ -39,8 +42,8 @@ export function Badge({ status, label, className }: { status?: string; label?: s
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap",
-        status ? statusTone(status) : "bg-slate-100 text-slate-700 border-slate-200",
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap",
+        status ? statusTone(status) : "bg-stone-100 text-stone-700 border-stone-200 dark:bg-zinc-800 dark:text-stone-300 dark:border-zinc-700",
         className,
       )}
     >
@@ -51,8 +54,53 @@ export function Badge({ status, label, className }: { status?: string; label?: s
 
 export function Card({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("rounded-xl border border-slate-200 bg-white shadow-sm", className)}>
+    <div
+      className={cn(
+        "rounded-2xl border border-stone-200/80 bg-white/85 shadow-[0_2px_10px_-3px_rgba(24,27,26,0.05)] backdrop-blur-md transition-colors dark:border-zinc-800/90 dark:bg-zinc-900/80",
+        className,
+      )}
+    >
       {children}
+    </div>
+  );
+}
+
+export function KpiTile({
+  label,
+  value,
+  sub,
+  icon: Icon,
+  tone = "frost",
+  className,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  tone?: "mint" | "rose" | "amber" | "sky" | "frost";
+  className?: string;
+}) {
+  const toneClasses = {
+    mint: "border-emerald-200/70 bg-emerald-100/75 text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/45 dark:text-emerald-100",
+    rose: "border-rose-200/70 bg-rose-100/75 text-rose-950 dark:border-rose-900/60 dark:bg-rose-950/45 dark:text-rose-100",
+    amber: "border-amber-200/70 bg-amber-100/75 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/45 dark:text-amber-100",
+    sky: "border-sky-200/70 bg-sky-100/75 text-sky-950 dark:border-sky-900/60 dark:bg-sky-950/45 dark:text-sky-100",
+    frost: "border-stone-200/80 bg-white/85 text-slate-900 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-stone-100",
+  };
+  return (
+    <div
+      className={cn(
+        "rounded-2xl border p-4 shadow-[0_2px_8px_-3px_rgba(0,0,0,0.04)] backdrop-blur-md transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md",
+        toneClasses[tone],
+        className,
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold opacity-80">{label}</span>
+        {Icon && <Icon className="h-4 w-4 opacity-60 shrink-0" />}
+      </div>
+      <p className="mt-2.5 text-2xl font-extrabold tracking-tight tabular-nums">{value}</p>
+      {sub && <p className="mt-1 truncate text-[11px] font-medium opacity-75">{sub}</p>}
     </div>
   );
 }
@@ -67,8 +115,8 @@ export function Field({
   children: React.ReactNode;
 }) {
   return (
-    <label className="block space-y-1">
-      <span className="text-xs font-semibold text-slate-700">
+    <label className="block space-y-1.5">
+      <span className="text-xs font-semibold text-stone-700 dark:text-stone-300">
         {label} {required && <span className="text-rose-500">*</span>}
       </span>
       {children}
@@ -81,7 +129,7 @@ export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInp
     <input
       {...props}
       className={cn(
-        "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20",
+        "w-full rounded-xl border border-stone-200 bg-white/90 px-3.5 py-2 text-sm text-slate-900 placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-stone-100 dark:placeholder:text-zinc-500",
         className,
       )}
     />
@@ -93,7 +141,7 @@ export function Select({ className, children, ...props }: React.SelectHTMLAttrib
     <select
       {...props}
       className={cn(
-        "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20",
+        "w-full rounded-xl border border-stone-200 bg-white/90 px-3.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-stone-100",
         className,
       )}
     >
@@ -107,7 +155,7 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
     <textarea
       {...props}
       className={cn(
-        "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20",
+        "w-full rounded-xl border border-stone-200 bg-white/90 px-3.5 py-2 text-sm text-slate-900 placeholder:text-stone-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-stone-100 dark:placeholder:text-zinc-500",
         className,
       )}
     />
@@ -139,25 +187,28 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className={cn("w-full rounded-2xl bg-white shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col", maxWidth)}
+        className={cn(
+          "w-full rounded-3xl border border-stone-200/80 bg-white/95 shadow-2xl backdrop-blur-xl max-h-[90vh] flex flex-col dark:border-zinc-800 dark:bg-zinc-900/95",
+          maxWidth,
+        )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-base font-bold text-slate-900">{title}</h3>
+        <div className="flex items-center justify-between border-b border-stone-200/70 px-6 py-4 dark:border-zinc-800">
+          <h3 className="text-base font-bold text-slate-900 dark:text-stone-100">{title}</h3>
           <button
             type="button"
             aria-label="Close modal"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        <div className="overflow-y-auto p-6">{children}</div>
       </div>
     </div>
   );
@@ -173,7 +224,7 @@ export function Tabs({
   onChange: (id: string) => void;
 }) {
   return (
-    <div className="no-print flex flex-wrap gap-1 border-b border-slate-200 pb-0">
+    <div className="no-print inline-flex flex-wrap items-center gap-1 rounded-2xl border border-stone-200/80 bg-white/70 p-1 backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/70">
       {tabs.map((t) => {
         const isActive = t.id === active;
         return (
@@ -182,18 +233,20 @@ export function Tabs({
             type="button"
             onClick={() => onChange(t.id)}
             className={cn(
-              "inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-medium transition whitespace-nowrap",
+              "inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap",
               isActive
-                ? "border-brand-600 text-brand-700"
-                : "border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900",
+                ? "bg-[#181b1a] text-white shadow-sm dark:bg-white dark:text-zinc-900"
+                : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
             )}
           >
             {t.label}
             {t.count !== undefined && (
               <span
                 className={cn(
-                  "rounded-full px-1.5 py-0.5 text-[11px] font-semibold",
-                  isActive ? "bg-brand-100 text-brand-700" : "bg-slate-100 text-slate-600",
+                  "rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums",
+                  isActive
+                    ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900"
+                    : "bg-stone-200/80 text-stone-700 dark:bg-zinc-800 dark:text-stone-300",
                 )}
               >
                 {t.count}
@@ -208,9 +261,9 @@ export function Tabs({
 
 export function EmptyState({ title, description }: { title: string; description?: string }) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-10 text-center">
-      <p className="text-sm font-semibold text-slate-700">{title}</p>
-      {description && <p className="mt-1 text-xs text-slate-500">{description}</p>}
+    <div className="rounded-2xl border border-dashed border-stone-300 bg-stone-50/70 px-6 py-10 text-center dark:border-zinc-700 dark:bg-zinc-900/40">
+      <p className="text-sm font-semibold text-stone-700 dark:text-stone-300">{title}</p>
+      {description && <p className="mt-1 text-xs text-stone-500 dark:text-zinc-400">{description}</p>}
     </div>
   );
 }
@@ -225,10 +278,10 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900">{title}</h1>
-        {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-stone-100">{title}</h1>
+        {subtitle && <p className="mt-0.5 text-sm text-stone-500 dark:text-zinc-400">{subtitle}</p>}
       </div>
       {actions && <div className="no-print flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -255,7 +308,7 @@ export function ConfirmDialog({
   return (
     <Modal open={open} onClose={onCancel} title={title} maxWidth="max-w-md">
       <div className="space-y-4">
-        <p className="text-sm text-slate-600">{description}</p>
+        <p className="text-sm text-stone-600 dark:text-stone-300">{description}</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
@@ -281,14 +334,14 @@ export function AlertBanner({
     <div
       role="status"
       className={cn(
-        "flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs font-medium",
+        "flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-medium backdrop-blur-sm",
         feedback.type === "success"
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : "border-rose-200 bg-rose-50 text-rose-800",
+          ? "border-emerald-200 bg-emerald-50/90 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200"
+          : "border-rose-200 bg-rose-50/90 text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200",
       )}
     >
       <span>{feedback.text}</span>
-      <button type="button" aria-label="Dismiss message" onClick={onClose} className="rounded p-0.5 hover:bg-black/5">
+      <button type="button" aria-label="Dismiss message" onClick={onClose} className="rounded-full p-1 hover:bg-black/5">
         <X className="h-3.5 w-3.5" />
       </button>
     </div>
