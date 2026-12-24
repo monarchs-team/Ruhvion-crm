@@ -10,7 +10,7 @@ const urbanist = Urbanist({
 });
 
 export const metadata: Metadata = {
-  title: "RUHVIAN CRM — Multi-Company Business Management SaaS",
+  title: "RUHVION CRM — Multi-Company Business Management SaaS",
   description:
     "Unified cloud CRM, sales pipeline, project operations, finance, procurement, inventory, workforce and analytics platform for modern companies.",
 };

@@ -145,7 +145,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               </span>
               <div className="hidden sm:block">
                 <p className="text-sm font-extrabold leading-none tracking-tight text-slate-900 dark:text-stone-100">
-                  Ruhvian
+                  Ruhvion
                 </p>
                 <p className="mt-0.5 text-[10px] font-bold uppercase tracking-widest text-stone-500 dark:text-zinc-400">
                   Cloud ERP

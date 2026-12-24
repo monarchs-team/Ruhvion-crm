@@ -4,7 +4,7 @@ export default function AboutPage() {
   return (
     <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6 lg:px-8 space-y-8">
       <div>
-        <p className="text-xs font-bold uppercase tracking-widest text-brand-600">About Ruhvian CRM</p>
+        <p className="text-xs font-bold uppercase tracking-widest text-brand-600">About Ruhvion CRM</p>
         <h1 className="mt-2 text-3xl font-extrabold text-slate-900">Modern business software built from real operational workflows.</h1>
       </div>
       <div className="space-y-4 text-sm leading-relaxed text-slate-600">
@@ -12,7 +12,7 @@ export default function AboutPage() {
           Too many growing companies are forced to juggle spreadsheets, disconnected invoicing apps, outdated legacy ERPs, and chat threads just to track one project from enquiry to payment.
         </p>
         <p>
-          Ruhvian CRM was engineered to replace fragmented portals with a clean, multi-tenant cloud suite covering CRM & Sales, Site Inspections, Estimations, BOQ/POQ, Projects, Finance, Procurement, Inventory, Workforce, and Analytics — with strict company-level data isolation from day one.
+          Ruhvion CRM was engineered to replace fragmented portals with a clean, multi-tenant cloud suite covering CRM & Sales, Site Inspections, Estimations, BOQ/POQ, Projects, Finance, Procurement, Inventory, Workforce, and Analytics — with strict company-level data isolation from day one.
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-3">
