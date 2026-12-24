@@ -6,6 +6,7 @@ export function useTenantApi(companySlug: string) {
   const apiFetch = useCallback(
     async (url: string, init?: RequestInit) => {
       const res = await fetch(url, {
+        cache: "no-store",
         ...init,
         headers: {
           "Content-Type": "application/json",

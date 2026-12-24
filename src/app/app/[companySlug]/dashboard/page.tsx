@@ -203,9 +203,9 @@ export default function DashboardPage() {
       )}
 
       {/* Main Sunrow Asymmetric Grid */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      <div className="grid gap-4 lg:grid-cols-12 items-stretch">
         {/* LEFT 8 COLUMNS */}
-        <div className="space-y-4 lg:col-span-8">
+        <div className="flex flex-col gap-4 lg:col-span-8">
           {/* Hero Greeting + Dark Teal Insight Card */}
           <Card className="p-5 sm:p-6">
             <div className="grid gap-5 md:grid-cols-12 md:items-center">
@@ -285,9 +285,10 @@ export default function DashboardPage() {
           </Card>
 
           {/* 6 Sunrow Soft Pastel KPI Tiles */}
-          <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
-            <Link href={`${base}/crm`}>
+          <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 items-stretch">
+            <Link href={`${base}/crm`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone="mint"
                 label="Open Enquiries"
                 value={String(data.kpis.openEnquiries)}
@@ -295,8 +296,9 @@ export default function DashboardPage() {
                 icon={TrendingUp}
               />
             </Link>
-            <Link href={`${base}/projects`}>
+            <Link href={`${base}/projects`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone="frost"
                 label="Active Projects"
                 value={String(data.kpis.activeProjects)}
@@ -304,8 +306,9 @@ export default function DashboardPage() {
                 icon={Briefcase}
               />
             </Link>
-            <Link href={`${base}/finance`}>
+            <Link href={`${base}/finance`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone={data.kpis.overdueReceivables > 0 ? "rose" : "frost"}
                 label="Receivables"
                 value={formatMoney(data.kpis.pendingReceivables, cur)}
@@ -313,8 +316,9 @@ export default function DashboardPage() {
                 icon={DollarSign}
               />
             </Link>
-            <Link href={`${base}/finance`}>
+            <Link href={`${base}/finance`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone="frost"
                 label="Revenue Billed"
                 value={formatMoney(data.kpis.totalRevenueBilled, cur)}
@@ -322,8 +326,9 @@ export default function DashboardPage() {
                 icon={Receipt}
               />
             </Link>
-            <Link href={`${base}/crm`}>
+            <Link href={`${base}/crm`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone={data.kpis.pendingApprovals > 0 ? "amber" : "frost"}
                 label="Approvals"
                 value={String(data.kpis.pendingApprovals)}
@@ -331,8 +336,9 @@ export default function DashboardPage() {
                 icon={ClipboardCheck}
               />
             </Link>
-            <Link href={`${base}/finance`}>
+            <Link href={`${base}/finance`} className="block h-full">
               <KpiTile
+                className="h-full flex flex-col justify-between"
                 tone="frost"
                 label="Cash & Bank"
                 value={formatMoney(data.kpis.cashAndBankBalance, cur)}
@@ -343,9 +349,9 @@ export default function DashboardPage() {
           </div>
 
           {/* 3-Card Sunrow Analytics Row */}
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-3 flex-1 items-stretch">
             {/* Collection & Spend Donut */}
-            <Card className="p-5">
+            <Card className="p-5 flex flex-col justify-between h-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Collection Utilization</h2>
                 <Link href={`${base}/finance`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -390,7 +396,7 @@ export default function DashboardPage() {
             </Card>
 
             {/* Sales Pipeline Chart */}
-            <Card className="p-5">
+            <Card className="p-5 flex flex-col justify-between h-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Sales Pipeline</h2>
                 <Link href={`${base}/crm`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -416,7 +422,7 @@ export default function DashboardPage() {
             </Card>
 
             {/* Site / Project Performance */}
-            <Card className="p-5">
+            <Card className="p-5 flex flex-col h-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Project Performance</h2>
                 <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -459,7 +465,7 @@ export default function DashboardPage() {
         </div>
 
         {/* RIGHT 4 COLUMNS (Sunrow Calendar + Tasks) */}
-        <div className="space-y-4 lg:col-span-4">
+        <div className="flex flex-col gap-4 lg:col-span-4">
           {/* Interactive Mini Calendar */}
           <Card className="p-5">
             <div className="flex items-center justify-between">
@@ -520,7 +526,7 @@ export default function DashboardPage() {
           </Card>
 
           {/* My Tasks & Follow-ups */}
-          <Card className="p-5">
+          <Card className="p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">My Tasks & Follow-ups</h2>
               <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -569,8 +575,8 @@ export default function DashboardPage() {
       </div>
 
       {/* Bottom Row: Cash Accounts + Workforce + Recent Audit Trail */}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="p-5">
+      <div className="grid gap-4 lg:grid-cols-3 items-stretch">
+        <Card className="p-5 h-full">
           <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-stone-100">Cash & Bank Accounts</h2>
           <div className="space-y-2">
             {data.accounts.map((acc) => (
@@ -585,7 +591,7 @@ export default function DashboardPage() {
           </div>
         </Card>
 
-        <Card className="p-5">
+        <Card className="p-5 h-full">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Workforce Snapshot</h2>
             <Users className="h-4 w-4 text-stone-400" />
@@ -610,7 +616,7 @@ export default function DashboardPage() {
           </div>
         </Card>
 
-        <Card className="p-5">
+        <Card className="p-5 h-full">
           <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-stone-100">Recent Audit Activity</h2>
           <div className="space-y-2">
             {data.recentActivity.slice(0, 5).map((log) => (

@@ -69,6 +69,8 @@ model Company {
   gradeCategories       GradeCategory[]
   termsTemplates        TermsTemplate[]
   clients               Client[]
+  leads                 Lead[]
+  mailConfigs           MailIntegrationConfig[]
   enquiries             Enquiry[]
   activities            Activity[]
   inspections           SiteInspection[]
@@ -351,6 +353,67 @@ model TermsTemplate {
 // 3. CRM & SALES
 // ============================================================================
 
+model MailIntegrationConfig {
+  id              String    @id @default(cuid())
+  companyId       String
+  provider        String    @default("GMAIL") // GMAIL | OUTLOOK | ZOHO | CUSTOM
+  host            String
+  port            Int       @default(993)
+  secure          Boolean   @default(true)
+  username        String
+  password        String
+  mailbox         String    @default("INBOX")
+  syncIntervalMin Int       @default(60)
+  autoSyncEnabled Boolean   @default(true)
+  lastSyncAt      DateTime?
+  lastSyncStatus  String?   // OK | ERROR
+  lastSyncError   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId])
+}
+
+model Lead {
+  id              String    @id @default(cuid())
+  companyId       String
+  branchId        String?
+  leadNo          String
+  source          String    @default("EMAIL") // EMAIL | MANUAL
+  messageId       String?
+  threadId        String?
+  senderEmail     String?
+  senderName      String?
+  subject         String?
+  bodyPreview     String?
+  companyName     String?
+  pocName         String?
+  pocMobile       String?
+  pocEmail        String?
+  location        String?
+  scopeOfWorks    String?
+  attachmentNames String?
+  status          String    @default("NEW") // NEW | CONFIRMED | HOLD | CLOSED
+  holdReason      String?
+  closeReason     String?
+  missingFields   String?
+  enquiryId       String?   @unique
+  receivedAt      DateTime  @default(now())
+  reviewedBy      String?
+  reviewedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enquiry Enquiry? @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, leadNo])
+  @@unique([companyId, messageId])
+  @@index([companyId, status])
+}
+
 model Client {
   id              String         @id @default(cuid())
   companyId       String
@@ -364,8 +427,9 @@ model Client {
   gradeCategoryId String?
   creditLimit     Decimal        @default(0) @db.Decimal(14, 2)
   creditDays      Int            @default(30)
-  oldBalance      Decimal        @default(0) @db.Decimal(14, 2)
-  createdByName   String?
+  oldBalance       Decimal        @default(0) @db.Decimal(14, 2)
+  registrationDate DateTime?
+  createdByName    String?
   isActive        Boolean        @default(true)
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
@@ -402,9 +466,15 @@ model Enquiry {
   address            String?
   mapUrl             String?
   scopeOfWorks       String
+  projectTitle       String?
+  referenceDrawingNo String?
+  deadlineDate       DateTime?
   inspectionDate     DateTime?
   inspectionRequired Boolean   @default(true)
+  deferredReason     String?
   leadSource         String?
+  attachmentNames    String?
+  remarks            String?
   loggedByName       String?
   status             String    @default("RECEIVED")
   // RECEIVED | CLARIFICATION_REQUIRED | FINALIZED | INSPECTION_SCHEDULED | INSPECTION_COMPLETED | ESTIMATED | QUOTED | APPROVED | REJECTED | CONVERTED | CLOSED
@@ -412,14 +482,17 @@ model Enquiry {
   finalizedBy        String?
   finalizedAt        DateTime?
   lostReason         String?
+  missingFields      String?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
   company     Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   branch      Branch?          @relation(fields: [branchId], references: [id], onDelete: SetNull)
   client      Client?          @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  inspections SiteInspection[]
-  estimations Estimation[]
+  lead        Lead?
+  inspections    SiteInspection[]
+  clarifications EnquiryClarification[]
+  estimations    Estimation[]
   boqs        Boq[]
   quotations  Quotation[]
   drawings    Drawing[]
@@ -428,6 +501,26 @@ model Enquiry {
   @@unique([companyId, inquiryNo])
   @@index([companyId, status])
   @@index([companyId, branchId])
+}
+
+model EnquiryClarification {
+  id         String    @id @default(cuid())
+  companyId  String
+  enquiryId  String
+  question   String
+  recipient  String?
+  channel    String    @default("EMAIL") // EMAIL | PHONE
+  status     String    @default("OPEN")  // OPEN | RESOLVED
+  answer     String?
+  evidence   String?
+  sentAt     DateTime  @default(now())
+  resolvedBy String?
+  resolvedAt DateTime?
+
+  enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, enquiryId])
+  @@index([enquiryId, status])
 }
 
 model Activity {
@@ -459,9 +552,22 @@ model SiteInspection {
   inspectorUserId String?
   inspectorName   String
   scheduledAt     DateTime
-  actualDate      DateTime?
-  findings        String?
-  notes           String?
+  actualDate           DateTime?
+  measurements         String?
+  siteConditions       String?
+  requirements         String?
+  voiceNotesTranscript String?
+  rescheduleReason     String?
+  attachmentNames      String?
+  reportPdfName        String?
+  reportEmailSubject   String?
+  reportSentAt         DateTime?
+  clientConfirmedScope String?
+  clientConfirmMethod  String?
+  clientConfirmNotes   String?
+  clientConfirmedAt    DateTime?
+  findings             String?
+  notes                String?
   status          String    @default("SCHEDULED") // SCHEDULED | COMPLETED | REPORT_CREATED | VERIFIED | REWORK_REQUIRED
   verifiedBy      String?
   verifiedAt      DateTime?
@@ -483,12 +589,27 @@ model Estimation {
   estNo             String
   enquiryId         String
   companyName       String
-  version           Int       @default(1)
-  purchaseTotal     Decimal   @default(0) @db.Decimal(14, 2)
-  labourTotal       Decimal   @default(0) @db.Decimal(14, 2)
-  overheadTotal     Decimal   @default(0) @db.Decimal(14, 2)
-  miscTotal         Decimal   @default(0) @db.Decimal(14, 2)
-  grandTotal        Decimal   @default(0) @db.Decimal(14, 2)
+  version              Int       @default(1)
+  projectDurationValue Int?
+  projectDurationUnit  String?   @default("DAYS")
+  currency             String    @default("AED")
+  scopeSummary         String?
+  assumptions          String?
+  purchaseTotal        Decimal   @default(0) @db.Decimal(14, 2)
+  labourTotal          Decimal   @default(0) @db.Decimal(14, 2)
+  overheadTotal        Decimal   @default(0) @db.Decimal(14, 2)
+  miscTotal            Decimal   @default(0) @db.Decimal(14, 2)
+  grandTotal           Decimal   @default(0) @db.Decimal(14, 2)
+  profitMarkupPct      Decimal   @default(35) @db.Decimal(5, 2)
+  provisionRatePct     Decimal   @default(9) @db.Decimal(5, 2)
+  commissionPct        Decimal   @default(0) @db.Decimal(5, 2)
+  negotiationMode      String    @default("NONE") // NONE | ADD | SUBTRACT | DISCOUNT_PCT
+  negotiationValue     Decimal   @default(0) @db.Decimal(14, 2)
+  estimatedProfit      Decimal   @default(0) @db.Decimal(14, 2)
+  internalProvision    Decimal   @default(0) @db.Decimal(14, 2)
+  commercialFloor      Decimal   @default(0) @db.Decimal(14, 2)
+  proposedQuoteValue   Decimal   @default(0) @db.Decimal(14, 2)
+  negotiableBuffer     Decimal   @default(0) @db.Decimal(14, 2)
   status            String    @default("DRAFT") // DRAFT | SUBMITTED | MANAGER_APPROVED | APPROVED | REVISED | REJECTED
   managerApprovedBy String?
   managerApprovedAt DateTime?
@@ -519,6 +640,7 @@ model EstimationLine {
   head         String  // PURCHASE | LABOUR | OVERHEAD | MISC
   description  String
   unit         String  @default("LOT")
+  duration     String?
   qty          Decimal @default(1) @db.Decimal(12, 2)
   unitCost     Decimal @default(0) @db.Decimal(14, 2)
   totalCost    Decimal @default(0) @db.Decimal(14, 2)
@@ -536,13 +658,17 @@ model Boq {
   estimationId String?
   quotationId  String?
   projectId    String?
-  companyName  String
-  purchaseAmt  Decimal  @default(0) @db.Decimal(14, 2)
-  labourAmt    Decimal  @default(0) @db.Decimal(14, 2)
-  otherAmt     Decimal  @default(0) @db.Decimal(14, 2)
-  grandTotal   Decimal  @default(0) @db.Decimal(14, 2)
-  status       String   @default("DRAFT") // DRAFT | OPEN | SUBMITTED | APPROVED | LOCKED | SUPERSEDED
-  remarks      String?
+  companyName         String
+  selectedScopeOption String?
+  workPackage         String?
+  purchaseAmt         Decimal  @default(0) @db.Decimal(14, 2)
+  labourAmt           Decimal  @default(0) @db.Decimal(14, 2)
+  otherAmt            Decimal  @default(0) @db.Decimal(14, 2)
+  grandTotal          Decimal  @default(0) @db.Decimal(14, 2)
+  status              String   @default("DRAFT") // DRAFT | OPEN | SUBMITTED | APPROVED | LOCKED | SUPERSEDED
+  assumptions         String?
+  exclusions          String?
+  remarks             String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -569,6 +695,7 @@ model BoqLine {
   unitPrice   Decimal @default(0) @db.Decimal(14, 2)
   totalAmount Decimal @default(0) @db.Decimal(14, 2)
   poNumber    String?
+  poDate      DateTime?
 
   boq Boq @relation(fields: [boqId], references: [id], onDelete: Cascade)
 }
@@ -582,25 +709,35 @@ model Quotation {
   enquiryId       String?
   estimationId    String?
   clientId        String?
-  companyName     String
-  quoteDate       DateTime  @default(now())
-  subtotal        Decimal   @default(0) @db.Decimal(14, 2)
-  taxRate         Decimal   @default(5.0) @db.Decimal(5, 2)
-  taxAmount       Decimal   @default(0) @db.Decimal(14, 2)
-  grandTotal      Decimal   @default(0) @db.Decimal(14, 2)
+  companyName         String
+  subject             String?
+  projectName         String?
+  formatType          String    @default("CONCISE") // CONCISE | DETAILED
+  quoteDate           DateTime  @default(now())
+  subtotal            Decimal   @default(0) @db.Decimal(14, 2)
+  discountAmount      Decimal   @default(0) @db.Decimal(14, 2)
+  taxRate             Decimal   @default(5.0) @db.Decimal(5, 2)
+  taxAmount           Decimal   @default(0) @db.Decimal(14, 2)
+  grandTotal          Decimal   @default(0) @db.Decimal(14, 2)
+  validityDays        Int       @default(30)
+  deliveryAssumptions String?
+  remarks             String?
   approvalStatus  String    @default("DRAFT") // DRAFT | PENDING | APPROVED | REJECTED
   approvedBy      String?
   approvedByRole  Role?
   approvedAt      DateTime?
   rejectionReason String?
   clientStage     String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
-  clientPoNumber  String?
-  clientPoUrl     String?
-  sentAt          DateTime?
-  confirmedAt     DateTime?
-  scopeIncludes   String?
-  scopeExcludes   String?
-  paymentTerms    String?
+  clientPoNumber      String?
+  clientPoDate        DateTime?
+  clientPoUrl         String?
+  sentAt              DateTime?
+  confirmedAt         DateTime?
+  scopeIncludes       String?
+  scopeExcludes       String?
+  refDrawings         String?
+  paymentTerms        String?
+  termsConditions     String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -668,6 +805,7 @@ model QuotationLine {
   id          String  @id @default(cuid())
   quotationId String
   description String
+  duration    String?
   unit        String  @default("LOT")
   qty         Decimal @default(1) @db.Decimal(12, 2)
   unitPrice   Decimal @default(0) @db.Decimal(14, 2)
@@ -915,6 +1053,7 @@ model PurchaseOrderLine {
   id          String  @id @default(cuid())
   poId        String
   description String
+  duration    String?
   unit        String  @default("LOT")
   qty         Decimal @default(1) @db.Decimal(12, 2)
   unitPrice   Decimal @default(0) @db.Decimal(14, 2)
@@ -1031,6 +1170,7 @@ model InvoiceLine {
   id          String  @id @default(cuid())
   invoiceId   String
   description String
+  duration    String?
   unit        String  @default("LOT")
   qty         Decimal @default(1) @db.Decimal(12, 2)
   unitPrice   Decimal @default(0) @db.Decimal(14, 2)
