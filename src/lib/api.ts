@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
@@ -19,8 +20,20 @@ export function handleApiError(err: unknown) {
       return NextResponse.json({ error: "Record not found" }, { status: 404 });
     }
   }
-  console.error("[API ERROR]", msg);
-  return NextResponse.json({ error: msg }, { status: 500 });
+  const traceId = crypto.randomUUID();
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: "error",
+      trace_id: traceId,
+      service: "ruhvion-crm",
+      message: msg,
+    }),
+  );
+  return NextResponse.json(
+    { error: "Internal server error", trace_id: traceId },
+    { status: 500 },
+  );
 }
 
 export function num(val: unknown): number {

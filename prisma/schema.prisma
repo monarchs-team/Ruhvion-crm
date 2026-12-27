@@ -76,6 +76,9 @@ model Company {
   inspections           SiteInspection[]
   estimations           Estimation[]
   boqs                  Boq[]
+  bors                  Bor[]
+  estimationVendorQuotes EstimationVendorQuote[]
+  supplierRfqLinks      SupplierRfqLink[]
   quotations            Quotation[]
   projects              Project[]
   workOrders            WorkOrder[]
@@ -121,6 +124,7 @@ model Branch {
   inspections           SiteInspection[]
   estimations           Estimation[]
   boqs                  Boq[]
+  bors                  Bor[]
   quotations            Quotation[]
   projects              Project[]
   approvalHistories     ApprovalHistory[]
@@ -135,8 +139,10 @@ model User {
   email        String    @unique
   username     String?
   fullName     String
-  passwordHash  String
-  phone         String?
+  passwordHash String
+  phone        String?
+  jobTitle     String?
+  avatarUrl    String?
   isSystemAdmin Boolean   @default(false)
   isActive      Boolean   @default(true)
   lastLoginAt   DateTime?
@@ -395,6 +401,7 @@ model Lead {
   location        String?
   scopeOfWorks    String?
   attachmentNames String?
+  attachmentDocs  String?   // JSON array of { name, url, mimeType, size, kind }
   status          String    @default("NEW") // NEW | CONFIRMED | HOLD | CLOSED
   holdReason      String?
   closeReason     String?
@@ -494,6 +501,7 @@ model Enquiry {
   clarifications EnquiryClarification[]
   estimations    Estimation[]
   boqs        Boq[]
+  bors        Bor[]
   quotations  Quotation[]
   drawings    Drawing[]
   activities  Activity[]
@@ -557,9 +565,17 @@ model SiteInspection {
   siteConditions       String?
   requirements         String?
   voiceNotesTranscript String?
+  voiceNoteUrl         String?
+  voiceNoteLang        String?
+  voiceTranscriptNative String?
+  voiceTranscriptEn    String?
   rescheduleReason     String?
   attachmentNames      String?
   reportPdfName        String?
+  externalReportUrl    String?
+  externalReportName   String?
+  reportCreatedAt      DateTime?
+  reportCreatedBy      String?
   reportEmailSubject   String?
   reportSentAt         DateTime?
   clientConfirmedScope String?
@@ -615,6 +631,10 @@ model Estimation {
   managerApprovedAt DateTime?
   gmApprovedBy      String?
   gmApprovedAt      DateTime?
+  borId                String?
+  revision             Int       @default(1)
+  finalizedBy          String?
+  finalizedAt          DateTime?
   approvedBy        String?
   approvedAt        DateTime?
   rejectionReason   String?
@@ -624,10 +644,13 @@ model Estimation {
 
   company    Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   branch     Branch?          @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  enquiry    Enquiry          @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
-  lines      EstimationLine[]
-  boqs       Boq[]
-  quotations Quotation[]
+  enquiry      Enquiry                 @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  bor          Bor?                    @relation(fields: [borId], references: [id], onDelete: SetNull)
+  lines            EstimationLine[]
+  vendorQuotes     EstimationVendorQuote[]
+  supplierRfqLinks SupplierRfqLink[]
+  boqs             Boq[]
+  quotations   Quotation[]
 
   @@unique([companyId, estNo])
   @@index([companyId, status])
@@ -646,6 +669,99 @@ model EstimationLine {
   totalCost    Decimal @default(0) @db.Decimal(14, 2)
 
   estimation Estimation @relation(fields: [estimationId], references: [id], onDelete: Cascade)
+}
+
+model EstimationVendorQuote {
+  id               String   @id @default(cuid())
+  companyId        String
+  estimationId     String
+  vendorId         String?
+  vendorName       String
+  vendorPhone      String?
+  vendorEmail      String?
+  quoteValue       Decimal  @default(0) @db.Decimal(14, 2)
+  quotationDocName String?
+  quotationDocUrl  String?
+  rank             Int?
+  isSelected       Boolean  @default(false)
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  estimation Estimation @relation(fields: [estimationId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, estimationId])
+}
+
+model SupplierRfqLink {
+  id               String    @id @default(cuid())
+  companyId        String
+  estimationId     String
+  vendorId         String?
+  supplierName     String
+  token            String    @unique
+  passcode         String
+  expiresAt        DateTime
+  submittedAt      DateTime?
+  lastEditedAt     DateTime?
+  itemPrices       String?
+  quoteValue       Decimal   @default(0) @db.Decimal(14, 2)
+  quotationDocName String?
+  quotationDocUrl  String?
+  supplierNotes    String?
+  createdBy        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  estimation Estimation @relation(fields: [estimationId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, estimationId])
+  @@index([token])
+}
+
+model Bor {
+  id           String    @id @default(cuid())
+  companyId    String
+  branchId     String?
+  borNo        String
+  enquiryId    String?
+  inspectionId String?
+  companyName  String
+  projectTitle String?
+  totalAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  revision     Int       @default(1)
+  status       String    @default("DRAFT") // DRAFT | REVISED | FINALIZED
+  notes        String?
+  finalizedBy  String?
+  finalizedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch      Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  enquiry     Enquiry?     @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  lines       BorLine[]
+  estimations Estimation[]
+
+  @@unique([companyId, borNo])
+  @@index([companyId, status])
+  @@index([companyId, branchId])
+}
+
+model BorLine {
+  id          String  @id @default(cuid())
+  borId       String
+  itemName    String
+  description String?
+  unit        String  @default("NOS")
+  qty         Decimal @default(1) @db.Decimal(12, 2)
+  unitPrice   Decimal @default(0) @db.Decimal(14, 2)
+  lineTotal   Decimal @default(0) @db.Decimal(14, 2)
+  notes       String?
+
+  bor Bor @relation(fields: [borId], references: [id], onDelete: Cascade)
 }
 
 model Boq {

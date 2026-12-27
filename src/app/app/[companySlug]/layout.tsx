@@ -40,10 +40,14 @@ export default async function CompanyWorkspaceLayout({
     );
   }
 
-  const memberships = await prisma.membership.findMany({
-    where: { userId: ctx.userId, isActive: true, company: { isActive: true } },
-    include: { company: { select: { id: true, name: true, slug: true } } },
-  });
+  const [memberships, companyRec, userRec] = await Promise.all([
+    prisma.membership.findMany({
+      where: { userId: ctx.userId, isActive: true, company: { isActive: true } },
+      include: { company: { select: { id: true, name: true, slug: true } } },
+    }),
+    prisma.company.findUnique({ where: { id: ctx.companyId }, select: { logoUrl: true } }),
+    prisma.user.findUnique({ where: { id: ctx.userId }, select: { avatarUrl: true } }),
+  ]);
 
   return (
     <WorkspaceShell
@@ -54,12 +58,14 @@ export default async function CompanyWorkspaceLayout({
         currency: ctx.currency,
         country: ctx.country,
         defaultTaxRate: ctx.defaultTaxRate,
+        logoUrl: companyRec?.logoUrl || null,
       }}
       user={{
         id: ctx.userId,
         fullName: ctx.userName,
         email: ctx.userEmail,
         role: ctx.role,
+        avatarUrl: userRec?.avatarUrl || null,
       }}
       companies={memberships.map((m) => ({
         id: m.company.id,

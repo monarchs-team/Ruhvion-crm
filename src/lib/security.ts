@@ -1,8 +1,38 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { getHybridCache } from "./hybrid/cache";
 
-// In-memory sliding-window rate limiter (suitable for single-node / MVP deployments).
-// For multi-instance horizontal scaling, replace bucket Map with Redis.
+// In-memory sliding-window rate limiter (used as fast local fallback).
 const buckets = new Map<string, { count: number; resetAt: number }>();
+
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) {
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function checkRateLimitHybrid(
+  req: Request,
+  routeKey: string,
+  limit: number,
+  windowMs: number,
+): Promise<NextResponse | null> {
+  const cache = getHybridCache();
+  const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
+  const bucketKey = `rl:${routeKey}:${getClientIp(req)}:${Math.floor(Date.now() / windowMs)}`;
+  const count = await cache.increment(bucketKey, windowSeconds);
+  if (count > limit) {
+    return NextResponse.json(
+      { error: `Too many requests. Please wait ${windowSeconds}s and try again.` },
+      { status: 429, headers: { "Retry-After": String(windowSeconds) } },
+    );
+  }
+  return null;
+}
 
 export function getClientIp(req: Request): string {
   const xff = req.headers.get("x-forwarded-for");

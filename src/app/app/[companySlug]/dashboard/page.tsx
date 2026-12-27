@@ -20,11 +20,12 @@ import {
   X,
 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
-import { Badge, Button, Card, EmptyState, KpiTile } from "@/components/ui/primitives";
+import { Badge, Button, Card, EmptyState, KpiTile, PageRecordsSkeleton } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 interface DashboardData {
   company: { name: string; slug: string; currency: string; country: string; defaultTaxRate: number; onboardingDismissed: boolean };
+  currentUser?: { id: string; fullName: string };
   kpis: {
     openEnquiries: number;
     totalEnquiries: number;
@@ -100,12 +101,7 @@ export default function DashboardPage() {
   }
 
   if (loading && !data) {
-    return (
-      <div className="grid gap-4 lg:grid-cols-12">
-        <div className="h-56 animate-pulse rounded-3xl bg-white/60 lg:col-span-8 dark:bg-zinc-900/60" />
-        <div className="h-56 animate-pulse rounded-3xl bg-white/60 lg:col-span-4 dark:bg-zinc-900/60" />
-      </div>
-    );
+    return <PageRecordsSkeleton kpiCount={4} rows={6} columns={5} />;
   }
   if (error || !data) {
     return <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700">{error || "Unable to load dashboard"}</div>;
@@ -220,7 +216,7 @@ export default function DashboardPage() {
                 </div>
                 <div>
                   <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-stone-100">
-                    {greeting}, {data.company.name.split(" ")[0]}
+                    {greeting}, {(data.currentUser?.fullName || data.company.name).split(" ")[0]}
                   </h1>
                   <p className="mt-1.5 text-sm text-stone-600 dark:text-zinc-400">
                     {data.kpis.activeProjects} active projects, {data.kpis.pendingApprovals} pending approvals, and{" "}

@@ -8,11 +8,12 @@ import { prisma } from "./prisma";
 import { AppAction, AppModule, canPerform, hasCompanyWideBranchAccess } from "./permissions";
 import { verifySameOrigin } from "./security";
 
+import { getEnv } from "./env";
+
 export const SESSION_COOKIE_NAME = "ruvian_session";
 
 function getJwtSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || "ruvian-dev-secret-change-in-production-min-32-chars";
-  return new TextEncoder().encode(secret);
+  return new TextEncoder().encode(getEnv().JWT_SECRET);
 }
 
 export function hashToken(token: string): string {
@@ -20,7 +21,7 @@ export function hashToken(token: string): string {
 }
 
 export async function hashPassword(password: string): Promise<string> {
-  return bcrypt.hash(password, 10);
+  return bcrypt.hash(password, 12);
 }
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {

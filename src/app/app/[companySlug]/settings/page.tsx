@@ -1,22 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "next/navigation";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { canManageWorkspaceUsers, isCompanyWideRole } from "@/lib/permissions";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "company" | "users" | "tax" | "masters";
+type TabId = "profile" | "company" | "users" | "tax" | "masters";
 
 export default function SettingsPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
+  const router = useRouter();
   const { apiFetch } = useTenantApi(companySlug);
   const { role, can } = usePermissions();
-  const [tab, setTab] = useState<TabId>("company");
+  const canViewSettings = can("settings", "view");
+  const [tab, setTab] = useState<TabId>("profile");
   const [data, setData] = useState<any>(null);
+  const [profileForm, setProfileForm] = useState<Record<string, any>>({});
   const [companyForm, setCompanyForm] = useState<Record<string, any>>({});
   const [modal, setModal] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -34,12 +37,49 @@ export default function SettingsPage() {
   const load = useCallback(async () => {
     const json = await apiFetch("/api/v1/settings");
     setData(json);
+    if (json.myProfile) setProfileForm(json.myProfile);
     if (json.company) setCompanyForm(json.company);
   }, [apiFetch]);
 
   useEffect(() => {
     load().catch((e) => setFeedback({ type: "error", text: e.message }));
   }, [load]);
+
+  function handleImageUpload(file: File | undefined, onLoaded: (dataUrl: string) => void) {
+    if (!file) return;
+    if (file.size > 1_500_000) {
+      setFeedback({ type: "error", text: "Image must be under 1.5 MB." });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") onLoaded(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function saveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setFeedback(null);
+    try {
+      await apiFetch("/api/v1/settings", {
+        method: "PATCH",
+        body: JSON.stringify({
+          entity: "my_profile",
+          fullName: profileForm.fullName,
+          username: profileForm.username || "",
+          phone: profileForm.phone || "",
+          jobTitle: profileForm.jobTitle || "",
+          avatarUrl: profileForm.avatarUrl || "",
+        }),
+      });
+      await load();
+      router.refresh();
+      setFeedback({ type: "success", text: "Your profile has been updated." });
+    } catch (err) {
+      setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to save profile" });
+    }
+  }
 
   async function saveCompany(e: React.FormEvent) {
     e.preventDefault();
@@ -58,9 +98,11 @@ export default function SettingsPage() {
           email: companyForm.email || "",
           phone: companyForm.phone || "",
           address: companyForm.address || "",
+          logoUrl: companyForm.logoUrl || "",
         }),
       });
       await load();
+      router.refresh();
       setFeedback({ type: "success", text: "Company settings updated successfully." });
     } catch (err) {
       setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to save" });
@@ -113,7 +155,7 @@ export default function SettingsPage() {
     }
   }
 
-  if (!data) return <div className="p-8 text-center text-sm text-slate-500">Loading Settings...</div>;
+  if (!data) return <PageRecordsSkeleton kpiCount={0} tabsCount={5} rows={6} columns={4} />;
 
   return (
     <div className="space-y-5">
@@ -128,18 +170,104 @@ export default function SettingsPage() {
         active={tab}
         onChange={(id) => setTab(id as TabId)}
         tabs={[
-          { id: "company", label: "Company & Branches" },
-          { id: "users", label: "Users & Roles", count: data.users.length },
-          { id: "tax", label: "Tax & Numbering" },
-          { id: "masters", label: "Services & Masters", count: data.services.length },
+          { id: "profile", label: "My Profile" },
+          ...(canViewSettings
+            ? [
+                { id: "company", label: "Company & Branches" },
+                { id: "users", label: "Users & Roles", count: data.users.length },
+                { id: "tax", label: "Tax & Numbering" },
+                { id: "masters", label: "Services & Masters", count: data.services.length },
+              ]
+            : []),
         ]}
       />
 
-      {tab === "company" && (
+      {tab === "profile" && (
+        <Card className="p-5 max-w-3xl">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">User Profile</h3>
+              <p className="text-[11px] text-slate-500">Update your display name, profile image, and contact details (available to all roles).</p>
+            </div>
+            <Badge label={profileForm.role || role} />
+          </div>
+          <form onSubmit={saveProfile} className="space-y-4">
+            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              {profileForm.avatarUrl ? (
+                <img src={profileForm.avatarUrl} alt={profileForm.fullName || "Profile"} className="h-16 w-16 rounded-full object-cover border border-slate-200" />
+              ) : (
+                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-900 text-lg font-bold text-white">
+                  {(profileForm.fullName || "U").split(" ").filter(Boolean).slice(0, 2).map((p: string) => p[0]?.toUpperCase()).join("") || "U"}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Upload className="h-3.5 w-3.5" /> Upload Photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleImageUpload(e.target.files?.[0], (url) => setProfileForm({ ...profileForm, avatarUrl: url }))}
+                    />
+                  </label>
+                  {profileForm.avatarUrl && (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setProfileForm({ ...profileForm, avatarUrl: "" })}>
+                      Remove
+                    </Button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">PNG, JPG, or WebP up to 1.5 MB.</p>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Full Name" required><Input required value={profileForm.fullName || ""} onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })} /></Field>
+              <Field label="Job Title / Designation"><Input value={profileForm.jobTitle || ""} onChange={(e) => setProfileForm({ ...profileForm, jobTitle: e.target.value })} placeholder="e.g. Project Engineer, Sales Lead" /></Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Username"><Input value={profileForm.username || ""} onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })} /></Field>
+              <Field label="Phone"><Input value={profileForm.phone || ""} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} /></Field>
+              <Field label="Email"><Input disabled value={profileForm.email || ""} /></Field>
+            </div>
+            <Button type="submit">Save Profile</Button>
+          </form>
+        </Card>
+      )}
+
+      {tab === "company" && canViewSettings && (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="p-5 lg:col-span-2">
             <h3 className="mb-4 text-sm font-bold text-slate-900">Company Profile & Branding</h3>
             <form onSubmit={saveCompany} className="space-y-3">
+              <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                {companyForm.logoUrl ? (
+                  <img src={companyForm.logoUrl} alt={companyForm.name || "Company Logo"} className="h-14 w-14 rounded-xl object-contain border border-slate-200 bg-white p-1" />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-xs font-bold text-slate-500">
+                    LOGO
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ${canEdit ? "cursor-pointer hover:bg-slate-50" : "opacity-50 cursor-not-allowed"}`}>
+                      <Upload className="h-3.5 w-3.5" /> Upload Company Logo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={!canEdit}
+                        className="hidden"
+                        onChange={(e) => handleImageUpload(e.target.files?.[0], (url) => setCompanyForm({ ...companyForm, logoUrl: url }))}
+                      />
+                    </label>
+                    {canEdit && companyForm.logoUrl && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setCompanyForm({ ...companyForm, logoUrl: "" })}>
+                        Remove Logo
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">Shown in the workspace header and branding (PNG/JPG/SVG up to 1.5 MB).</p>
+                </div>
+              </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Company Name" required><Input disabled={!canEdit} required value={companyForm.name || ""} onChange={(e) => setCompanyForm({ ...companyForm, name: e.target.value })} /></Field>
                 <Field label="TRN / Tax ID"><Input disabled={!canEdit} value={companyForm.trnNumber || ""} onChange={(e) => setCompanyForm({ ...companyForm, trnNumber: e.target.value })} /></Field>

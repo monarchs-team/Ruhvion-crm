@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 type TabId = "employees" | "attendance" | "leaves" | "payroll" | "fleet";
@@ -83,7 +83,7 @@ export default function WorkforcePage() {
     }
   }
 
-  if (!data) return <div className="p-8 text-center text-sm text-slate-500">Loading Workforce Management...</div>;
+  if (!data) return <PageRecordsSkeleton kpiCount={4} tabsCount={5} rows={7} columns={6} />;
 
   return (
     <div className="space-y-5">

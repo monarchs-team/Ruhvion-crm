@@ -11,7 +11,7 @@ import {
   slugifyCompanyName,
 } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
-import { checkRateLimit, verifySameOrigin } from "@/lib/security";
+import { checkRateLimitHybrid, verifySameOrigin } from "@/lib/security";
 
 const registerSchema = z.object({
   companyName: z.string().min(2, "Company name is required"),
@@ -28,7 +28,7 @@ const registerSchema = z.object({
 export async function POST(req: Request) {
   const csrf = verifySameOrigin(req);
   if (csrf) return csrf;
-  const limited = checkRateLimit(req, "auth_register", 5, 15 * 60 * 1000);
+  const limited = await checkRateLimitHybrid(req, "auth_register", 5, 15 * 60 * 1000);
   if (limited) return limited;
   try {
     const data = registerSchema.parse(await req.json());

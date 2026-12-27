@@ -9,6 +9,253 @@ import { canApproveEstimationStage, canApproveQuotation } from "@/lib/permission
 import { handleApiError, num, round2 } from "@/lib/api";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
 
+async function saveRankedVendorQuotes(
+  companyId: string,
+  estimationId: string,
+  rawQuotes: unknown[],
+) {
+  const cleaned = rawQuotes
+    .map((q: any) => ({
+      vendorId: typeof q?.vendorId === "string" && q.vendorId.trim() ? q.vendorId.trim() : null,
+      vendorName: String(q?.vendorName || "").trim(),
+      vendorPhone: q?.vendorPhone ? String(q.vendorPhone).trim() : null,
+      vendorEmail: q?.vendorEmail ? String(q.vendorEmail).trim() : null,
+      quoteValue: round2(num(q?.quoteValue)),
+      quotationDocName: q?.quotationDocName ? String(q.quotationDocName).trim() : null,
+      quotationDocUrl: q?.quotationDocUrl ? String(q.quotationDocUrl).trim() : null,
+      notes: q?.notes ? String(q.notes).trim() : null,
+      isSelected: Boolean(q?.isSelected),
+    }))
+    .filter((q) => q.vendorName.length > 0);
+
+  await prisma.estimationVendorQuote.deleteMany({ where: { companyId, estimationId } });
+  if (cleaned.length === 0) return [];
+
+  // Ensure any newly typed vendor is saved into Vendor master for future selection
+  for (const item of cleaned) {
+    if (!item.vendorId) {
+      const existingVendor = await prisma.vendor.findFirst({
+        where: { companyId, name: { equals: item.vendorName, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (existingVendor) {
+        item.vendorId = existingVendor.id;
+      } else {
+        const createdVendor = await prisma.vendor.create({
+          data: {
+            companyId,
+            name: item.vendorName,
+            phone: item.vendorPhone || "TBD",
+            email: item.vendorEmail,
+            vendorType: "SUPPLIER",
+          },
+          select: { id: true },
+        });
+        item.vendorId = createdVendor.id;
+      }
+    }
+  }
+
+  // Automate ranking: sort Low -> High by quoteValue
+  const ranked = [...cleaned].sort((a, b) => a.quoteValue - b.quoteValue);
+  const hasExplicitSelection = ranked.some((q) => q.isSelected);
+
+  const created = [];
+  for (let i = 0; i < ranked.length; i++) {
+    const q = ranked[i];
+    const row = await prisma.estimationVendorQuote.create({
+      data: {
+        companyId,
+        estimationId,
+        vendorId: q.vendorId,
+        vendorName: q.vendorName,
+        vendorPhone: q.vendorPhone,
+        vendorEmail: q.vendorEmail,
+        quoteValue: q.quoteValue,
+        quotationDocName: q.quotationDocName,
+        quotationDocUrl: q.quotationDocUrl,
+        rank: i + 1,
+        isSelected: hasExplicitSelection ? q.isSelected : i === 0,
+        notes: q.notes,
+      },
+    });
+    created.push(row);
+  }
+  return created;
+}
+
+async function findExistingClientMatch(
+  companyId: string,
+  input: { companyName?: string | null; email?: string | null; phone?: string | null },
+) {
+  const normName = (input.companyName || "").trim().toLowerCase();
+  const normEmail = (input.email || "").trim().toLowerCase();
+  const normPhone = (input.phone || "").replace(/\D+/g, "");
+  if (!normName && !normEmail && normPhone.length < 7) return null;
+
+  const clients = await prisma.client.findMany({
+    where: { companyId, isActive: true },
+    select: { id: true, name: true, phone: true, email: true, location: true, address: true },
+  });
+
+  return (
+    clients.find((c) => {
+      const cName = (c.name || "").trim().toLowerCase();
+      const cEmail = (c.email || "").trim().toLowerCase();
+      const cPhone = (c.phone || "").replace(/\D+/g, "");
+      if (normEmail && cEmail && cEmail === normEmail) return true;
+      if (normPhone.length >= 7 && cPhone.length >= 7 && (cPhone.endsWith(normPhone.slice(-7)) || normPhone.endsWith(cPhone.slice(-7)))) return true;
+      if (normName && cName && cName === normName) return true;
+      return false;
+    }) || null
+  );
+}
+
+async function ensureClientForEnquiry(
+  companyId: string,
+  userName: string,
+  input: {
+    clientId?: string | null;
+    companyName?: string | null;
+    phone?: string | null;
+    email?: string | null;
+    location?: string | null;
+    address?: string | null;
+  },
+) {
+  const existing = input.clientId
+    ? await prisma.client.findFirst({
+        where: { id: input.clientId, companyId },
+        select: { id: true, name: true, phone: true, email: true, location: true, address: true },
+      })
+    : await findExistingClientMatch(companyId, {
+        companyName: input.companyName,
+        email: input.email,
+        phone: input.phone,
+      });
+
+  if (existing) {
+    const patchData: Record<string, string> = {};
+    if ((!existing.phone || existing.phone === "TBD") && input.phone?.trim() && input.phone.trim() !== "TBD") {
+      patchData.phone = input.phone.trim();
+    }
+    if (!existing.email && input.email?.trim()) patchData.email = input.email.trim();
+    if (!existing.location && input.location?.trim()) patchData.location = input.location.trim();
+    if (!existing.address && input.address?.trim()) patchData.address = input.address.trim();
+    if (Object.keys(patchData).length > 0) {
+      return prisma.client.update({
+        where: { id: existing.id },
+        data: patchData,
+        select: { id: true, name: true, phone: true, email: true, location: true, address: true },
+      });
+    }
+    return existing;
+  }
+
+  const cleanName = (input.companyName || "").trim();
+  if (cleanName.length < 2 || cleanName.toLowerCase() === "pending company") return null;
+
+  return prisma.client.create({
+    data: {
+      companyId,
+      name: cleanName,
+      phone: input.phone?.trim() || "TBD",
+      email: input.email?.trim() || null,
+      location: input.location?.trim() || null,
+      address: input.address?.trim() || null,
+      registrationDate: new Date(),
+      createdByName: userName,
+      isActive: true,
+    },
+    select: { id: true, name: true, phone: true, email: true, location: true, address: true },
+  });
+}
+
+const DEFAULT_QUOTE_TEMPLATES: Record<
+  "OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE",
+  {
+    docType: string;
+    title: string;
+    headerNote: string;
+    scopeIncludes: string;
+    scopeExcludes: string;
+    paymentTerms: string;
+    deliveryAssumptions: string;
+    termsConditions: string;
+  }
+> = {
+  OVERVIEW: {
+    docType: "QUOTE_OVERVIEW",
+    title: "Overview Quotation (Default)",
+    headerNote: "Executive commercial summary for proposed scope of works.",
+    scopeIncludes: "Supply, fabrication, and standard installation as per agreed summary scope.",
+    scopeExcludes: "Civil works, municipality permits, and third-party authority approvals unless specified.",
+    paymentTerms: "50% Advance with PO / 50% Upon Completion",
+    deliveryAssumptions: "Standard lead time 2–3 weeks from PO & drawing approval.",
+    termsConditions: "1. Quotation valid for 30 days from issue date.\n2. Prices are in AED excluding VAT unless stated.",
+  },
+  FULL_QUOTE: {
+    docType: "QUOTE_FULL",
+    title: "Full Quote Template (Default)",
+    headerNote: "Complete commercial offer with itemized pricing, inclusions, exclusions, and payment schedule.",
+    scopeIncludes: "1. Engineering & shop drawings submission.\n2. Material procurement, fabrication & surface finish.\n3. Delivery to site, installation & testing.",
+    scopeExcludes: "1. Civil foundation, dewatering & MEP main connections.\n2. Craneage / scaffolding unless itemized.\n3. Municipality or Civil Defense fees.",
+    paymentTerms: "40% Advance with LPO / 40% Against Delivery / 20% Upon Handover",
+    deliveryAssumptions: "Mobilization within 7 working days of LPO & site readiness confirmation.",
+    termsConditions: "1. Validity: 30 days from quotation date.\n2. Any variation in site dimensions or scope will be priced separately.\n3. Site access, power & water to be provided by client.",
+  },
+  DETAILED_QUOTE: {
+    docType: "QUOTE_DETAILED",
+    title: "Detailed Quote Proposal (Default)",
+    headerNote: "Comprehensive multi-section technical & commercial proposal with full specifications, BOQ schedule, assumptions, and terms.",
+    scopeIncludes: "1. Site verification, technical submittals & shop drawings.\n2. Material sourcing with mill/test certificates.\n3. Workshop fabrication, QA/QC inspection & protective coating.\n4. Site delivery, erection, commissioning & handover dossier.",
+    scopeExcludes: "1. Substructure/civil works, excavation & waterproofing.\n2. Main power supply, earthing & third-party lab testing.\n3. Authority NOCs, gate passes & night-work permits.\n4. Delays due to site non-availability.",
+    paymentTerms: "30% Advance on LPO / 30% On Material Readiness / 30% Progressive Installation / 10% Final Handover",
+    deliveryAssumptions: "Engineering: 1 week · Fabrication: 2–4 weeks · Installation: as per site schedule. Uninterrupted site access assumed during normal working hours.",
+    termsConditions: "1. Validity: 30 calendar days.\n2. Force Majeure: Delivery timelines extend proportionally for events beyond contractor control.\n3. Warranty: 12 months workmanship warranty from handover date.\n4. Retention, if applicable, subject to mutual agreement.",
+  },
+};
+
+function parseQuoteTemplateContent(raw: string | null | undefined, fallback: (typeof DEFAULT_QUOTE_TEMPLATES)["OVERVIEW"]) {
+  const visualDefaults = {
+    headerImageUrl: "",
+    headerAspectRatio: "21:4",
+    footerImageUrl: "",
+    footerAspectRatio: "21:2",
+    watermarkImageUrl: "",
+    watermarkText: "",
+    watermarkOpacity: 0.1,
+    pageTheme: "LIGHT",
+  };
+  if (!raw) return { ...fallback, ...visualDefaults };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      return {
+        ...fallback,
+        ...visualDefaults,
+        headerNote: typeof parsed.headerNote === "string" ? parsed.headerNote : fallback.headerNote,
+        scopeIncludes: typeof parsed.scopeIncludes === "string" ? parsed.scopeIncludes : fallback.scopeIncludes,
+        scopeExcludes: typeof parsed.scopeExcludes === "string" ? parsed.scopeExcludes : fallback.scopeExcludes,
+        paymentTerms: typeof parsed.paymentTerms === "string" ? parsed.paymentTerms : fallback.paymentTerms,
+        deliveryAssumptions: typeof parsed.deliveryAssumptions === "string" ? parsed.deliveryAssumptions : fallback.deliveryAssumptions,
+        termsConditions: typeof parsed.termsConditions === "string" ? parsed.termsConditions : fallback.termsConditions,
+        headerImageUrl: typeof parsed.headerImageUrl === "string" ? parsed.headerImageUrl : "",
+        headerAspectRatio: typeof parsed.headerAspectRatio === "string" ? parsed.headerAspectRatio : "21:4",
+        footerImageUrl: typeof parsed.footerImageUrl === "string" ? parsed.footerImageUrl : "",
+        footerAspectRatio: typeof parsed.footerAspectRatio === "string" ? parsed.footerAspectRatio : "21:2",
+        watermarkImageUrl: typeof parsed.watermarkImageUrl === "string" ? parsed.watermarkImageUrl : "",
+        watermarkText: typeof parsed.watermarkText === "string" ? parsed.watermarkText : "",
+        watermarkOpacity: typeof parsed.watermarkOpacity === "number" ? parsed.watermarkOpacity : 0.1,
+        pageTheme: typeof parsed.pageTheme === "string" ? parsed.pageTheme : "LIGHT",
+      };
+    }
+  } catch {
+    // ignore invalid JSON and return fallback
+  }
+  return { ...fallback, ...visualDefaults };
+}
+
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "view" });
   if ("error" in auth) return auth.error;
@@ -128,26 +375,85 @@ export async function GET(req: Request) {
     }
 
     await maybeAutoSyncLeads(companyId);
-    const [clients, leads, mailConfig, enquiries, activities, inspections, estimations, boqs, quotations, services, gradeCategories, invoices, branches, memberships] =
+    const [clients, leads, mailConfig, enquiries, activities, inspections, estimations, boqs, bors, quotations, services, gradeCategories, invoices, branches, memberships, employees, vendors, existingQuoteTemplates] =
       await Promise.all([
-        prisma.client.findMany({ where: { companyId, isActive: true }, include: { gradeCategory: true }, orderBy: { createdAt: "desc" } }),
-        prisma.lead.findMany({ where: { companyId }, include: { enquiry: { select: { id: true, inquiryNo: true } } }, orderBy: { receivedAt: "desc" } }),
+        prisma.client.findMany({ where: { companyId, isActive: true }, include: { gradeCategory: true }, orderBy: { updatedAt: "desc" } }),
+        prisma.lead.findMany({ where: { companyId }, include: { enquiry: { select: { id: true, inquiryNo: true } } }, orderBy: { updatedAt: "desc" } }),
         prisma.mailIntegrationConfig.findUnique({
           where: { companyId },
           select: { id: true, provider: true, host: true, port: true, secure: true, username: true, mailbox: true, syncIntervalMin: true, autoSyncEnabled: true, lastSyncAt: true, lastSyncStatus: true, lastSyncError: true },
         }),
-        prisma.enquiry.findMany({ where: { companyId, ...bf.where }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } } }, orderBy: { createdAt: "desc" } }),
-        prisma.activity.findMany({ where: { companyId }, include: { client: { select: { name: true } }, enquiry: { select: { inquiryNo: true } } }, orderBy: { dueDate: "asc" } }),
-        prisma.siteInspection.findMany({ where: { companyId, ...bf.where }, include: { enquiry: { select: { inquiryNo: true, companyName: true, scopeOfWorks: true } } }, orderBy: { scheduledAt: "desc" } }),
-        prisma.estimation.findMany({ where: { companyId, ...bf.where }, include: { enquiry: { select: { inquiryNo: true, inspections: { select: { id: true, status: true, inspectorName: true }, take: 1 } } }, lines: true, quotations: { select: { id: true, quoteNo: true } } }, orderBy: { createdAt: "desc" } }),
-        prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { createdAt: "desc" } }),
-        prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } } }, orderBy: { createdAt: "desc" } }),
+        prisma.enquiry.findMany({ where: { companyId, ...bf.where }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } }, drawings: true }, orderBy: { updatedAt: "desc" } }),
+        prisma.activity.findMany({ where: { companyId }, include: { client: { select: { name: true } }, enquiry: { select: { inquiryNo: true } } }, orderBy: { createdAt: "desc" } }),
+        prisma.siteInspection.findMany({ where: { companyId, ...bf.where }, include: { enquiry: { select: { inquiryNo: true, companyName: true, scopeOfWorks: true } } }, orderBy: { updatedAt: "desc" } }),
+        prisma.estimation.findMany({
+          where: { companyId, ...bf.where },
+          include: {
+            enquiry: { select: { inquiryNo: true, inspections: { select: { id: true, status: true, inspectorName: true }, take: 1 } } },
+            bor: { select: { id: true, borNo: true, status: true, revision: true } },
+            lines: true,
+            vendorQuotes: { orderBy: { rank: "asc" } },
+            quotations: { select: { id: true, quoteNo: true } },
+          },
+          orderBy: { updatedAt: "desc" },
+        }),
+        prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } }),
+        prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } }),
+        prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } } }, orderBy: { updatedAt: "desc" } }),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.invoice.findMany({ where: { companyId, status: { not: "VOID" } }, select: { clientId: true, grandTotal: true, paidAmount: true } }),
         prisma.branch.findMany({ where: { companyId, isActive: true, ...(ctx.allBranchesAccess ? {} : { id: { in: ctx.allowedBranchIds } }) }, orderBy: { isDefault: "desc" } }),
         prisma.membership.findMany({ where: { companyId, isActive: true }, include: { user: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: "asc" } }),
+        prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, fullName: true, designation: true, phone: true, email: true }, orderBy: { fullName: "asc" } }),
+        prisma.vendor.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true, phone: true, altPhone: true, email: true, vendorType: true, trnNumber: true, address: true, trade: true, oldBalance: true, createdAt: true }, orderBy: { createdAt: "desc" } }),
+        prisma.termsTemplate.findMany({ where: { companyId, docType: { in: ["QUOTE_OVERVIEW", "QUOTE_FULL", "QUOTE_DETAILED"] } }, orderBy: { createdAt: "asc" } }),
       ]);
+
+    const formatOrder: Array<"OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE"> = ["OVERVIEW", "FULL_QUOTE", "DETAILED_QUOTE"];
+    const quoteTemplates = [];
+    for (const fmt of formatOrder) {
+      const def = DEFAULT_QUOTE_TEMPLATES[fmt];
+      let rec = existingQuoteTemplates.find((t) => t.docType === def.docType);
+      if (!rec) {
+        rec = await prisma.termsTemplate.create({
+          data: {
+            companyId,
+            docType: def.docType,
+            title: def.title,
+            content: JSON.stringify({
+              headerNote: def.headerNote,
+              scopeIncludes: def.scopeIncludes,
+              scopeExcludes: def.scopeExcludes,
+              paymentTerms: def.paymentTerms,
+              deliveryAssumptions: def.deliveryAssumptions,
+              termsConditions: def.termsConditions,
+            }),
+          },
+        });
+      }
+      const parsed = parseQuoteTemplateContent(rec.content, def);
+      quoteTemplates.push({
+        id: rec.id,
+        formatType: fmt,
+        docType: rec.docType,
+        title: rec.title,
+        headerNote: parsed.headerNote,
+        scopeIncludes: parsed.scopeIncludes,
+        scopeExcludes: parsed.scopeExcludes,
+        paymentTerms: parsed.paymentTerms,
+        deliveryAssumptions: parsed.deliveryAssumptions,
+        termsConditions: parsed.termsConditions,
+        headerImageUrl: parsed.headerImageUrl,
+        headerAspectRatio: parsed.headerAspectRatio,
+        footerImageUrl: parsed.footerImageUrl,
+        footerAspectRatio: parsed.footerAspectRatio,
+        watermarkImageUrl: parsed.watermarkImageUrl,
+        watermarkText: parsed.watermarkText,
+        watermarkOpacity: parsed.watermarkOpacity,
+        pageTheme: parsed.pageTheme,
+      });
+    }
 
     const clientsWithExposure = clients.map((c) => {
       const unpaid = invoices
@@ -168,6 +474,123 @@ export async function GET(req: Request) {
       role: m.role,
     }));
 
+    const seenInspectorNames = new Set<string>();
+    const inspectors: Array<{ id: string; fullName: string; designation?: string | null; phone?: string | null; email?: string | null }> = [];
+    for (const emp of employees) {
+      const key = emp.fullName.trim().toLowerCase();
+      if (!key || seenInspectorNames.has(key)) continue;
+      seenInspectorNames.add(key);
+      inspectors.push({ id: emp.id, fullName: emp.fullName, designation: emp.designation, phone: emp.phone, email: emp.email });
+    }
+    for (const u of users) {
+      const key = u.fullName.trim().toLowerCase();
+      if (!key || seenInspectorNames.has(key)) continue;
+      seenInspectorNames.add(key);
+      inspectors.push({ id: u.id, fullName: u.fullName, designation: u.role, phone: null, email: u.email });
+    }
+
+    const normItemKey = (s: string) =>
+      String(s || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const itemCatalogMap = new Map<string, { key: string; name: string; category: string; unit: string }>();
+    const registerCatalogItem = (name?: string | null, category?: string | null, unit?: string | null) => {
+      const cleanName = String(name || "").trim();
+      const key = normItemKey(cleanName);
+      if (!key || itemCatalogMap.has(key)) return;
+      itemCatalogMap.set(key, {
+        key,
+        name: cleanName,
+        category: String(category || "PURCHASE").trim() || "PURCHASE",
+        unit: String(unit || "NOS").trim() || "NOS",
+      });
+    };
+
+    for (const b of bors) {
+      for (const ln of b.lines || []) {
+        registerCatalogItem(ln.itemName, ln.description, ln.unit);
+      }
+    }
+    for (const est of estimations) {
+      for (const ln of est.lines || []) {
+        registerCatalogItem(ln.description, ln.head, ln.unit);
+      }
+    }
+    for (const srv of services) {
+      registerCatalogItem(srv.name, "PURCHASE", srv.unit);
+    }
+
+    const borById = new Map(bors.map((b) => [b.id, b]));
+    const historicalRatesAcc = new Map<
+      string,
+      Map<
+        string,
+        {
+          vendorId: string | null;
+          vendorName: string;
+          unitRate: number;
+          sourceQty: number;
+          sourceUnit: string;
+          sourceTotal: number;
+          estNo: string;
+          estId: string;
+          quotedAt: string;
+        }
+      >
+    >();
+
+    for (const est of estimations) {
+      const linkedBor = est.borId ? borById.get(est.borId) : null;
+      const srcLines: Array<{ name: string; qty: number; unit: string }> = linkedBor?.lines?.length
+        ? linkedBor.lines.map((l) => ({ name: l.itemName, qty: Number(l.qty || 1) || 1, unit: l.unit || "NOS" }))
+        : (est.lines || []).map((l) => ({ name: l.description, qty: Number(l.qty || 1) || 1, unit: l.unit || "NOS" }));
+
+      for (const vq of est.vendorQuotes || []) {
+        if (!vq.notes || !vq.vendorName) continue;
+        let parsedNotes: any = null;
+        try {
+          parsedNotes = JSON.parse(vq.notes);
+        } catch {
+          parsedNotes = null;
+        }
+        const itemPrices = parsedNotes?.itemPrices;
+        if (!itemPrices || typeof itemPrices !== "object") continue;
+        for (const [idxStr, rawPrice] of Object.entries(itemPrices)) {
+          const idx = Number(idxStr);
+          const price = num(rawPrice);
+          const src = srcLines[idx];
+          if (!src || price <= 0) continue;
+          const itemKey = normItemKey(src.name);
+          if (!itemKey) continue;
+          const unitRate = round2(price / (src.qty || 1));
+          const supplierKey = (vq.vendorId || vq.vendorName).toLowerCase().trim();
+          if (!historicalRatesAcc.has(itemKey)) historicalRatesAcc.set(itemKey, new Map());
+          const bySupplier = historicalRatesAcc.get(itemKey)!;
+          if (!bySupplier.has(supplierKey)) {
+            bySupplier.set(supplierKey, {
+              vendorId: vq.vendorId || null,
+              vendorName: vq.vendorName,
+              unitRate,
+              sourceQty: src.qty,
+              sourceUnit: src.unit,
+              sourceTotal: round2(price),
+              estNo: est.estNo,
+              estId: est.id,
+              quotedAt: new Date(vq.updatedAt || est.updatedAt).toISOString(),
+            });
+          }
+        }
+      }
+    }
+
+    const historicalSupplierRates: Record<string, Array<any>> = {};
+    for (const [itemKey, bySupplier] of historicalRatesAcc.entries()) {
+      historicalSupplierRates[itemKey] = Array.from(bySupplier.values()).sort((a, b) => a.unitRate - b.unitRate);
+    }
+
     return NextResponse.json({
       clients: clientsWithExposure,
       leads,
@@ -177,11 +600,17 @@ export async function GET(req: Request) {
       inspections,
       estimations,
       boqs,
+      bors,
       quotations,
+      itemCatalog: Array.from(itemCatalogMap.values()),
+      historicalSupplierRates,
       services,
       gradeCategories,
       branches,
       users,
+      inspectors,
+      vendors,
+      quoteTemplates,
     });
   } catch (err) {
     return handleApiError(err);
@@ -279,6 +708,9 @@ export async function POST(req: Request) {
         location: z.string().optional(),
         subject: z.string().optional(),
         scopeOfWorks: z.string().optional(),
+        leadSource: z.string().optional(),
+        attachmentNames: z.string().optional(),
+        attachmentDocs: z.string().optional(),
       }).parse(body);
       const missingFields = computeEnquiryMissingFields(data);
       const leadNo = await nextDocNumber(ctx.companyId, "LEAD", "LEAD-");
@@ -286,7 +718,7 @@ export async function POST(req: Request) {
         data: {
           companyId: ctx.companyId,
           leadNo,
-          source: "MANUAL",
+          source: data.leadSource?.trim() || "MANUAL",
           companyName: data.companyName || null,
           pocName: data.pocName || null,
           pocMobile: data.pocMobile || null,
@@ -294,6 +726,8 @@ export async function POST(req: Request) {
           location: data.location || null,
           subject: data.subject || null,
           scopeOfWorks: data.scopeOfWorks || null,
+          attachmentNames: data.attachmentNames || null,
+          attachmentDocs: data.attachmentDocs || null,
           missingFields,
           status: "NEW",
         },
@@ -319,26 +753,56 @@ export async function POST(req: Request) {
       const resolvedBranch = resolveBranchIdForWrite(ctx, lead.branchId || null);
       if ("error" in resolvedBranch) return resolvedBranch.error;
 
+      const matchedClient = await ensureClientForEnquiry(ctx.companyId, ctx.userName, {
+        companyName: lead.companyName,
+        email: lead.pocEmail || lead.senderEmail,
+        phone: lead.pocMobile,
+        location: lead.location,
+      });
+
       const inquiryNo = await nextDocNumber(ctx.companyId, "ENQUIRY", "INQ-");
       const enq = await prisma.enquiry.create({
         data: {
           companyId: ctx.companyId,
           branchId: resolvedBranch.branchId,
           inquiryNo,
-          clientType: "NEW_LEAD",
-          companyName: lead.companyName?.trim() || lead.senderName?.trim() || "Pending Company",
+          clientType: matchedClient ? "EXISTING_CLIENT" : "NEW_LEAD",
+          clientId: matchedClient?.id || null,
+          companyName: matchedClient?.name || lead.companyName?.trim() || lead.senderName?.trim() || "Pending Company",
           pocName: lead.pocName?.trim() || lead.senderName?.trim() || "Pending POC",
-          pocMobile: lead.pocMobile?.trim() || "TBD",
-          pocEmail: lead.pocEmail || lead.senderEmail || null,
-          location: lead.location || null,
+          pocMobile: lead.pocMobile?.trim() || matchedClient?.phone || "TBD",
+          pocEmail: lead.pocEmail || lead.senderEmail || matchedClient?.email || null,
+          location: lead.location || matchedClient?.location || null,
+          address: matchedClient?.address || null,
           scopeOfWorks: lead.scopeOfWorks?.trim() || lead.subject?.trim() || "TBD — clarify scope with client",
           attachmentNames: lead.attachmentNames || null,
-          leadSource: lead.source === "EMAIL" ? "Email" : "Manual",
+          leadSource: lead.source === "EMAIL" ? "Email" : lead.source === "MANUAL" ? "Manual" : lead.source,
           missingFields,
           status: missingFields ? "CLARIFICATION_REQUIRED" : "RECEIVED",
           loggedByName: ctx.userName,
         },
       });
+
+      if (lead.attachmentDocs) {
+        try {
+          const docs = JSON.parse(lead.attachmentDocs) as Array<{ name?: string; url?: string }>;
+          if (Array.isArray(docs) && docs.length > 0) {
+            await prisma.drawing.createMany({
+              data: docs
+                .filter((d) => d?.name && d?.url)
+                .map((d) => ({
+                  companyId: ctx.companyId,
+                  enquiryId: enq.id,
+                  label: String(d.name),
+                  url: String(d.url),
+                  addedBy: ctx.userName,
+                })),
+            });
+          }
+        } catch {
+          // ignore invalid attachmentDocs JSON
+        }
+      }
 
       await prisma.lead.update({
         where: { id: lead.id },
@@ -437,24 +901,35 @@ export async function POST(req: Request) {
       const resolvedBranch = resolveBranchIdForWrite(ctx, data.branchId || null);
       if ("error" in resolvedBranch) return resolvedBranch.error;
 
+      const matchedClient = await ensureClientForEnquiry(ctx.companyId, ctx.userName, {
+        clientId: data.clientId || null,
+        companyName: data.companyName,
+        email: data.pocEmail,
+        phone: data.pocMobile,
+        location: data.location,
+        address: data.address,
+      });
+      const resolvedClientId = data.clientId || matchedClient?.id || null;
+      const resolvedClientType = resolvedClientId ? "EXISTING_CLIENT" : data.clientType;
+
       const inquiryNo = await nextDocNumber(ctx.companyId, "ENQUIRY", "INQ-");
       const enq = await prisma.enquiry.create({
         data: {
           companyId: ctx.companyId,
           branchId: resolvedBranch.branchId,
           inquiryNo,
-          clientType: data.clientType,
-          clientId: data.clientId || null,
+          clientType: resolvedClientType,
+          clientId: resolvedClientId,
           companyName: data.companyName,
           projectTitle: data.projectTitle || null,
           pocName: data.pocName,
           pocMobile: data.pocMobile,
-          pocEmail: data.pocEmail || null,
+          pocEmail: data.pocEmail || matchedClient?.email || null,
           sitePersonName: data.sitePersonName || null,
           siteContactNo: data.siteContactNo || null,
           siteEmail: data.siteEmail || null,
-          location: data.location || null,
-          address: data.address || null,
+          location: data.location || matchedClient?.location || null,
+          address: data.address || matchedClient?.address || null,
           mapUrl: data.mapUrl || null,
           scopeOfWorks: data.scopeOfWorks,
           referenceDrawingNo: data.referenceDrawingNo || null,
@@ -505,9 +980,7 @@ export async function POST(req: Request) {
           status: "OPEN",
         },
       });
-      if (!enq.isFinalized) {
-        await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "CLARIFICATION_REQUIRED" } });
-      }
+      await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "CLARIFICATION_REQUIRED" } });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "EnquiryClarification", clar.id, `Asked client on ${enq.inquiryNo}`);
       return NextResponse.json(clar, { status: 201 });
     }
@@ -538,6 +1011,62 @@ export async function POST(req: Request) {
       return NextResponse.json(activity, { status: 201 });
     }
 
+    if (entity === "vendor") {
+      const data = z.object({
+        name: z.string().min(2),
+        vendorType: z.enum(["SUPPLIER", "SUBCONTRACTOR"]).default("SUPPLIER"),
+        phone: z.string().min(2),
+        altPhone: z.string().optional(),
+        email: z.string().email().optional().or(z.literal("")),
+        trnNumber: z.string().optional(),
+        address: z.string().optional(),
+        trade: z.string().optional(),
+        oldBalance: z.coerce.number().min(0).default(0),
+      }).parse(body);
+
+      const vendor = await prisma.vendor.create({
+        data: {
+          companyId: ctx.companyId,
+          name: data.name.trim(),
+          vendorType: data.vendorType,
+          phone: data.phone.trim(),
+          altPhone: data.altPhone?.trim() || null,
+          email: data.email?.trim() || null,
+          trnNumber: data.trnNumber?.trim() || null,
+          address: data.address?.trim() || null,
+          trade: data.trade?.trim() || null,
+          oldBalance: data.oldBalance,
+          createdByName: ctx.userName,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Vendor", vendor.id, `Created vendor ${vendor.name}`);
+      return NextResponse.json(vendor, { status: 201 });
+    }
+
+    if (entity === "inspector") {
+      const data = z.object({
+        fullName: z.string().min(2),
+        designation: z.string().optional(),
+        phone: z.string().optional(),
+        email: z.string().email().optional().or(z.literal("")),
+      }).parse(body);
+
+      const empCode = await nextDocNumber(ctx.companyId, "EMP", "EMP-");
+      const emp = await prisma.employee.create({
+        data: {
+          companyId: ctx.companyId,
+          empCode,
+          fullName: data.fullName.trim(),
+          designation: data.designation?.trim() || "Inspector",
+          phone: data.phone?.trim() || "",
+          email: data.email?.trim() || null,
+          isActive: true,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Employee", emp.id, `Added inspector ${emp.fullName}`);
+      return NextResponse.json({ id: emp.id, fullName: emp.fullName, designation: emp.designation, phone: emp.phone, email: emp.email }, { status: 201 });
+    }
+
     if (entity === "inspection") {
       const data = z.object({
         enquiryId: z.string().min(1),
@@ -552,12 +1081,27 @@ export async function POST(req: Request) {
         attachmentNames: z.string().optional(),
         notes: z.string().optional(),
         findings: z.string().optional(),
+        snapshotCompany: z.string().optional(),
+        snapshotSitePerson: z.string().optional(),
+        snapshotSiteContact: z.string().optional(),
+        snapshotLocation: z.string().optional(),
+        snapshotScope: z.string().optional(),
       }).parse(body);
 
       const enq = await prisma.enquiry.findFirst({ where: { id: data.enquiryId, companyId: ctx.companyId } });
       if (!enq) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, enq.branchId)) {
         return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      }
+      const existingActiveInsp = await prisma.siteInspection.findFirst({
+        where: { companyId: ctx.companyId, enquiryId: enq.id, status: { not: "CANCELLED" } },
+        select: { id: true, inspectorName: true },
+      });
+      if (existingActiveInsp) {
+        return NextResponse.json(
+          { error: `Site inspection is already assigned for ${enq.inquiryNo} (${existingActiveInsp.inspectorName}). Edit the existing inspection instead.` },
+          { status: 409 },
+        );
       }
 
       const insp = await prisma.siteInspection.create({
@@ -579,14 +1123,92 @@ export async function POST(req: Request) {
           status: data.findings ? "REPORT_CREATED" : "SCHEDULED",
         },
       });
-      await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "INSPECTION_SCHEDULED" } });
+      await prisma.enquiry.update({
+        where: { id: enq.id },
+        data: {
+          status: "INSPECTION_SCHEDULED",
+          ...(data.snapshotCompany !== undefined && data.snapshotCompany.trim() ? { companyName: data.snapshotCompany.trim() } : {}),
+          ...(data.snapshotSitePerson !== undefined ? { sitePersonName: data.snapshotSitePerson.trim() || null } : {}),
+          ...(data.snapshotSiteContact !== undefined ? { siteContactNo: data.snapshotSiteContact.trim() || null } : {}),
+          ...(data.snapshotLocation !== undefined ? { address: data.snapshotLocation.trim() || null } : {}),
+          ...(data.snapshotScope !== undefined && data.snapshotScope.trim() ? { scopeOfWorks: data.snapshotScope.trim() } : {}),
+        },
+      });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "SiteInspection", insp.id, `Scheduled site inspection for ${enq.inquiryNo}`);
       return NextResponse.json(insp, { status: 201 });
+    }
+
+    if (entity === "bor") {
+      const data = z.object({
+        enquiryId: z.string().optional(),
+        inspectionId: z.string().optional(),
+        companyName: z.string().min(1),
+        projectTitle: z.string().optional(),
+        notes: z.string().optional(),
+        lines: z.array(z.object({
+          itemName: z.string().min(1),
+          description: z.string().optional(),
+          unit: z.string().default("NOS"),
+          qty: z.coerce.number().min(0).default(1),
+          unitPrice: z.coerce.number().min(0).default(0),
+          notes: z.string().optional(),
+        })).default([]),
+      }).parse(body);
+
+      const resolvedBranch = resolveBranchIdForWrite(ctx, body.branchId || null);
+      if ("error" in resolvedBranch) return resolvedBranch.error;
+
+      if (data.inspectionId) {
+        const srcInsp = await prisma.siteInspection.findFirst({
+          where: { id: data.inspectionId, companyId: ctx.companyId },
+          select: { externalReportName: true, status: true },
+        });
+        if (srcInsp && (!srcInsp.externalReportName || srcInsp.status !== "REPORT_VERIFIED")) {
+          return NextResponse.json(
+            { error: "Upload and Verify the external report in Report Creation before moving to BOR." },
+            { status: 409 },
+          );
+        }
+      }
+
+      const totalAmount = round2(data.lines.reduce((s, l) => s + round2(l.qty * l.unitPrice), 0));
+      const borNo = await nextDocNumber(ctx.companyId, "BOR", "BOR-");
+      const bor = await prisma.bor.create({
+        data: {
+          companyId: ctx.companyId,
+          branchId: resolvedBranch.branchId,
+          borNo,
+          enquiryId: data.enquiryId || null,
+          inspectionId: data.inspectionId || null,
+          companyName: data.companyName.trim(),
+          projectTitle: data.projectTitle?.trim() || null,
+          totalAmount,
+          revision: 1,
+          status: "DRAFT",
+          notes: data.notes?.trim() || null,
+          lines: {
+            create: data.lines.map((l) => ({
+              itemName: l.itemName.trim(),
+              description: l.description?.trim() || null,
+              unit: l.unit.trim() || "NOS",
+              qty: l.qty,
+              unitPrice: l.unitPrice,
+              lineTotal: round2(l.qty * l.unitPrice),
+              notes: l.notes?.trim() || null,
+            })),
+          },
+        },
+        include: { lines: true },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "BOR", bor.id, `Created BOR ${bor.borNo} (${ctx.currency} ${totalAmount})`);
+      return NextResponse.json(bor, { status: 201 });
     }
 
     if (entity === "estimation") {
       const data = z.object({
         enquiryId: z.string().min(1),
+        borId: z.string().optional(),
+        syncToBor: z.boolean().optional(),
         projectDurationValue: z.coerce.number().int().min(0).optional(),
         projectDurationUnit: z.enum(["DAYS", "MONTHS"]).default("DAYS"),
         currency: z.string().min(2).max(10).default(ctx.currency || "AED"),
@@ -602,6 +1224,7 @@ export async function POST(req: Request) {
         negotiationMode: z.enum(["NONE", "ADD", "SUBTRACT", "DISCOUNT_PCT"]).default("NONE"),
         negotiationValue: z.coerce.number().min(0).default(0),
         proposedQuoteValue: z.coerce.number().min(0).optional(),
+        status: z.enum(["DRAFT", "COMPLETED", "SUBMITTED"]).optional(),
         notes: z.string().optional(),
         lines: z.array(z.object({
           head: z.string().default("PURCHASE"),
@@ -621,11 +1244,15 @@ export async function POST(req: Request) {
       if (!canAccessBranchRecord(ctx, enq.branchId)) {
         return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       }
-      if (!enq.isFinalized && ["RECEIVED", "CLARIFICATION_REQUIRED"].includes(enq.status)) {
-        return NextResponse.json({ error: "Enquiry must be finalized before creating an estimation" }, { status: 409 });
+      if (!data.borId) {
+        return NextResponse.json({ error: "Direct estimation is disabled. Please finalize a BOR first and move to Estimation." }, { status: 409 });
       }
-      if (enq.inspectionRequired && !enq.inspections.some((i) => i.status === "VERIFIED")) {
-        return NextResponse.json({ error: "Site inspection report & client scope confirmation must be verified before estimation (or mark inspection as No / Deferred)" }, { status: 409 });
+      const linkedBor = await prisma.bor.findFirst({
+        where: { id: data.borId, companyId: ctx.companyId },
+        select: { id: true, status: true },
+      });
+      if (!linkedBor || linkedBor.status !== "FINALIZED") {
+        return NextResponse.json({ error: "Selected BOR must be Finalized before moving to Estimation." }, { status: 409 });
       }
 
       const lineSumByHead = (data.lines || []).reduce(
@@ -660,6 +1287,7 @@ export async function POST(req: Request) {
           branchId: enq.branchId,
           estNo,
           enquiryId: enq.id,
+          borId: data.borId || null,
           companyName: enq.companyName,
           projectDurationValue: data.projectDurationValue ?? null,
           projectDurationUnit: data.projectDurationUnit,
@@ -681,7 +1309,7 @@ export async function POST(req: Request) {
           commercialFloor,
           proposedQuoteValue,
           negotiableBuffer,
-          status: "SUBMITTED",
+          status: data.status || "COMPLETED",
           notes: data.notes || null,
           ...(data.lines?.length
             ? {
@@ -700,9 +1328,35 @@ export async function POST(req: Request) {
             : {}),
         },
       });
+      if (Array.isArray(body.vendorQuotes)) {
+        await saveRankedVendorQuotes(ctx.companyId, est.id, body.vendorQuotes);
+      }
+      if (data.borId && data.lines?.length) {
+        await prisma.borLine.deleteMany({ where: { borId: data.borId } });
+        const borTotal = round2(data.lines.reduce((s, l) => s + round2(l.qty * l.unitCost), 0));
+        await prisma.bor.update({
+          where: { id: data.borId },
+          data: {
+            totalAmount: borTotal,
+            lines: {
+              create: data.lines.map((l) => ({
+                itemName: l.description,
+                unit: l.unit || "NOS",
+                qty: l.qty,
+                unitPrice: l.unitCost,
+                lineTotal: round2(l.qty * l.unitCost),
+              })),
+            },
+          },
+        });
+      }
       await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "ESTIMATED" } });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Estimation", est.id, `Created estimation ${est.estNo} (${ctx.currency} ${grandTotal})`);
-      return NextResponse.json(est, { status: 201 });
+      const fullEst = await prisma.estimation.findUnique({
+        where: { id: est.id },
+        include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
+      });
+      return NextResponse.json(fullEst || est, { status: 201 });
     }
 
     if (entity === "boq") {
@@ -784,7 +1438,7 @@ export async function POST(req: Request) {
         companyName: z.string().min(2),
         subject: z.string().optional(),
         projectName: z.string().optional(),
-        formatType: z.enum(["CONCISE", "DETAILED"]).default("CONCISE"),
+        formatType: z.enum(["OVERVIEW", "FULL_QUOTE", "DETAILED_QUOTE", "CONCISE", "DETAILED"]).default("OVERVIEW"),
         clientId: z.string().optional().or(z.literal("")),
         enquiryId: z.string().optional().or(z.literal("")),
         estimationId: z.string().optional().or(z.literal("")),
@@ -1183,6 +1837,9 @@ export async function PATCH(req: Request) {
         location: z.string().optional(),
         subject: z.string().optional(),
         scopeOfWorks: z.string().optional(),
+        leadSource: z.string().optional(),
+        attachmentNames: z.string().optional(),
+        attachmentDocs: z.string().optional(),
       }).parse(body);
       const missingFields = computeEnquiryMissingFields(data);
       const leadNo = await nextDocNumber(ctx.companyId, "LEAD", "LEAD-");
@@ -1190,7 +1847,7 @@ export async function PATCH(req: Request) {
         data: {
           companyId: ctx.companyId,
           leadNo,
-          source: "MANUAL",
+          source: data.leadSource?.trim() || "MANUAL",
           companyName: data.companyName || null,
           pocName: data.pocName || null,
           pocMobile: data.pocMobile || null,
@@ -1198,6 +1855,8 @@ export async function PATCH(req: Request) {
           location: data.location || null,
           subject: data.subject || null,
           scopeOfWorks: data.scopeOfWorks || null,
+          attachmentNames: data.attachmentNames || null,
+          attachmentDocs: data.attachmentDocs || null,
           missingFields,
           status: "NEW",
         },
@@ -1223,26 +1882,56 @@ export async function PATCH(req: Request) {
       const resolvedBranch = resolveBranchIdForWrite(ctx, lead.branchId || null);
       if ("error" in resolvedBranch) return resolvedBranch.error;
 
+      const matchedClient = await ensureClientForEnquiry(ctx.companyId, ctx.userName, {
+        companyName: lead.companyName,
+        email: lead.pocEmail || lead.senderEmail,
+        phone: lead.pocMobile,
+        location: lead.location,
+      });
+
       const inquiryNo = await nextDocNumber(ctx.companyId, "ENQUIRY", "INQ-");
       const enq = await prisma.enquiry.create({
         data: {
           companyId: ctx.companyId,
           branchId: resolvedBranch.branchId,
           inquiryNo,
-          clientType: "NEW_LEAD",
-          companyName: lead.companyName?.trim() || lead.senderName?.trim() || "Pending Company",
+          clientType: matchedClient ? "EXISTING_CLIENT" : "NEW_LEAD",
+          clientId: matchedClient?.id || null,
+          companyName: matchedClient?.name || lead.companyName?.trim() || lead.senderName?.trim() || "Pending Company",
           pocName: lead.pocName?.trim() || lead.senderName?.trim() || "Pending POC",
-          pocMobile: lead.pocMobile?.trim() || "TBD",
-          pocEmail: lead.pocEmail || lead.senderEmail || null,
-          location: lead.location || null,
+          pocMobile: lead.pocMobile?.trim() || matchedClient?.phone || "TBD",
+          pocEmail: lead.pocEmail || lead.senderEmail || matchedClient?.email || null,
+          location: lead.location || matchedClient?.location || null,
+          address: matchedClient?.address || null,
           scopeOfWorks: lead.scopeOfWorks?.trim() || lead.subject?.trim() || "TBD — clarify scope with client",
           attachmentNames: lead.attachmentNames || null,
-          leadSource: lead.source === "EMAIL" ? "Email" : "Manual",
+          leadSource: lead.source === "EMAIL" ? "Email" : lead.source === "MANUAL" ? "Manual" : lead.source,
           missingFields,
           status: missingFields ? "CLARIFICATION_REQUIRED" : "RECEIVED",
           loggedByName: ctx.userName,
         },
       });
+
+      if (lead.attachmentDocs) {
+        try {
+          const docs = JSON.parse(lead.attachmentDocs) as Array<{ name?: string; url?: string }>;
+          if (Array.isArray(docs) && docs.length > 0) {
+            await prisma.drawing.createMany({
+              data: docs
+                .filter((d) => d?.name && d?.url)
+                .map((d) => ({
+                  companyId: ctx.companyId,
+                  enquiryId: enq.id,
+                  label: String(d.name),
+                  url: String(d.url),
+                  addedBy: ctx.userName,
+                })),
+            });
+          }
+        } catch {
+          // ignore invalid attachmentDocs JSON
+        }
+      }
 
       await prisma.lead.update({
         where: { id: lead.id },
@@ -1269,6 +1958,37 @@ export async function PATCH(req: Request) {
       });
       await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Lead", lead.id, `Confirmed ${lead.leadNo} → ${enq.inquiryNo}`);
       return NextResponse.json({ enquiry: enq, missingFields }, { status: 201 });
+    }
+
+    if (entity === "vendor") {
+      const data = z.object({
+        name: z.string().min(2),
+        vendorType: z.enum(["SUPPLIER", "SUBCONTRACTOR"]).default("SUPPLIER"),
+        phone: z.string().min(2),
+        altPhone: z.string().optional(),
+        email: z.string().email().optional().or(z.literal("")),
+        trnNumber: z.string().optional(),
+        address: z.string().optional(),
+        trade: z.string().optional(),
+        oldBalance: z.coerce.number().min(0).default(0),
+      }).parse(body);
+      const updated = await prisma.vendor.updateMany({
+        where: { id, companyId: ctx.companyId },
+        data: {
+          name: data.name.trim(),
+          vendorType: data.vendorType,
+          phone: data.phone.trim(),
+          altPhone: data.altPhone?.trim() || null,
+          email: data.email?.trim() || null,
+          trnNumber: data.trnNumber?.trim() || null,
+          address: data.address?.trim() || null,
+          trade: data.trade?.trim() || null,
+          oldBalance: data.oldBalance,
+        },
+      });
+      if (updated.count === 0) return NextResponse.json({ error: "Vendor not found" }, { status: 404 });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Vendor", id, `Updated vendor ${data.name}`);
+      return NextResponse.json({ ok: true });
     }
 
     if (entity === "client") {
@@ -1305,9 +2025,6 @@ export async function PATCH(req: Request) {
       const existing = await prisma.enquiry.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      if (existing.isFinalized) {
-        return NextResponse.json({ error: "Finalized enquiry is locked and read-only. Create a controlled revision/addendum if changes are needed." }, { status: 409 });
-      }
       const data = z.object({
         clientType: z.enum(["NEW_LEAD", "EXISTING_CLIENT"]).optional(),
         clientId: z.string().optional().or(z.literal("")).nullable(),
@@ -1361,6 +2078,7 @@ export async function PATCH(req: Request) {
       const existing = await prisma.lead.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
       const nextStatus = z.enum(["NEW", "CONFIRMED", "HOLD", "CLOSED"]).parse(body.status);
+
       await prisma.lead.update({
         where: { id: existing.id },
         data: {
@@ -1586,9 +2304,7 @@ export async function PATCH(req: Request) {
           status: "OPEN",
         },
       });
-      if (!enq.isFinalized) {
-        await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "CLARIFICATION_REQUIRED" } });
-      }
+      await prisma.enquiry.update({ where: { id: enq.id }, data: { status: "CLARIFICATION_REQUIRED" } });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "EnquiryClarification", clar.id, `Asked client on ${enq.inquiryNo}`);
       return NextResponse.json(clar, { status: 201 });
     }
@@ -1702,12 +2418,16 @@ export async function PATCH(req: Request) {
 
       let nextStatus = body.status ? String(body.status) : existing.status;
       if (nextStatus === "AUTO") {
-        if (body.reportPdfName || existing.reportPdfName) nextStatus = "REPORT_CREATED";
-        else if (body.attachmentNames || existing.attachmentNames || body.findings || existing.findings) nextStatus = "COMPLETED";
-        else nextStatus = existing.status;
+        if (body.externalReportUrl || body.externalReportName || body.reportPdfName || existing.externalReportUrl || existing.reportPdfName) {
+          nextStatus = "REPORT_CREATED";
+        } else if (body.attachmentNames || existing.attachmentNames || body.findings || existing.findings || body.measurements || existing.measurements) {
+          nextStatus = "COMPLETED";
+        } else {
+          nextStatus = existing.status;
+        }
       }
 
-      await prisma.siteInspection.update({
+      const updatedInsp = await prisma.siteInspection.update({
         where: { id: existing.id },
         data: {
           inspectorName: body.inspectorName ? String(body.inspectorName) : undefined,
@@ -1718,15 +2438,73 @@ export async function PATCH(req: Request) {
           siteConditions: body.siteConditions !== undefined ? String(body.siteConditions || "") || null : undefined,
           requirements: body.requirements !== undefined ? String(body.requirements || "") || null : undefined,
           voiceNotesTranscript: body.voiceNotesTranscript !== undefined ? String(body.voiceNotesTranscript || "") || null : undefined,
+          voiceNoteUrl: body.voiceNoteUrl !== undefined ? String(body.voiceNoteUrl || "") || null : undefined,
+          voiceNoteLang: body.voiceNoteLang !== undefined ? String(body.voiceNoteLang || "") || null : undefined,
+          voiceTranscriptNative: body.voiceTranscriptNative !== undefined ? String(body.voiceTranscriptNative || "") || null : undefined,
+          voiceTranscriptEn: body.voiceTranscriptEn !== undefined ? String(body.voiceTranscriptEn || "") || null : undefined,
           rescheduleReason: body.rescheduleReason !== undefined ? String(body.rescheduleReason || "") || null : undefined,
           attachmentNames: body.attachmentNames !== undefined ? String(body.attachmentNames || "") || null : undefined,
           reportPdfName: body.reportPdfName !== undefined ? String(body.reportPdfName || "") || null : undefined,
+          externalReportUrl: body.externalReportUrl !== undefined ? String(body.externalReportUrl || "") || null : undefined,
+          externalReportName: body.externalReportName !== undefined ? String(body.externalReportName || "") || null : undefined,
+          reportCreatedAt: (body.externalReportUrl || body.externalReportName) ? new Date() : undefined,
+          reportCreatedBy: (body.externalReportUrl || body.externalReportName) ? ctx.userName : undefined,
           notes: body.notes !== undefined ? String(body.notes || "") || null : undefined,
           findings: body.findings !== undefined ? String(body.findings) : undefined,
           verifiedBy: nextStatus === "VERIFIED" ? ctx.userName : undefined,
           verifiedAt: nextStatus === "VERIFIED" ? new Date() : undefined,
         },
       });
+
+      let autoBor: any = null;
+      if (nextStatus === "REPORT_VERIFIED") {
+        const existingBor = await prisma.bor.findFirst({
+          where: { companyId: ctx.companyId, OR: [{ inspectionId: existing.id }, { enquiryId: existing.enquiryId }] },
+          include: { lines: true },
+        });
+        if (existingBor) {
+          autoBor = await prisma.bor.update({
+            where: { id: existingBor.id },
+            data: {
+              projectTitle: updatedInsp.enquiryId ? existingBor.projectTitle : existingBor.projectTitle,
+              notes: updatedInsp.findings || existingBor.notes,
+              revision: existingBor.revision + 1,
+              status: existingBor.status === "FINALIZED" ? "REVISED" : existingBor.status,
+            },
+            include: { lines: true },
+          });
+        } else {
+          const parentEnq = await prisma.enquiry.findUnique({ where: { id: existing.enquiryId } });
+          if (parentEnq) {
+            const borNo = await nextDocNumber(ctx.companyId, "BOR", "BOR-");
+            autoBor = await prisma.bor.create({
+              data: {
+                companyId: ctx.companyId,
+                branchId: parentEnq.branchId,
+                borNo,
+                enquiryId: parentEnq.id,
+                inspectionId: existing.id,
+                companyName: parentEnq.companyName,
+                projectTitle: parentEnq.scopeOfWorks,
+                notes: updatedInsp.findings || null,
+                status: "DRAFT",
+                lines: {
+                  create: [
+                    {
+                      itemName: updatedInsp.findings || parentEnq.scopeOfWorks || "Project Requirement",
+                      unit: "NOS",
+                      qty: 1,
+                      unitPrice: 0,
+                      lineTotal: 0,
+                    },
+                  ],
+                },
+              },
+              include: { lines: true },
+            });
+          }
+        }
+      }
 
       let targetEst: any = null;
       if (["SCHEDULED", "ACCEPTED", "IN_PROGRESS"].includes(nextStatus)) {
@@ -1758,13 +2536,309 @@ export async function PATCH(req: Request) {
         await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "ESTIMATED" } });
       }
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteInspection", existing.id, `Updated inspection status → ${nextStatus}`);
-      return NextResponse.json({ ok: true, status: nextStatus, ...(targetEst ? { estimation: targetEst } : {}) });
+      return NextResponse.json({ ok: true, status: nextStatus, ...(targetEst ? { estimation: targetEst } : {}), ...(autoBor ? { bor: autoBor } : {}) });
+    }
+
+    if (entity === "bor") {
+      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+
+      if (body.action === "FINALIZE") {
+        const updated = await prisma.bor.update({
+          where: { id: existing.id },
+          data: { status: "FINALIZED", finalizedBy: ctx.userName, finalizedAt: new Date() },
+          include: { lines: true },
+        });
+        let autoEst = await prisma.estimation.findFirst({
+          where: { companyId: ctx.companyId, borId: existing.id },
+          include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
+        });
+        if (autoEst) {
+          const purchaseTotal = round2(updated.lines.reduce((s, l) => s + num(l.lineTotal), 0));
+          const estimatedProfit = round2((purchaseTotal * num(autoEst.profitMarkupPct || 35)) / 100);
+          const internalProvision = round2((estimatedProfit * num(autoEst.provisionRatePct || 9)) / 100);
+          const commercialFloor = round2(purchaseTotal + estimatedProfit + internalProvision);
+          await prisma.estimationLine.deleteMany({ where: { estimationId: autoEst.id } });
+          autoEst = await prisma.estimation.update({
+            where: { id: autoEst.id },
+            data: {
+              version: autoEst.version + 1,
+              scopeSummary: existing.projectTitle || autoEst.scopeSummary,
+              purchaseTotal,
+              grandTotal: purchaseTotal,
+              estimatedProfit,
+              internalProvision,
+              commercialFloor,
+              proposedQuoteValue: commercialFloor,
+              status: autoEst.status === "APPROVED" ? "REVISED" : autoEst.status,
+              lines: {
+                create: updated.lines.map((l) => ({
+                  head: l.description || "PURCHASE",
+                  description: l.itemName,
+                  unit: l.unit || "NOS",
+                  duration: l.notes || null,
+                  qty: l.qty,
+                  unitCost: l.unitPrice,
+                  totalCost: l.lineTotal,
+                })),
+              },
+            },
+            include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
+          });
+        } else if (existing.enquiryId) {
+          const estNo = await nextDocNumber(ctx.companyId, "ESTIMATION", "EST-");
+          const purchaseTotal = round2(updated.lines.reduce((s, l) => s + num(l.lineTotal), 0));
+          const estimatedProfit = round2((purchaseTotal * 35) / 100);
+          const internalProvision = round2((estimatedProfit * 9) / 100);
+          const commercialFloor = round2(purchaseTotal + estimatedProfit + internalProvision);
+          autoEst = await prisma.estimation.create({
+            data: {
+              companyId: ctx.companyId,
+              branchId: existing.branchId,
+              estNo,
+              enquiryId: existing.enquiryId,
+              borId: existing.id,
+              companyName: existing.companyName,
+              currency: ctx.currency || "AED",
+              scopeSummary: existing.projectTitle || null,
+              purchaseTotal,
+              grandTotal: purchaseTotal,
+              estimatedProfit,
+              internalProvision,
+              commercialFloor,
+              proposedQuoteValue: commercialFloor,
+              status: "DRAFT",
+              lines: {
+                create: updated.lines.map((l) => ({
+                  head: l.description || "PURCHASE",
+                  description: l.itemName,
+                  unit: l.unit || "NOS",
+                  duration: l.notes || null,
+                  qty: l.qty,
+                  unitCost: l.unitPrice,
+                  totalCost: l.lineTotal,
+                })),
+              },
+            },
+            include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
+          });
+        }
+        await logAudit(ctx.companyId, ctx.userId, "FINALIZE", "BOR", existing.id, `Finalized BOR ${existing.borNo}`);
+        return NextResponse.json({ ...updated, estimation: autoEst });
+      }
+
+      if (body.action === "REVISE") {
+        const updated = await prisma.bor.update({
+          where: { id: existing.id },
+          data: { status: "REVISED", revision: existing.revision + 1 },
+          include: { lines: true },
+        });
+        await logAudit(ctx.companyId, ctx.userId, "REVISE", "BOR", existing.id, `Revised BOR ${existing.borNo} to Rev ${updated.revision}`);
+        return NextResponse.json(updated);
+      }
+
+      const incomingLines = Array.isArray(body.lines) ? body.lines : null;
+      let totalAmount = num(existing.totalAmount);
+      if (incomingLines) {
+        await prisma.borLine.deleteMany({ where: { borId: existing.id } });
+        totalAmount = round2(incomingLines.reduce((s: number, l: any) => s + round2(num(l.qty || 1) * num(l.unitPrice || 0)), 0));
+      }
+      const updated = await prisma.bor.update({
+        where: { id: existing.id },
+        data: {
+          projectTitle: body.projectTitle !== undefined ? String(body.projectTitle || "") || null : existing.projectTitle,
+          notes: body.notes !== undefined ? String(body.notes || "") || null : existing.notes,
+          totalAmount,
+          ...(incomingLines
+            ? {
+                lines: {
+                  create: incomingLines.map((l: any) => ({
+                    itemName: String(l.itemName || "Item"),
+                    description: l.description ? String(l.description) : null,
+                    unit: String(l.unit || "NOS"),
+                    qty: num(l.qty || 1),
+                    unitPrice: num(l.unitPrice || 0),
+                    lineTotal: round2(num(l.qty || 1) * num(l.unitPrice || 0)),
+                    notes: l.notes ? String(l.notes) : null,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: { lines: true },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "BOR", existing.id, `Updated BOR ${existing.borNo}`);
+      return NextResponse.json(updated);
     }
 
     if (entity === "estimation") {
       const existing = await prisma.estimation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Estimation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+
+      if (body.action === "FINALIZE") {
+        const updated = await prisma.estimation.update({
+          where: { id: existing.id },
+          data: { status: "APPROVED", finalizedBy: ctx.userName, finalizedAt: new Date(), approvedBy: ctx.userName, approvedAt: new Date() },
+          include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true, quotations: true },
+        });
+
+        const autoCreatedQuotations: any[] = [];
+        const hasConfirmedQuote = updated.quotations.some((q) => q.clientStage === "CONFIRMED" || q.approvalStatus === "APPROVED");
+        if (!hasConfirmedQuote || body.regenerateQuotations) {
+          // Replace any unconfirmed draft quotations for this estimation so Verify always matches current selections
+          if (updated.quotations.length > 0) {
+            await prisma.quotation.deleteMany({
+              where: { companyId: ctx.companyId, estimationId: existing.id, clientStage: { not: "CONFIRMED" } },
+            });
+          }
+
+          const tplRec = await prisma.termsTemplate.findFirst({
+            where: { companyId: ctx.companyId, docType: "QUOTE_OVERVIEW" },
+          });
+          const tpl = parseQuoteTemplateContent(tplRec?.content, DEFAULT_QUOTE_TEMPLATES.OVERVIEW);
+
+          // Parse per-item vendor selections saved from Estimation Modal
+          let selections: Record<string, { vendorName?: string; unitRate?: number }> = {};
+          const selMatch = String(updated.notes || "").match(/<!--EST_SELECTIONS:([\s\S]*?)-->/);
+          if (selMatch) {
+            try {
+              selections = JSON.parse(selMatch[1]) || {};
+            } catch {
+              selections = {};
+            }
+          }
+
+          // Group ONLY the items where a vendor was explicitly chosen in Estimation
+          const vendorGroups = new Map<string, Array<{ description: string; duration: string | null; unit: string; qty: number; unitPrice: number; totalAmount: number }>>();
+          const estLines = updated.lines || [];
+
+          estLines.forEach((ln, idx) => {
+            const sel = selections[String(idx)];
+            const vName = sel?.vendorName ? String(sel.vendorName).trim() : "";
+            if (!vName) return;
+            const qty = num(ln.qty || 1) || 1;
+            const unitPrice = sel?.unitRate && num(sel.unitRate) > 0 ? round2(num(sel.unitRate)) : round2(num(ln.unitCost));
+            const totalAmount = round2(qty * unitPrice);
+            if (!vendorGroups.has(vName)) vendorGroups.set(vName, []);
+            vendorGroups.get(vName)!.push({
+              description: ln.description,
+              duration: ln.duration || null,
+              unit: ln.unit || "LOT",
+              qty,
+              unitPrice,
+              totalAmount,
+            });
+          });
+
+          // 1. Always create 1 Overall Quotation (all Estimation items with chosen rates)
+          const overallLines = estLines.map((ln, idx) => {
+            const sel = selections[String(idx)];
+            const qty = num(ln.qty || 1) || 1;
+            const unitPrice = sel?.unitRate && num(sel.unitRate) > 0 ? round2(num(sel.unitRate)) : round2(num(ln.unitCost));
+            return {
+              description: ln.description,
+              duration: ln.duration || null,
+              unit: ln.unit || "LOT",
+              qty,
+              unitPrice,
+              totalAmount: round2(qty * unitPrice),
+            };
+          });
+          const overallSubtotal = overallLines.length > 0
+            ? round2(overallLines.reduce((s, l) => s + l.totalAmount, 0))
+            : round2(num(updated.proposedQuoteValue || updated.grandTotal));
+          const overallTax = round2((overallSubtotal * 5) / 100);
+          const overallGrand = round2(overallSubtotal + overallTax);
+          const overallNo = await nextDocNumber(ctx.companyId, "QUOTATION", "QTN-");
+
+          const overallQt = await prisma.quotation.create({
+            data: {
+              companyId: ctx.companyId,
+              branchId: updated.branchId,
+              quoteNo: overallNo,
+              enquiryId: updated.enquiryId,
+              estimationId: updated.id,
+              companyName: updated.companyName,
+              subject: `${updated.scopeSummary || updated.companyName} — Overall Quotation`,
+              projectName: updated.scopeSummary || null,
+              formatType: "OVERVIEW",
+              scopeIncludes: tpl.scopeIncludes,
+              scopeExcludes: tpl.scopeExcludes,
+              paymentTerms: tpl.paymentTerms,
+              deliveryAssumptions: tpl.deliveryAssumptions,
+              termsConditions: tpl.termsConditions,
+              subtotal: overallSubtotal,
+              taxRate: 5,
+              taxAmount: overallTax,
+              grandTotal: overallGrand,
+              approvalStatus: "DRAFT",
+              clientStage: "OPEN",
+              ...(overallLines.length > 0 ? { lines: { create: overallLines } } : {}),
+            },
+            include: { lines: true },
+          });
+          autoCreatedQuotations.push(overallQt);
+
+          // 2. Create 1 separated Quotation per CHOSEN Vendor (containing ONLY that vendor's chosen items)
+          for (const [vName, groupLines] of vendorGroups.entries()) {
+            const quoteNo = await nextDocNumber(ctx.companyId, "QUOTATION", "QTN-");
+            const subtotal = round2(groupLines.reduce((s, l) => s + l.totalAmount, 0));
+            const taxRate = 5;
+            const taxAmount = round2((subtotal * taxRate) / 100);
+            const grandTotal = round2(subtotal + taxAmount);
+
+            const createdQt = await prisma.quotation.create({
+              data: {
+                companyId: ctx.companyId,
+                branchId: updated.branchId,
+                quoteNo,
+                enquiryId: updated.enquiryId,
+                estimationId: updated.id,
+                companyName: updated.companyName,
+                subject: `${updated.scopeSummary || updated.companyName} — ${vName}`,
+                projectName: updated.scopeSummary || null,
+                formatType: "OVERVIEW",
+                scopeIncludes: tpl.scopeIncludes,
+                scopeExcludes: tpl.scopeExcludes,
+                paymentTerms: tpl.paymentTerms,
+                deliveryAssumptions: tpl.deliveryAssumptions,
+                termsConditions: tpl.termsConditions,
+                subtotal,
+                taxRate,
+                taxAmount,
+                grandTotal,
+                approvalStatus: "DRAFT",
+                clientStage: "OPEN",
+                lines: { create: groupLines },
+              },
+              include: { lines: true },
+            });
+            autoCreatedQuotations.push(createdQt);
+          }
+        }
+
+        await logAudit(
+          ctx.companyId,
+          ctx.userId,
+          "FINALIZE",
+          "Estimation",
+          existing.id,
+          `Finalized estimation ${existing.estNo} and created ${autoCreatedQuotations.length} quotation(s)`,
+        );
+        return NextResponse.json({ ...updated, autoCreatedQuotations });
+      }
+
+      if (body.action === "REVISE") {
+        const updated = await prisma.estimation.update({
+          where: { id: existing.id },
+          data: { status: "REVISED", revision: existing.revision + 1 },
+          include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
+        });
+        await logAudit(ctx.companyId, ctx.userId, "REVISE", "Estimation", existing.id, `Revised estimation ${existing.estNo} to Rev ${updated.revision}`);
+        return NextResponse.json(updated);
+      }
       const incomingLines = Array.isArray(body.lines) ? body.lines : null;
       const lineSumByHead = (incomingLines || []).reduce(
         (acc: { purchase: number; labour: number; overhead: number; misc: number }, l: any) => {
@@ -1801,7 +2875,13 @@ export async function PATCH(req: Request) {
         data: {
           estNo: body.estNo ? String(body.estNo).trim() : existing.estNo,
           version: existing.status === "DRAFT" ? existing.version : existing.version + 1,
-          status: existing.status === "DRAFT" ? "DRAFT" : "SUBMITTED",
+          status: body.status === "DRAFT"
+            ? "DRAFT"
+            : body.status === "COMPLETED" || body.status === "SUBMITTED"
+              ? "COMPLETED"
+              : existing.status === "DRAFT"
+                ? "DRAFT"
+                : "COMPLETED",
           ...(existing.status !== "DRAFT"
             ? {
                 managerApprovedBy: null,
@@ -1855,8 +2935,58 @@ export async function PATCH(req: Request) {
             : {}),
         },
       });
+      let rankedVendorQuotes: any[] = [];
+      if (Array.isArray(body.vendorQuotes)) {
+        rankedVendorQuotes = await saveRankedVendorQuotes(ctx.companyId, existing.id, body.vendorQuotes);
+        if (rankedVendorQuotes.length > 0 && (num(body.optimalTotal) > 0 || num(rankedVendorQuotes[0]?.quoteValue) > 0) && body.syncRankedLowest !== false) {
+          const syncedPurchase = num(body.optimalTotal) > 0
+            ? round2(num(body.optimalTotal))
+            : round2(num(rankedVendorQuotes[0].quoteValue));
+          const syncedGrandTotal = round2(syncedPurchase + l + o + m);
+          const syncedEstimatedProfit = round2((syncedGrandTotal * markupPct) / 100);
+          const syncedInternalProvision = round2((syncedEstimatedProfit * provPct) / 100);
+          const syncedCommissionAmt = round2((syncedGrandTotal * commPct) / 100);
+          const syncedCommercialFloor = round2(syncedGrandTotal + syncedEstimatedProfit + syncedInternalProvision + syncedCommissionAmt);
+          const syncedProposedQuoteValue = body.proposedQuoteValue !== undefined && num(body.proposedQuoteValue) > 0
+            ? round2(num(body.proposedQuoteValue))
+            : syncedCommercialFloor;
+          const syncedNegotiableBuffer = round2(syncedProposedQuoteValue - syncedCommercialFloor);
+          await prisma.estimation.update({
+            where: { id: existing.id },
+            data: {
+              purchaseTotal: syncedPurchase,
+              grandTotal: syncedGrandTotal,
+              estimatedProfit: syncedEstimatedProfit,
+              internalProvision: syncedInternalProvision,
+              commercialFloor: syncedCommercialFloor,
+              proposedQuoteValue: syncedProposedQuoteValue,
+              negotiableBuffer: syncedNegotiableBuffer,
+            },
+          });
+        }
+      }
+      if (!body.skipBorSync && (body.borId || existing.borId) && incomingLines?.length) {
+        const targetBorId = String(body.borId || existing.borId);
+        await prisma.borLine.deleteMany({ where: { borId: targetBorId } });
+        const borTotal = round2(incomingLines.reduce((s: number, l: any) => s + round2(num(l.qty || 1) * num(l.unitCost || 0)), 0));
+        await prisma.bor.update({
+          where: { id: targetBorId },
+          data: {
+            totalAmount: borTotal,
+            lines: {
+              create: incomingLines.map((l: any) => ({
+                itemName: String(l.description || "Item"),
+                unit: String(l.unit || "NOS"),
+                qty: num(l.qty || 1),
+                unitPrice: num(l.unitCost || 0),
+                lineTotal: round2(num(l.qty || 1) * num(l.unitCost || 0)),
+              })),
+            },
+          },
+        });
+      }
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Estimation", id, `Updated estimation ${id}`);
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({ ok: true, rankedVendorQuotes });
     }
 
     if (entity === "estimation_renumber") {
@@ -2006,6 +3136,14 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ ok: true, status: "REVISED" });
     }
 
+    if (entity === "bor") {
+      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await prisma.bor.delete({ where: { id: existing.id } });
+      await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOR", id, `Deleted BOR ${id}`);
+      return NextResponse.json({ ok: true });
+    }
     if (entity === "boq") {
       const existing = await prisma.boq.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "BOQ/POQ not found" }, { status: 404 });
@@ -2082,7 +3220,9 @@ export async function PATCH(req: Request) {
           companyName: body.companyName ? String(body.companyName) : existing.companyName,
           subject: body.subject !== undefined ? String(body.subject || "") || null : existing.subject,
           projectName: body.projectName !== undefined ? String(body.projectName || "") || null : existing.projectName,
-          formatType: body.formatType === "DETAILED" ? "DETAILED" : body.formatType === "CONCISE" ? "CONCISE" : existing.formatType,
+          formatType: ["OVERVIEW", "FULL_QUOTE", "DETAILED_QUOTE", "CONCISE", "DETAILED"].includes(String(body.formatType))
+            ? String(body.formatType)
+            : existing.formatType,
           subtotal,
           discountAmount,
           taxRate,
@@ -2102,6 +3242,56 @@ export async function PATCH(req: Request) {
         },
       });
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Updated quotation ${existing.quoteNo}`);
+      return NextResponse.json({ ok: true });
+    }
+
+    if (entity === "quote_template") {
+      const formatType = (["OVERVIEW", "FULL_QUOTE", "DETAILED_QUOTE"].includes(String(body.formatType))
+        ? String(body.formatType)
+        : "OVERVIEW") as "OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE";
+      const def = DEFAULT_QUOTE_TEMPLATES[formatType];
+      const resetDefault = Boolean(body.resetDefault);
+      const nextPayload = resetDefault
+        ? {
+            title: def.title,
+            content: JSON.stringify({
+              headerNote: def.headerNote,
+              scopeIncludes: def.scopeIncludes,
+              scopeExcludes: def.scopeExcludes,
+              paymentTerms: def.paymentTerms,
+              deliveryAssumptions: def.deliveryAssumptions,
+              termsConditions: def.termsConditions,
+            }),
+          }
+        : {
+            title: body.title ? String(body.title).trim() : def.title,
+            content: JSON.stringify({
+              headerNote: body.headerNote !== undefined ? String(body.headerNote) : def.headerNote,
+              scopeIncludes: body.scopeIncludes !== undefined ? String(body.scopeIncludes) : def.scopeIncludes,
+              scopeExcludes: body.scopeExcludes !== undefined ? String(body.scopeExcludes) : def.scopeExcludes,
+              paymentTerms: body.paymentTerms !== undefined ? String(body.paymentTerms) : def.paymentTerms,
+              deliveryAssumptions: body.deliveryAssumptions !== undefined ? String(body.deliveryAssumptions) : def.deliveryAssumptions,
+              termsConditions: body.termsConditions !== undefined ? String(body.termsConditions) : def.termsConditions,
+              headerImageUrl: body.headerImageUrl !== undefined ? String(body.headerImageUrl || "") : "",
+              headerAspectRatio: body.headerAspectRatio ? String(body.headerAspectRatio) : "21:4",
+              footerImageUrl: body.footerImageUrl !== undefined ? String(body.footerImageUrl || "") : "",
+              footerAspectRatio: body.footerAspectRatio ? String(body.footerAspectRatio) : "21:2",
+              watermarkImageUrl: body.watermarkImageUrl !== undefined ? String(body.watermarkImageUrl || "") : "",
+              watermarkText: body.watermarkText !== undefined ? String(body.watermarkText || "") : "",
+              watermarkOpacity: body.watermarkOpacity !== undefined ? Number(body.watermarkOpacity) : 0.1,
+              pageTheme: body.pageTheme ? String(body.pageTheme) : "LIGHT",
+            }),
+          };
+
+      const existing = await prisma.termsTemplate.findFirst({
+        where: { id: id || undefined, companyId: ctx.companyId, docType: def.docType },
+      });
+      if (existing) {
+        await prisma.termsTemplate.update({ where: { id: existing.id }, data: nextPayload });
+      } else {
+        await prisma.termsTemplate.create({ data: { companyId: ctx.companyId, docType: def.docType, ...nextPayload } });
+      }
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "TermsTemplate", existing?.id || def.docType, `Updated quotation template ${formatType}`);
       return NextResponse.json({ ok: true });
     }
 
@@ -2204,6 +3394,12 @@ export async function DELETE(req: Request) {
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Lead", id, `Deleted lead ${id}`);
       return NextResponse.json({ ok: true });
     }
+    if (entity === "vendor") {
+      const updated = await prisma.vendor.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
+      if (updated.count === 0) return NextResponse.json({ error: "Vendor not found" }, { status: 404 });
+      await logAudit(ctx.companyId, ctx.userId, "ARCHIVE", "Vendor", id, `Archived vendor ${id}`);
+      return NextResponse.json({ ok: true, mode: "archived" });
+    }
     if (entity === "client") {
       // Soft-archive to preserve invoice/project history
       const updated = await prisma.client.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
@@ -2215,9 +3411,6 @@ export async function DELETE(req: Request) {
       const existing = await prisma.enquiry.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      if (existing.isFinalized) {
-        return NextResponse.json({ error: "Finalized enquiry is locked and read-only. Create a controlled revision/addendum if changes are needed." }, { status: 409 });
-      }
       await prisma.enquiry.delete({ where: { id: existing.id } });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Enquiry", id, `Deleted enquiry ${id}`);
       return NextResponse.json({ ok: true, mode: "deleted" });
@@ -2230,12 +3423,28 @@ export async function DELETE(req: Request) {
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "SiteInspection", id, `Deleted inspection ${id}`);
       return NextResponse.json({ ok: true });
     }
+    if (entity === "bor") {
+      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await prisma.bor.delete({ where: { id: existing.id } });
+      await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOR", id, `Deleted BOR ${id}`);
+      return NextResponse.json({ ok: true });
+    }
     if (entity === "estimation") {
       const existing = await prisma.estimation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Estimation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       await prisma.estimation.delete({ where: { id: existing.id } });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Estimation", id, `Deleted estimation ${id}`);
+      return NextResponse.json({ ok: true });
+    }
+    if (entity === "bor") {
+      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await prisma.bor.delete({ where: { id: existing.id } });
+      await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOR", id, `Deleted BOR ${id}`);
       return NextResponse.json({ ok: true });
     }
     if (entity === "boq") {
@@ -2252,6 +3461,18 @@ export async function DELETE(req: Request) {
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       await prisma.quotation.delete({ where: { id: existing.id } });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Quotation", id, `Deleted quotation ${id}`);
+      return NextResponse.json({ ok: true });
+    }
+    if (entity === "quotation_group") {
+      const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (existing.estimationId) {
+        await prisma.quotation.deleteMany({ where: { companyId: ctx.companyId, estimationId: existing.estimationId } });
+      } else {
+        await prisma.quotation.delete({ where: { id: existing.id } });
+      }
+      await logAudit(ctx.companyId, ctx.userId, "DELETE", "Quotation", id, `Deleted quotation group for ${existing.quoteNo}`);
       return NextResponse.json({ ok: true });
     }
     if (entity === "activity") {

@@ -7,14 +7,18 @@ import { canAssignRole, canManageWorkspaceUsers, isPlatformAdmin, resolveNewMemb
 import { handleApiError, num } from "@/lib/api";
 
 export async function GET(req: Request) {
-  const auth = await requireTenant(req, undefined, { module: "settings", action: "view" });
+  const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { companyId } = ctx;
 
   try {
-    const [company, branches, memberships, taxCodes, sequences, services, expenseHeaders, gradeCategories, termsTemplates] =
+    const [myUser, company, branches, memberships, taxCodes, sequences, services, expenseHeaders, gradeCategories, termsTemplates] =
       await Promise.all([
+        prisma.user.findUnique({
+          where: { id: ctx.userId },
+          select: { id: true, email: true, fullName: true, username: true, phone: true, jobTitle: true, avatarUrl: true },
+        }),
         prisma.company.findUnique({ where: { id: companyId } }),
         prisma.branch.findMany({
           where: { companyId, isActive: true, ...(ctx.allBranchesAccess ? {} : { id: { in: ctx.allowedBranchIds } }) },
@@ -37,6 +41,7 @@ export async function GET(req: Request) {
       ]);
 
     return NextResponse.json({
+      myProfile: myUser ? { ...myUser, role: ctx.role } : null,
       company: company ? { ...company, defaultTaxRate: num(company.defaultTaxRate) } : null,
       branches,
       users: memberships.map((m) => ({
@@ -200,14 +205,37 @@ export async function PATCH(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
 
-  // Allow any authenticated user to dismiss their own onboarding banner; require settings:edit for everything else
-  const auth = entity === "notifications_read" || (entity === "company" && Object.keys(body).length === 2 && "onboardingDismissed" in body)
+  // Allow any authenticated user to update their own profile or dismiss onboarding banner; require settings:edit for everything else
+  const auth = entity === "my_profile" || entity === "notifications_read" || (entity === "company" && Object.keys(body).length === 2 && "onboardingDismissed" in body)
     ? await requireTenant(req)
     : await requireTenant(req, undefined, { module: "settings", action: "edit" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
 
   try {
+    if (entity === "my_profile") {
+      const data = z.object({
+        fullName: z.string().min(2),
+        username: z.string().optional(),
+        phone: z.string().optional(),
+        jobTitle: z.string().optional(),
+        avatarUrl: z.string().optional(),
+      }).parse(body);
+
+      const updated = await prisma.user.update({
+        where: { id: ctx.userId },
+        data: {
+          fullName: data.fullName.trim(),
+          username: data.username?.trim() || null,
+          phone: data.phone?.trim() || null,
+          jobTitle: data.jobTitle?.trim() || null,
+          avatarUrl: data.avatarUrl?.trim() || null,
+        },
+        select: { id: true, email: true, fullName: true, username: true, phone: true, jobTitle: true, avatarUrl: true },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "User", ctx.userId, `Updated personal profile (${updated.fullName})`);
+      return NextResponse.json(updated);
+    }
     if (entity === "company") {
       const data = z.object({
         name: z.string().min(2).optional(),

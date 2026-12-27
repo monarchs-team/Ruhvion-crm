@@ -12,3 +12,4 @@ tsconfig.tsbuildinfo
 coverage/
 dist/
 build/
+storage/

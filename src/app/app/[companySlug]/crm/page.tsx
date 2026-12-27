@@ -1,25 +1,35 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ArrowRightCircle, Check, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Link2, Lock, Mail, MapPin, MessageSquare, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Trash2, Upload, User, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowRightCircle, Check, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Languages, Link2, Lock, Mail, MapPin, MessageSquare, Mic, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Square, Trash2, Upload, User, X, XCircle } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { downloadCsv, formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "leads" | "enquiries" | "inspections" | "estimations" | "boq" | "quotations" | "clients" | "activities";
+type TabId = "leads" | "enquiries" | "inspections" | "report_creation" | "bor" | "estimations" | "quotations" | "activities";
 
 const tabLabels: Record<TabId, string> = {
   leads: "Lead",
   enquiries: "Enquiry",
   inspections: "Inspection",
+  report_creation: "Report",
+  bor: "BOR",
   estimations: "Estimation",
-  boq: "BOQ / POQ",
   quotations: "Quotation",
-  clients: "Client",
   activities: "Follow-up",
 };
+
+const VOICE_LANGUAGES = [
+  { code: "en", speechLocale: "en-US", label: "English" },
+  { code: "ta", speechLocale: "ta-IN", label: "Tamil (தமிழ்)" },
+  { code: "ml", speechLocale: "ml-IN", label: "Malayalam (മലയാളം)" },
+  { code: "te", speechLocale: "te-IN", label: "Telugu (తెలుగు)" },
+  { code: "hi", speechLocale: "hi-IN", label: "Hindi (हिन्दी)" },
+  { code: "ar", speechLocale: "ar-AE", label: "Arabic (العربية)" },
+  { code: "ur", speechLocale: "ur-PK", label: "Urdu (اردو)" },
+];
 
 const IMAP_PRESETS: Record<string, { host: string; port: number; secure: boolean; guide: string[] }> = {
   GMAIL: {
@@ -119,7 +129,15 @@ export default function CrmPage() {
   const [poForm, setPoForm] = useState({ clientPoNumber: "", clientPoDate: "", clientPoUrl: "" });
   const [emailModalQuote, setEmailModalQuote] = useState<any>(null);
   const [emailForm, setEmailForm] = useState({ to: "", cc: "", subject: "", message: "" });
-  const [newInspectorMode, setNewInspectorMode] = useState(false);
+  const [inspectorModal, setInspectorModal] = useState(false);
+  const [inspectorForm, setInspectorForm] = useState({ fullName: "", designation: "Inspector", phone: "", email: "" });
+  const [vendorModal, setVendorModal] = useState<{ slotIdx: number | null; estId?: string } | null>(null);
+  const [vendorForm, setVendorForm] = useState({ name: "", vendorType: "SUPPLIER", phone: "", email: "", trade: "", trnNumber: "", address: "" });
+  const [quoteTemplatesOpen, setQuoteTemplatesOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<any>(null);
+  const [previewQuoteFormat, setPreviewQuoteFormat] = useState<"OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE" | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ name: string; source: string; url?: string; mime?: string; details?: string } | null>(null);
+  const [fileObjectUrls, setFileObjectUrls] = useState<Record<string, { url: string; mime: string }>>({});
   const [estTemplateId, setEstTemplateId] = useState("");
   const [reportDocInsp, setReportDocInsp] = useState<any>(null);
   const [renumberEst, setRenumberEst] = useState<{ id: string; estNo: string } | null>(null);
@@ -132,10 +150,62 @@ export default function CrmPage() {
     siteConditions: "",
     requirements: "",
     voiceNotesTranscript: "",
+    voiceNoteUrl: "",
+    voiceNoteLang: "en",
+    voiceTranscriptNative: "",
+    voiceTranscriptEn: "",
     sitePhotos: "",
     reportPdfName: "",
     layoutDrawings: "",
   });
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [translatingVoice, setTranslatingVoice] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const speechRecRef = useRef<any>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const [borModal, setBorModal] = useState<any>(null);
+  const [viewBorId, setViewBorId] = useState<string | null>(null);
+  const [preEstQuotes, setPreEstQuotes] = useState<Record<string, any[]>>({});
+  const [preEstRemarks, setPreEstRemarks] = useState<Record<string, string>>({});
+  const [preEstId, setPreEstId] = useState<string | null>(null);
+  const [estVendorTab, setEstVendorTab] = useState<"BEST" | "NEW" | "OLD" | "ALL">("BEST");
+  const [estMenuId, setEstMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!estMenuId) return;
+    const onDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest("[data-est-menu]")) return;
+      setEstMenuId(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setEstMenuId(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [estMenuId]);
+  const [verifyEstPreview, setVerifyEstPreview] = useState<any>(null);
+  const [estSelectedQuotes, setEstSelectedQuotes] = useState<Record<number, { vendorName: string; source: string; unitRate: number; predictedTotal: number }>>({});
+  const [smartPaste, setSmartPaste] = useState<{ vendorIdx: number; text: string } | null>(null);
+  const [supplierQuoteModal, setSupplierQuoteModal] = useState<{ estId: string; slotIdx: number | null; draft: any; pasteText: string } | null>(null);
+  const [rfqLinks, setRfqLinks] = useState<any[]>([]);
+  const [rfqShareOpen, setRfqShareOpen] = useState(false);
+  const [rfqDraft, setRfqDraft] = useState<{ vendorId: string; supplierName: string; expiryHours: number }>({ vendorId: "", supplierName: "", expiryHours: 48 });
+
+  useEffect(() => {
+    if (!preEstId) {
+      setRfqLinks([]);
+      setRfqShareOpen(false);
+      return;
+    }
+    apiFetch(`/api/v1/rfq-links?estimationId=${encodeURIComponent(preEstId)}`)
+      .then((rows) => setRfqLinks(Array.isArray(rows) ? rows : []))
+      .catch(() => setRfqLinks([]));
+  }, [preEstId]);
   const [search, setSearch] = useState("");
   const [modal, setModal] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -150,6 +220,126 @@ export default function CrmPage() {
   const [scopeForm, setScopeForm] = useState({ reportPdfName: "inspection-report.pdf", decision: "VERIFIED" as "VERIFIED" | "REWORK_REQUIRED", clientConfirmedScope: "", clientConfirmMethod: "Email", clientConfirmNotes: "" });
   const [rejectModal, setRejectModal] = useState<{ entity: "estimation_reject" | "quotation_status"; id: string; stage?: string; label: string; reason: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cacheHydrated, setCacheHydrated] = useState(false);
+  const [cachedReportInspId, setCachedReportInspId] = useState<string | null>(null);
+  const crmCacheKey = companySlug ? `ruhvion:crm-cache:${companySlug}` : "";
+
+  useEffect(() => {
+    if (!crmCacheKey) return;
+    try {
+      const raw = localStorage.getItem(crmCacheKey);
+      if (raw) {
+        const c = JSON.parse(raw);
+        if (c.tab) setTab(c.tab === "pre_est" ? "estimations" : c.tab);
+        if (c.leadView) setLeadView(c.leadView);
+        if (typeof c.search === "string") setSearch(c.search);
+        if (c.modal !== undefined) setModal(c.modal);
+        if (c.editingId !== undefined) setEditingId(c.editingId);
+        if (c.form && typeof c.form === "object") setForm(c.form);
+        if (c.addReportForm && typeof c.addReportForm === "object") setAddReportForm((prev) => ({ ...prev, ...c.addReportForm }));
+        if (c.addReportInspId) setCachedReportInspId(c.addReportInspId);
+        if (c.borModal !== undefined) setBorModal(c.borModal);
+      }
+    } catch {
+      // ignore corrupted cache
+    } finally {
+      setCacheHydrated(true);
+    }
+  }, [crmCacheKey]);
+
+  useEffect(() => {
+    if (!cacheHydrated || !crmCacheKey) return;
+    try {
+      localStorage.setItem(
+        crmCacheKey,
+        JSON.stringify({
+          tab,
+          leadView,
+          search,
+          modal,
+          editingId,
+          form,
+          addReportForm,
+          addReportInspId: addReportInsp?.id || null,
+          borModal,
+        }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [cacheHydrated, crmCacheKey, tab, leadView, search, modal, editingId, form, addReportForm, addReportInsp, borModal]);
+
+  useEffect(() => {
+    if (cachedReportInspId && !addReportInsp && data?.inspections) {
+      const found = data.inspections.find((x: any) => x.id === cachedReportInspId);
+      if (found) setAddReportInsp(found);
+      setCachedReportInspId(null);
+    }
+  }, [cachedReportInspId, addReportInsp, data]);
+
+  useEffect(() => {
+    const tabOrder: TabId[] = ["leads", "enquiries", "inspections", "report_creation", "bor", "estimations", "quotations", "activities"];
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isTyping || modal || borModal || vendorModal || supplierQuoteModal || preEstId || addReportInsp || viewInspectionId || viewLeadId || viewEstimationId || viewQuotationId || previewDoc) {
+        return;
+      }
+      if ((e.altKey || !e.ctrlKey && !e.metaKey) && e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        if (tabOrder[idx]) {
+          e.preventDefault();
+          setTab(tabOrder[idx]);
+        }
+        return;
+      }
+      if (e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+        e.preventDefault();
+        const cur = tabOrder.indexOf(tab);
+        const nextIdx = e.key === "ArrowRight" ? (cur + 1) % tabOrder.length : (cur - 1 + tabOrder.length) % tabOrder.length;
+        setTab(tabOrder[nextIdx]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tab, modal, borModal, addReportInsp, viewInspectionId, viewLeadId, viewEstimationId, viewQuotationId, previewDoc]);
+
+  function clearAllCache() {
+    if (crmCacheKey) {
+      try {
+        localStorage.removeItem(crmCacheKey);
+      } catch {}
+    }
+    setSearch("");
+    setModal(null);
+    setEditingId(null);
+    setForm({});
+    setAddReportInsp(null);
+    setCachedReportInspId(null);
+    setAddReportForm({
+      actualDate: "",
+      status: "AUTO",
+      findings: "",
+      measurements: "",
+      siteConditions: "",
+      requirements: "",
+      voiceNotesTranscript: "",
+      voiceNoteUrl: "",
+      voiceNoteLang: "en",
+      voiceTranscriptNative: "",
+      voiceTranscriptEn: "",
+      sitePhotos: "",
+      reportPdfName: "",
+      layoutDrawings: "",
+    });
+    setBorModal(null);
+    setFeedback({ type: "success", text: "Cleared all cached panel & form state." });
+  }
 
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
@@ -184,7 +374,21 @@ export default function CrmPage() {
 
   function stripSheetMeta(text?: string | null) {
     if (!text) return "";
-    return String(text).replace(/\n?<!--EST_SHEETS:[\s\S]*?-->/, "").trim();
+    return String(text)
+      .replace(/\n?<!--EST_SHEETS:[\s\S]*?-->/g, "")
+      .replace(/\n?<!--EST_SELECTIONS:[\s\S]*?-->/g, "")
+      .trim();
+  }
+
+  function parseEstSelections(row: Record<string, any>) {
+    const m = String(row?.notes || "").match(/<!--EST_SELECTIONS:([\s\S]*?)-->/);
+    if (!m) return {};
+    try {
+      const parsed = JSON.parse(m[1]);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
   }
 
   function computeSheetTotals(sheet: any) {
@@ -194,13 +398,52 @@ export default function CrmPage() {
       const dur = l.duration && !Number.isNaN(Number(l.duration)) && Number(l.duration) > 0 ? Number(l.duration) : 1;
       return acc + Math.round(qty * dur * (Number(l.unitCost) || 0) * 100) / 100;
     }, 0);
-    const profitAmt = Math.round(((costTotal * (Number(sheet?.profitPct ?? 35) || 0)) / 100) * 100) / 100;
-    const taxAmt = Math.round(((profitAmt * (Number(sheet?.taxPct ?? 9) || 0)) / 100) * 100) / 100;
-    const commissionAmt = Math.round(((costTotal * (Number(sheet?.commissionPct ?? 0) || 0)) / 100) * 100) / 100;
+    const profitAmt = sheet?.profitMode === "VAL"
+      ? Math.round((Number(sheet?.profitPct ?? 0) || 0) * 100) / 100
+      : Math.round(((costTotal * (Number(sheet?.profitPct ?? 35) || 0)) / 100) * 100) / 100;
+    const taxAmt = sheet?.taxMode === "VAL"
+      ? Math.round((Number(sheet?.taxPct ?? 0) || 0) * 100) / 100
+      : Math.round(((profitAmt * (Number(sheet?.taxPct ?? 9) || 0)) / 100) * 100) / 100;
+    const commissionAmt = sheet?.commissionMode === "VAL"
+      ? Math.round((Number(sheet?.commissionPct ?? 0) || 0) * 100) / 100
+      : Math.round(((costTotal * (Number(sheet?.commissionPct ?? 0) || 0)) / 100) * 100) / 100;
     const grandTotal = Math.round((costTotal + profitAmt + taxAmt + commissionAmt) * 100) / 100;
     const manualQuote = sheet?.quoteValue !== "" && sheet?.quoteValue !== undefined && sheet?.quoteValue !== null ? Number(sheet.quoteValue) : NaN;
     const quoteValue = !Number.isNaN(manualQuote) && manualQuote > 0 ? manualQuote : grandTotal;
     return { costTotal, profitAmt, taxAmt, commissionAmt, grandTotal, quoteValue };
+  }
+
+  function parseVendorQuoteText(rawText: string, borLines: any[]): Record<number, string> {
+    const matched: Record<number, string> = {};
+    const textLines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+
+    borLines.forEach((ln: any, idx: number) => {
+      const itemName = normalize(String(ln.itemName || ln.description || ""));
+      if (!itemName) return;
+      const tokens = itemName.split(" ").filter((t) => t.length >= 2);
+      for (const line of textLines) {
+        const normLine = normalize(line);
+        const isMatch =
+          normLine.includes(itemName) ||
+          (tokens.length > 0 && tokens.every((t) => normLine.includes(t))) ||
+          (tokens.length > 1 && tokens.filter((t) => normLine.includes(t)).length >= Math.ceil(tokens.length / 2));
+        if (!isMatch) continue;
+        // Extract the last numeric value on the line (handles CSV, tab, dash, currency prefixes)
+        const nums = line.match(/\d+(?:[.,]\d+)?/g);
+        if (nums && nums.length > 0) {
+          const lastNum = Number(nums[nums.length - 1].replace(/,/g, ""));
+          if (!Number.isNaN(lastNum) && lastNum > 0) {
+            matched[idx] = String(lastNum);
+            break;
+          }
+        }
+      }
+    });
+    return matched;
   }
 
   function parseEstimationSheets(row: Record<string, any>) {
@@ -220,8 +463,11 @@ export default function CrmPage() {
               code: m.code || `EST-${idx + 1}`,
               scopeTitle: m.scopeTitle || "",
               profitPct: m.profitPct ?? Number(row.profitMarkupPct ?? 35),
+              profitMode: m.profitMode || "PCT",
               taxPct: m.taxPct ?? Number(row.provisionRatePct ?? 9),
+              taxMode: m.taxMode || "PCT",
               commissionPct: m.commissionPct ?? Number(row.commissionPct ?? 0),
+              commissionMode: m.commissionMode || "PCT",
               quoteValue: m.quoteValue ?? "",
               lines: slice.length > 0 ? slice : [{ head: "PURCHASE", description: "", unit: "LPSM", duration: "", qty: 1, unitCost: 0 }],
             };
@@ -325,10 +571,260 @@ export default function CrmPage() {
     }));
   }
 
+  function getQuoteTemplate(formatType: string) {
+    const normalized = formatType === "CONCISE" ? "OVERVIEW" : formatType === "DETAILED" ? "DETAILED_QUOTE" : formatType;
+    return (data?.quoteTemplates || []).find((t: any) => t.formatType === normalized) || null;
+  }
+
+  function applyQuoteTemplateToForm(formatType: string, base: Record<string, any>) {
+    const tpl = getQuoteTemplate(formatType);
+    if (!tpl) return { ...base, formatType };
+    return {
+      ...base,
+      formatType,
+      scopeIncludes: tpl.scopeIncludes || base.scopeIncludes || "",
+      scopeExcludes: tpl.scopeExcludes || base.scopeExcludes || "",
+      paymentTerms: tpl.paymentTerms || base.paymentTerms || "",
+      deliveryAssumptions: tpl.deliveryAssumptions || base.deliveryAssumptions || "",
+      termsConditions: tpl.termsConditions || base.termsConditions || "",
+    };
+  }
+
+  async function uploadFilesToServer(files: FileList | null) {
+    if (!files || files.length === 0) return { names: "", docs: [] as any[] };
+    const localNames = registerFiles(files);
+    const docs: any[] = [];
+    for (const f of Array.from(files)) {
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const res = await fetch("/api/v1/files", { method: "POST", body: fd });
+        if (res.ok) {
+          const j = await res.json();
+          docs.push({ name: f.name, url: j.url, mimeType: j.contentType, size: j.size, kind: "UPLOAD" });
+        }
+      } catch {
+        // fallback to local preview url already registered
+      }
+    }
+    return { names: localNames, docs };
+  }
+
+  async function translateVoiceText(text: string, sourceLang: string) {
+    if (!text.trim()) return;
+    setTranslatingVoice(true);
+    try {
+      const res = await apiFetch("/api/v1/translate", {
+        method: "POST",
+        body: JSON.stringify({ text, sourceLang }),
+      });
+      const en = res.translatedText || text;
+      setAddReportForm((prev) => ({
+        ...prev,
+        voiceTranscriptEn: en,
+        voiceNotesTranscript: en,
+      }));
+    } catch {
+      setAddReportForm((prev) => ({ ...prev, voiceTranscriptEn: text, voiceNotesTranscript: text }));
+    } finally {
+      setTranslatingVoice(false);
+    }
+  }
+
+  async function toggleVoiceRecording() {
+    if (isRecordingVoice) {
+      mediaRecorderRef.current?.stop();
+      try { speechRecRef.current?.stop(); } catch {}
+      setIsRecordingVoice(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(voiceChunksRef.current, { type: rec.mimeType || "audio/webm" });
+        const file = new File([blob], `voice-note-${Date.now()}.webm`, { type: blob.type });
+        const fd = new FormData();
+        fd.append("file", file);
+        try {
+          const res = await fetch("/api/v1/files", { method: "POST", body: fd });
+          if (res.ok) {
+            const j = await res.json();
+            setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: j.url }));
+          }
+        } catch {
+          const url = URL.createObjectURL(blob);
+          setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: url }));
+        }
+      };
+      rec.start();
+      mediaRecorderRef.current = rec;
+      setIsRecordingVoice(true);
+
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRec) {
+        const sr = new SpeechRec();
+        const langMeta = VOICE_LANGUAGES.find((l) => l.code === addReportForm.voiceNoteLang) || VOICE_LANGUAGES[0];
+        sr.lang = langMeta.speechLocale;
+        sr.continuous = true;
+        sr.interimResults = false;
+        sr.onresult = (event: any) => {
+          const transcript = Array.from(event.results)
+            .map((r: any) => r[0]?.transcript || "")
+            .join(" ")
+            .trim();
+          if (transcript) {
+            setAddReportForm((prev) => ({ ...prev, voiceTranscriptNative: transcript }));
+            void translateVoiceText(transcript, addReportForm.voiceNoteLang);
+          }
+        };
+        sr.start();
+        speechRecRef.current = sr;
+      }
+    } catch {
+      setFeedback({ type: "error", text: "Microphone access denied or unavailable. You can upload an audio file or type notes directly." });
+    }
+  }
+
+  function exportEstimationAsImage(est: any) {
+    const canvas = document.createElement("canvas");
+    const lines: any[] = Array.isArray(est.lines) ? est.lines : [];
+    const vqs: any[] = Array.isArray(est.vendorQuotes) ? est.vendorQuotes : [];
+    canvas.width = 1000;
+    canvas.height = 360 + lines.length * 28 + vqs.length * 28;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, canvas.width, 86);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 24px sans-serif";
+    ctx.fillText(`ESTIMATION — ${est.estNo} (v${est.version || 1})`, 32, 42);
+    ctx.font = "14px sans-serif";
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(`${est.companyName} | Enquiry: ${est.enquiry?.inquiryNo || "—"} | Status: ${est.status}`, 32, 68);
+
+    let y = 124;
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText("Line Items", 32, y);
+    y += 24;
+    ctx.font = "13px monospace";
+    lines.forEach((l, idx) => {
+      ctx.fillStyle = idx % 2 === 0 ? "#f8fafc" : "#ffffff";
+      ctx.fillRect(28, y - 16, 944, 24);
+      ctx.fillStyle = "#334155";
+      ctx.fillText(`${idx + 1}. [${l.head}] ${String(l.description).slice(0, 44)}`, 36, y);
+      ctx.fillText(`${l.qty} ${l.unit} x ${Number(l.unitCost || 0).toFixed(2)} = ${Number(l.totalCost || 0).toFixed(2)}`, 620, y);
+      y += 28;
+    });
+
+    if (vqs.length > 0) {
+      y += 16;
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillText("Vendor Quote Ranking (Low → High)", 32, y);
+      y += 24;
+      ctx.font = "13px monospace";
+      vqs.forEach((v: any) => {
+        ctx.fillStyle = v.rank === 1 ? "#047857" : "#334155";
+        ctx.fillText(`Rank #${v.rank || "-"}: ${v.vendorName} — ${est.currency || "AED"} ${Number(v.quoteValue || 0).toFixed(2)}`, 36, y);
+        y += 26;
+      });
+    }
+
+    y += 22;
+    ctx.fillStyle = "#0d9488";
+    ctx.fillRect(28, y - 22, 944, 42);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 16px sans-serif";
+    ctx.fillText(`Grand Total: ${est.currency || "AED"} ${Number(est.proposedQuoteValue || est.grandTotal || 0).toFixed(2)}`, 40, y + 4);
+
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${est.estNo}-estimation.png`;
+      a.click();
+    }, "image/png");
+  }
+
+  function exportEstimationAsPdf(est: any) {
+    const lines: any[] = Array.isArray(est.lines) ? est.lines : [];
+    const vqs: any[] = Array.isArray(est.vendorQuotes) ? est.vendorQuotes : [];
+    const win = window.open("", "_blank", "width=900,height=700");
+    if (!win) return;
+    win.document.write(`<html><head><title>${est.estNo}</title><style>body{font-family:sans-serif;padding:28px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style></head><body><h2>Estimation ${est.estNo} (v${est.version || 1})</h2><p><strong>Company:</strong> ${est.companyName} | <strong>Enquiry:</strong> ${est.enquiry?.inquiryNo || "—"} | <strong>Status:</strong> ${est.status}</p><table><thead><tr><th>#</th><th>Head</th><th>Description</th><th>Qty</th><th>Unit</th><th>Rate</th><th>Total</th></tr></thead><tbody>${lines.map((l: any, i: number) => `<tr><td>${i + 1}</td><td>${l.head}</td><td>${l.description}</td><td>${l.qty}</td><td>${l.unit}</td><td>${l.unitCost}</td><td>${l.totalCost}</td></tr>`).join("")}</tbody></table>${vqs.length ? `<h3>Vendor Quotes (Ranked Low → High)</h3><table><thead><tr><th>Rank</th><th>Vendor</th><th>Quote Value</th></tr></thead><tbody>${vqs.map((v: any) => `<tr><td>#${v.rank || "-"}</td><td>${v.vendorName}</td><td>${est.currency || "AED"} ${v.quoteValue}</td></tr>`).join("")}</tbody></table>` : ""}<h3>Total Quote Value: ${est.currency || "AED"} ${est.proposedQuoteValue || est.grandTotal}</h3></body></html>`);
+    win.document.close();
+    win.print();
+  }
+
+  function registerFiles(files: FileList | null): string {
+    if (!files || files.length === 0) return "";
+    const entries: Record<string, { url: string; mime: string }> = {};
+    const names: string[] = [];
+    for (const f of Array.from(files)) {
+      names.push(f.name);
+      entries[f.name] = { url: URL.createObjectURL(f), mime: f.type || "" };
+    }
+    setFileObjectUrls((prev) => ({ ...prev, ...entries }));
+    return names.join(", ");
+  }
+
+  async function openDocPreview(rawName: string, source: string, details?: string, explicitUrl?: string) {
+    const cleanName = rawName.trim();
+    if (!cleanName) return;
+    const cached = fileObjectUrls[cleanName];
+    const directUrl = /^(https?:\/\/|data:|blob:|\/)/i.test(cleanName) ? cleanName : undefined;
+    const resolvedUrl = explicitUrl || cached?.url || directUrl;
+    if (resolvedUrl && resolvedUrl.startsWith("/api/v1/files")) {
+      setPreviewDoc({ name: cleanName, source, url: undefined, mime: cached?.mime, details });
+      try {
+        const res = await fetch(resolvedUrl);
+        if (res.ok) {
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          setPreviewDoc({ name: cleanName, source, url: blobUrl, mime: blob.type || cached?.mime, details });
+          return;
+        }
+      } catch {
+        // fallback to direct URL below
+      }
+    }
+    setPreviewDoc({
+      name: cleanName,
+      source,
+      url: resolvedUrl,
+      mime: cached?.mime,
+      details,
+    });
+  }
+
+  function removeAttachedFile(csv: string | undefined, target: string): string {
+    if (!csv) return "";
+    return csv
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && s !== target.trim())
+      .join(", ");
+  }
+
+  function formatQuoteLabel(formatType?: string | null) {
+    if (formatType === "FULL_QUOTE") return "2. Full Quote";
+    if (formatType === "DETAILED_QUOTE" || formatType === "DETAILED") return "3. Detailed Quote";
+    return "1. Overview";
+  }
+
   function openCreate() {
     setEditingId(null);
     const today = new Date().toISOString().slice(0, 10);
-    setForm({
+    setForm(applyQuoteTemplateToForm("OVERVIEW", {
       clientType: "NEW_LEAD",
       inspectionRequired: true,
       docType: "BOQ",
@@ -340,12 +836,12 @@ export default function CrmPage() {
       commissionPct: 0,
       negotiationMode: "NONE",
       negotiationValue: 0,
-      formatType: "CONCISE",
+      formatType: "OVERVIEW",
       validityDays: 30,
       registrationDate: today,
       lines: [],
-    });
-    setModal(tab === "leads" ? "lead" : tab === "clients" ? "client" : tab === "inspections" ? "inspection" : tab === "estimations" ? "estimation" : tab === "boq" ? "boq" : tab === "quotations" ? "quotation" : tab === "activities" ? "activity" : "enquiry");
+    }));
+    setModal(tab === "leads" ? "lead" : tab === "inspections" ? "inspection" : tab === "estimations" ? "estimation" : tab === "quotations" ? "quotation" : tab === "activities" ? "activity" : "enquiry");
   }
 
   function openEdit(kind: string, row: Record<string, any>) {
@@ -379,10 +875,15 @@ export default function CrmPage() {
           }
         : {}),
     });
+    if (kind === "estimation") {
+      setEstSelectedQuotes(parseEstSelections(row));
+    }
     setModal(kind);
   }
 
   async function submitForm(entity: string, payload: Record<string, any>) {
+    if (busy) return;
+    setBusy(true);
     setFeedback(null);
     try {
       if (editingId) {
@@ -398,10 +899,14 @@ export default function CrmPage() {
       await load();
     } catch (e) {
       setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed to save" });
+    } finally {
+      setBusy(false);
     }
   }
 
   async function patch(payload: Record<string, any>, successMsg?: string) {
+    if (busy) return null;
+    setBusy(true);
     setFeedback(null);
     try {
       const res = await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify(payload) });
@@ -411,7 +916,34 @@ export default function CrmPage() {
     } catch (e) {
       setFeedback({ type: "error", text: e instanceof Error ? e.message : "Action failed" });
       return null;
+    } finally {
+      setBusy(false);
     }
+  }
+
+  function findMatchingClients(input: { companyName?: string; email?: string; phone?: string }) {
+    const normName = (input.companyName || "").trim().toLowerCase();
+    const normEmail = (input.email || "").trim().toLowerCase();
+    const normPhone = (input.phone || "").replace(/\D+/g, "");
+    if (normName.length < 3 && !normEmail && normPhone.length < 7) return [];
+    const results: Array<{ client: any; reasons: string[] }> = [];
+    for (const c of data.clients || []) {
+      const reasons: string[] = [];
+      const cName = (c.name || "").trim().toLowerCase();
+      const cEmail = (c.email || "").trim().toLowerCase();
+      const cPhone = (c.phone || "").replace(/\D+/g, "");
+      if (normName.length >= 3 && cName && (cName === normName || cName.includes(normName) || normName.includes(cName))) {
+        reasons.push("Company");
+      }
+      if (normEmail && cEmail && cEmail === normEmail) {
+        reasons.push("Email");
+      }
+      if (normPhone.length >= 7 && cPhone.length >= 7 && (cPhone.endsWith(normPhone.slice(-7)) || normPhone.endsWith(cPhone.slice(-7)))) {
+        reasons.push("Phone");
+      }
+      if (reasons.length > 0) results.push({ client: c, reasons });
+    }
+    return results.slice(0, 3);
   }
 
   function continueToEstimation(enquiryId: string, estObj?: any) {
@@ -459,7 +991,7 @@ export default function CrmPage() {
     }
   }
 
-  if (!data) return <div className="p-8 text-center text-sm text-slate-500">Loading CRM & Sales...</div>;
+  if (!data) return <PageRecordsSkeleton pipelineSteps={7} kpiCount={4} tabsCount={8} rows={8} columns={7} />;
 
   const q = search.toLowerCase();
   const enquiries = data.enquiries.filter((e: any) => !q || e.companyName.toLowerCase().includes(q) || e.inquiryNo.toLowerCase().includes(q));
@@ -470,9 +1002,12 @@ export default function CrmPage() {
     <div className="space-y-5">
       <PageHeader
         title="CRM & Sales"
-        subtitle="Enquiries, follow-ups, site inspections, estimations, BOQ/POQ, quotations & clients"
+        subtitle="Leads, enquiries, site inspections, report creation, BOR, estimations, quotations & follow-ups"
         actions={
           <>
+            <Button variant="secondary" size="sm" onClick={clearAllCache} title="Reset cached panel & unsaved form state">
+              <RefreshCcw className="h-3.5 w-3.5" /> Clear All
+            </Button>
             <Button variant="secondary" size="sm" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /> Print</Button>
             <Button
               variant="secondary"
@@ -487,7 +1022,7 @@ export default function CrmPage() {
             >
               <Download className="h-3.5 w-3.5" /> Export CSV
             </Button>
-            {canCreate && (
+            {canCreate && tab !== "estimations" && tab !== "report_creation" && (
               <Button size="sm" onClick={openCreate}>
                 <Plus className="h-3.5 w-3.5" /> New {tabLabels[tab]}
               </Button>
@@ -532,17 +1067,16 @@ export default function CrmPage() {
           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Phase 1 Document Flow (Enquiry → Quotation Submission)</span>
           <span className="text-[11px] text-slate-400">Click any stage to open</span>
         </div>
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-9 text-[11px]">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-8 text-[11px]">
           {[
-            { label: "A. Intake", count: data.enquiries.filter((e: any) => !e.isFinalized && e.status === "RECEIVED").length, target: "enquiries" as TabId },
+            { label: "A. Intake", count: data.enquiries.filter((e: any) => e.status === "RECEIVED").length, target: "enquiries" as TabId },
             { label: "B. Clarify", count: data.enquiries.filter((e: any) => (e.clarifications || []).some((c: any) => c.status === "OPEN")).length, target: "enquiries" as TabId },
-            { label: "C. Finalized", count: data.enquiries.filter((e: any) => e.isFinalized).length, target: "enquiries" as TabId },
-            { label: "D. Inspect", count: data.inspections.filter((i: any) => i.status !== "VERIFIED").length, target: "inspections" as TabId },
-            { label: "E. BOQ/POQ", count: data.boqs.length, target: "boq" as TabId },
-            { label: "F. Estimate", count: data.estimations.filter((e: any) => e.status === "DRAFT" || e.status === "REVISED").length, target: "estimations" as TabId },
-            { label: "G. Mgr→GM", count: data.estimations.filter((e: any) => e.status === "SUBMITTED" || e.status === "MANAGER_APPROVED").length, target: "estimations" as TabId },
-            { label: "H–I. Quote", count: data.quotations.filter((qt: any) => qt.approvalStatus !== "APPROVED").length, target: "quotations" as TabId },
-            { label: "J. Sent", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.clientStage === "CONFIRMED").length, target: "quotations" as TabId },
+            { label: "C. Inspect", count: data.inspections.filter((i: any) => i.status === "SCHEDULED" || i.status === "ACCEPTED").length, target: "inspections" as TabId },
+            { label: "D. Report", count: data.inspections.filter((i: any) => ["COMPLETED", "REPORT_CREATED", "REPORT_VERIFIED", "VERIFIED"].includes(i.status) || i.findings || i.measurements || i.voiceNoteUrl).length, target: "report_creation" as TabId },
+            { label: "E. BOR", count: (data.bors || []).length, target: "bor" as TabId },
+            { label: "F. Estimate", count: data.estimations.length, target: "estimations" as TabId },
+            { label: "G. Quote", count: data.quotations.filter((qt: any) => qt.approvalStatus !== "APPROVED").length, target: "quotations" as TabId },
+            { label: "H. Sent", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.clientStage === "CONFIRMED").length, target: "quotations" as TabId },
           ].map((st) => (
             <button
               key={st.label}
@@ -562,14 +1096,14 @@ export default function CrmPage() {
           active={tab}
           onChange={(id) => setTab(id as TabId)}
           tabs={[
-            { id: "leads", label: "Leads", count: (data.leads || []).filter((l: any) => l.status === "NEW").length },
-            { id: "enquiries", label: "Enquiries", count: data.enquiries.length },
-            { id: "inspections", label: "Site Inspections", count: data.inspections.length },
-            { id: "estimations", label: "Estimations", count: data.estimations.length },
-            { id: "boq", label: "BOQ / POQ", count: data.boqs.length },
-            { id: "quotations", label: "Quotations", count: data.quotations.length },
-            { id: "clients", label: "Clients", count: data.clients.length },
-            { id: "activities", label: "Follow-ups", count: data.activities.filter((a: any) => a.status === "OPEN").length },
+            { id: "leads", label: "1. Leads", count: (data.leads || []).filter((l: any) => l.status === "NEW").length },
+            { id: "enquiries", label: "2. Enquiries", count: data.enquiries.length },
+            { id: "inspections", label: "3. Site Inspections", count: data.inspections.length },
+            { id: "report_creation", label: "4. Report Creation", count: data.inspections.filter((i: any) => ["COMPLETED", "REPORT_CREATED", "REPORT_VERIFIED", "VERIFIED"].includes(i.status) || i.findings || i.measurements || i.voiceNoteUrl).length },
+            { id: "bor", label: "5. BOR", count: (data.bors || []).length },
+            { id: "estimations", label: "6. Estimations", count: (data.estimations || []).length },
+            { id: "quotations", label: "7. Quotations", count: data.quotations.length },
+            { id: "activities", label: "8. Follow-ups", count: data.activities.filter((a: any) => a.status === "OPEN").length },
           ]}
         />
         <Input className="max-w-xs" placeholder="Search company, ref no..." value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -668,7 +1202,7 @@ export default function CrmPage() {
                     {visibleLeads.map((l: any) => (
                       <tr key={l.id} className="hover:bg-slate-50">
                         <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
-                          <button type="button" className="hover:underline" onClick={() => setViewLeadId(l.id)}>{l.leadNo}</button>
+            <button type="button" className="hover:underline" onClick={() => setViewLeadId(l.id)}>{l.leadNo}</button>
                         </td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
                           <Badge label={l.source} className={l.source === "EMAIL" ? "bg-sky-50 text-sky-700 border-sky-200" : ""} />
@@ -764,7 +1298,6 @@ export default function CrmPage() {
             { label: "POC Mobile", value: lead.pocMobile },
             { label: "POC Email", value: lead.pocEmail || lead.senderEmail },
             { label: "Location", value: lead.location },
-            { label: "Attachments", value: lead.attachmentNames },
           ];
           return (
             <div className="space-y-4 text-xs">
@@ -810,6 +1343,35 @@ export default function CrmPage() {
                   )}
                 </div>
               </div>
+
+              {(lead.attachmentDocs || lead.attachmentNames) && (() => {
+                let parsedDocs: Array<{ name: string; url?: string; mimeType?: string; kind?: string }> = [];
+                try {
+                  if (lead.attachmentDocs) parsedDocs = JSON.parse(lead.attachmentDocs);
+                } catch {}
+                if (parsedDocs.length === 0 && lead.attachmentNames) {
+                  parsedDocs = lead.attachmentNames.split(",").map((n: string) => ({ name: n.trim() }));
+                }
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase text-slate-500">Attached Documents &amp; Mail as Doc (Click to Preview)</div>
+                    <div className="flex flex-wrap gap-2">
+                      {parsedDocs.map((doc, idx) => (
+          <button
+                          key={`${doc.name}-${idx}`}
+                          type="button"
+                          onClick={() => openDocPreview(doc.name, `Lead ${lead.leadNo}`, lead.subject || lead.companyName || undefined, doc.url)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50/60 px-2.5 py-1 text-xs font-medium text-brand-700 hover:bg-brand-100 transition"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>{doc.name}</span>
+                          {doc.kind === "EMAIL_DOC" && <span className="rounded bg-white px-1 text-[9px] font-bold text-slate-600">MAIL DOC</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {lead.missingFields ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex flex-wrap items-center gap-2">
@@ -890,7 +1452,6 @@ export default function CrmPage() {
 
         const stages = [
           { label: "Enquiry", sub: formatDate(eq.enquiryDate), done: true },
-          { label: "Finalized", sub: eq.isFinalized ? "Locked" : hasOpenClar ? "Clarify" : "Pending", done: eq.isFinalized },
           { label: "Inspection", sub: eq.inspectionRequired === false ? "Skipped" : hasInsp ? `${eq.inspections.length} visit` : "Pending", done: eq.inspectionRequired === false || hasInsp },
           { label: "Scope Gate", sub: isScopeConfirmed ? "Confirmed" : "Awaiting", done: isScopeConfirmed },
           { label: "BOQ / POQ", sub: hasBoq ? `${eq.boqs.length} sheet` : "Optional", done: hasBoq },
@@ -917,7 +1478,6 @@ export default function CrmPage() {
                     <Badge status={eq.status} />
                     <Badge label={`${Math.max(1, Math.floor((Date.now() - new Date(eq.updatedAt || eq.createdAt).getTime()) / 86400_000))}d in stage`} className="bg-slate-100 text-slate-700 border-slate-200" />
                     <Badge label={`${Math.max(1, Math.floor((Date.now() - new Date(eq.enquiryDate || eq.createdAt).getTime()) / 86400_000))}d old`} className="bg-slate-100 text-slate-700 border-slate-200" />
-                    {eq.isFinalized && <Badge label="Locked" className="bg-emerald-50 text-emerald-700 border-emerald-200" />}
                     {eq.lead?.leadNo && <Badge label={`From ${eq.lead.leadNo}`} className="bg-sky-50 text-sky-700 border-sky-200" />}
                   </div>
                   <h2 className="text-lg font-bold text-slate-900">{eq.companyName}{eq.projectTitle ? ` — ${eq.projectTitle}` : ""}</h2>
@@ -932,26 +1492,41 @@ export default function CrmPage() {
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {canEdit && !eq.isFinalized && (
+                  {canEdit && (
                     <Button size="sm" variant="secondary" onClick={() => openEdit("enquiry", eq)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                   )}
-                  {canEdit && !eq.isFinalized && (
-                    <Button size="sm" onClick={() => patch({ entity: "enquiry_finalize", id: eq.id }, `${eq.inquiryNo} finalized & locked`)}><Lock className="h-3.5 w-3.5" /> Finalize</Button>
+                  {canCreate && eq.inspectionRequired && !hasInsp && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setEditingId(null);
+                        setForm({
+                          enquiryId: eq.id,
+                          scheduledDate: eq.inspectionDate ? String(eq.inspectionDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
+                          scheduledTime: "09:00",
+                          snapshotCompany: eq.companyName || "",
+                          snapshotSitePerson: eq.sitePersonName || eq.pocName || "",
+                          snapshotSiteContact: eq.siteContactNo || eq.pocMobile || "",
+                          snapshotLocation: eq.address || eq.location || "",
+                          snapshotScope: eq.scopeOfWorks || "",
+                        });
+                        setModal("inspection");
+                      }}
+                    >
+                      + Assign Inspection
+                    </Button>
                   )}
-                  {canCreate && eq.isFinalized && eq.inspectionRequired && !hasInsp && (
-                    <Button size="sm" onClick={() => { setEditingId(null); setForm({ enquiryId: eq.id }); setModal("inspection"); }}>+ Schedule Inspection</Button>
-                  )}
-                  {canCreate && eq.isFinalized && isScopeConfirmed && !latestEst && (
+                  {canCreate && isScopeConfirmed && !latestEst && (
                     <Button size="sm" onClick={() => { setEditingId(null); setForm({ enquiryId: eq.id, projectDurationUnit: "DAYS", currency: "AED", profitMarkupPct: 35, provisionRatePct: 9, negotiationMode: "NONE", lines: [] }); setModal("estimation"); }}>+ Create Estimation</Button>
                   )}
                   {canCreate && hasApprovedEst && !latestQuote && (
-                    <Button size="sm" onClick={() => { setEditingId(null); setForm({ companyName: eq.companyName, enquiryId: eq.id, estimationId: latestEst?.id || "", formatType: "CONCISE", validityDays: 30, subtotal: Number(latestEst?.proposedQuoteValue || latestEst?.grandTotal || 0), lines: [] }); setModal("quotation"); }}>+ Create Quotation</Button>
+                    <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: eq.companyName, enquiryId: eq.id, estimationId: latestEst?.id || "", formatType: "OVERVIEW", validityDays: 30, subtotal: Number(latestEst?.proposedQuoteValue || latestEst?.grandTotal || 0), lines: [] })); setModal("quotation"); }}>+ Create Quotation</Button>
                   )}
                 </div>
               </div>
 
-              {/* Modern 7-Stage Progress Pill Stepper */}
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-7">
+              {/* Progress Pill Stepper */}
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
                 {stages.map((st, idx) => (
                   <div
                     key={st.label}
@@ -1034,22 +1609,37 @@ export default function CrmPage() {
                       {eq.attachmentNames || eq.drawings?.length || (eq.inspections || []).some((i: any) => i.attachmentNames || i.reportPdfName) ? (
                         <div className="flex flex-wrap gap-2">
                           {(eq.attachmentNames ? eq.attachmentNames.split(",") : []).map((name: string) => (
-                            <span key={name} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
-                              <FileText className="h-3.5 w-3.5 text-brand-600" /> {name.trim()}
-                            </span>
+              <button
+                              key={name}
+                              type="button"
+                              onClick={() => openDocPreview(name, `Enquiry ${eq.inquiryNo}`, eq.scopeOfWorks || undefined)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:border-brand-300 hover:bg-brand-50 transition"
+                            >
+                              <Eye className="h-3.5 w-3.5 text-brand-600" /> {name.trim()}
+                            </button>
                           ))}
                           {(eq.inspections || []).flatMap((i: any) => [
-                            ...(i.reportPdfName ? [{ label: `Report: ${i.reportPdfName}`, isReport: true }] : []),
-                            ...(i.attachmentNames ? i.attachmentNames.split(",").map((n: string) => ({ label: `Site Photo/Doc: ${n.trim()}`, isReport: false })) : []),
+                            ...(i.reportPdfName ? [{ fileName: i.reportPdfName, label: `Report: ${i.reportPdfName}`, isReport: true, details: i.findings || eq.scopeOfWorks }] : []),
+                            ...(i.attachmentNames ? i.attachmentNames.split(",").map((n: string) => ({ fileName: n.trim(), label: `Site Photo/Doc: ${n.trim()}`, isReport: false, details: i.findings || eq.scopeOfWorks })) : []),
                           ]).map((item: any, idx: number) => (
-                            <span key={idx} className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${item.isReport ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-sky-200 bg-sky-50 text-sky-800"}`}>
-                              <FileText className="h-3.5 w-3.5" /> {item.label}
-                            </span>
+              <button
+                              key={idx}
+                              type="button"
+                              onClick={() => openDocPreview(item.fileName, `Enquiry ${eq.inquiryNo} · Inspection`, item.details)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${item.isReport ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100"}`}
+                            >
+                              <Eye className="h-3.5 w-3.5" /> {item.label}
+                            </button>
                           ))}
                           {(eq.drawings || []).map((d: any) => (
-                            <span key={d.id} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700">
-                              <FileText className="h-3.5 w-3.5 text-brand-600" /> {d.label} ({d.version})
-                            </span>
+              <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => openDocPreview(d.fileUrl || `${d.label} (${d.version})`, `Enquiry ${eq.inquiryNo} · Drawing`, `${d.label} (${d.version})`)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:border-brand-300 hover:bg-brand-50 transition"
+                            >
+                              <Eye className="h-3.5 w-3.5 text-brand-600" /> {d.label} ({d.version})
+                            </button>
                           ))}
                         </div>
                       ) : (
@@ -1273,7 +1863,7 @@ export default function CrmPage() {
                 {enquiries.map((e: any) => (
                   <tr key={e.id} className="hover:bg-slate-50">
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
-                      <button type="button" className="hover:underline text-left" onClick={() => openPortfolio(e.id)}>
+        <button type="button" className="hover:underline text-left" onClick={() => openPortfolio(e.id)}>
                         {e.inquiryNo}
                       </button>
                     </td>
@@ -1293,14 +1883,7 @@ export default function CrmPage() {
                       )}
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      {canEdit ? (
-                        <select className="rounded border border-slate-200 bg-white pl-2 pr-6 py-1 text-[11px]" value={e.status} onChange={(ev) => patch({ entity: "enquiry_status", id: e.id, status: ev.target.value }, "Status updated")}>
-                          {["INSPECTION_SCHEDULED", "INSPECTION_COMPLETED"].includes(e.status) && (
-                            <option value={e.status} disabled>{e.status.replace(/_/g, " ")} (Auto)</option>
-                          )}
-                          {["RECEIVED", "CLARIFICATION_REQUIRED", "FINALIZED", "ESTIMATED", "QUOTED", "APPROVED", "CONVERTED", "REJECTED", "CLOSED"].map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
-                        </select>
-                      ) : <Badge status={e.status} />}
+                      <Badge status={e.status} />
                     </td>
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
@@ -1319,30 +1902,34 @@ export default function CrmPage() {
                               <Link2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          {canCreate && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              className={`w-[102px] justify-center ${e.inspectionRequired === false ? "opacity-45 cursor-not-allowed" : ""}`}
-                              title={e.inspectionRequired === false ? "Inspection Deferred / Not Required" : "Assign Site Inspection"}
-                              disabled={e.inspectionRequired === false}
-                              onClick={() => {
-                                setEditingId(null);
-                                setNewInspectorMode(false);
-                                setForm({
-                                  enquiryId: e.id,
-                                  snapshotCompany: e.companyName || "",
-                                  snapshotSitePerson: e.sitePersonName || e.pocName || "",
-                                  snapshotSiteContact: e.siteContactNo || e.pocMobile || "",
-                                  snapshotLocation: e.address || e.location || "",
-                                  snapshotScope: e.scopeOfWorks || "",
-                                });
-                                setModal("inspection");
-                              }}
-                            >
-                              <MapPin className="h-3 w-3" /> {e.inspectionRequired === false ? "No Insp" : "Assign Insp"}
-                            </Button>
-                          )}
+                          {canCreate && (() => {
+                            const hasActiveInsp = (data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED");
+                            return (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className={`w-[102px] justify-center ${e.inspectionRequired === false || hasActiveInsp ? "opacity-45 cursor-not-allowed" : ""}`}
+                                title={e.inspectionRequired === false ? "Inspection Deferred / Not Required" : hasActiveInsp ? "Inspection Already Assigned" : "Assign Site Inspection"}
+                                disabled={e.inspectionRequired === false || hasActiveInsp}
+                                onClick={() => {
+                                  setEditingId(null);
+                                  setForm({
+                                    enquiryId: e.id,
+                                    scheduledDate: e.inspectionDate ? String(e.inspectionDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
+                                    scheduledTime: "09:00",
+                                    snapshotCompany: e.companyName || "",
+                                    snapshotSitePerson: e.sitePersonName || e.pocName || "",
+                                    snapshotSiteContact: e.siteContactNo || e.pocMobile || "",
+                                    snapshotLocation: e.address || e.location || "",
+                                    snapshotScope: e.scopeOfWorks || "",
+                                  });
+                                  setModal("inspection");
+                                }}
+                              >
+                                <MapPin className="h-3 w-3" /> {e.inspectionRequired === false ? "No Insp" : hasActiveInsp ? "Assigned" : "Assign Insp"}
+                              </Button>
+                            );
+                          })()}
                           {canEdit && (
                             <Button
                               size="sm"
@@ -1358,27 +1945,13 @@ export default function CrmPage() {
                               )}
                             </Button>
                           )}
-                          {canEdit && !e.isFinalized ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              className="w-[84px] justify-center"
-                              onClick={() => patch({ entity: "enquiry_finalize", id: e.id }, `${e.inquiryNo} finalized & locked`)}
-                            >
-                              <Lock className="h-3 w-3" /> Finalize
-                            </Button>
-                          ) : e.isFinalized ? (
-                            <span className="inline-flex w-[84px] items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 py-1 text-[11px] font-semibold text-emerald-700">
-                              <Lock className="mr-1 h-3 w-3" /> Locked
-                            </span>
-                          ) : null}
                           {canEdit && (
-                            <Button size="sm" variant="ghost" className={`w-7 justify-center px-0 ${e.isFinalized ? "opacity-30 cursor-not-allowed" : ""}`} disabled={Boolean(e.isFinalized)} aria-label="Edit enquiry" onClick={() => openEdit("enquiry", e)}>
+                            <Button size="sm" variant="ghost" className="w-7 justify-center px-0" aria-label="Edit enquiry" onClick={() => openEdit("enquiry", e)}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
                           )}
                           {canDelete && (
-                            <Button size="sm" variant="ghost" className={`w-7 justify-center px-0 text-rose-600 hover:bg-rose-50 ${e.isFinalized ? "opacity-30 cursor-not-allowed" : ""}`} disabled={Boolean(e.isFinalized)} aria-label="Delete enquiry" onClick={() => setConfirm({ entity: "enquiry", id: e.id, label: `${e.inquiryNo} (${e.companyName})` })}>
+                            <Button size="sm" variant="ghost" className="w-7 justify-center px-0 text-rose-600 hover:bg-rose-50" aria-label="Delete enquiry" onClick={() => setConfirm({ entity: "enquiry", id: e.id, label: `${e.inquiryNo} (${e.companyName})` })}>
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
@@ -1411,6 +1984,11 @@ export default function CrmPage() {
                   <Badge status={insp.status} />
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">{insp.enquiry?.companyName} — Site Inspection</h2>
+                {insp.verifiedAt && (
+                  <p className="text-xs text-emerald-700 font-medium">
+                    Verified on {formatDate(insp.verifiedAt)}{insp.verifiedBy ? ` by ${insp.verifiedBy}` : ""}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 {canEdit && (
@@ -1427,6 +2005,10 @@ export default function CrmPage() {
                         siteConditions: insp.siteConditions || "",
                         requirements: insp.requirements || "",
                         voiceNotesTranscript: insp.voiceNotesTranscript || "",
+                        voiceNoteUrl: insp.voiceNoteUrl || "",
+                        voiceNoteLang: insp.voiceNoteLang || "en",
+                        voiceTranscriptNative: insp.voiceTranscriptNative || "",
+                        voiceTranscriptEn: insp.voiceTranscriptEn || insp.voiceNotesTranscript || "",
                         sitePhotos: insp.attachmentNames || "",
                         reportPdfName: insp.reportPdfName || "",
                         layoutDrawings: "",
@@ -1436,21 +2018,24 @@ export default function CrmPage() {
                     <Upload className="h-3.5 w-3.5" /> {(insp.reportPdfName || insp.findings || ["REPORT_CREATED", "COMPLETED", "VERIFIED"].includes(insp.status)) ? "Edit Report" : "Add / Upload Report"}
                   </Button>
                 )}
-                {canEdit && insp.status !== "VERIFIED" && !insp.reportSentAt && (
-                  <Button size="sm" variant="secondary" onClick={() => patch({ entity: "inspection_report_send", id: insp.id, reportPdfName: insp.reportPdfName || `${insp.enquiry?.inquiryNo || "inspection"}-report.pdf` }, "Report sent to client")}><Send className="h-3.5 w-3.5" /> Send Report</Button>
-                )}
-                {insp.status === "VERIFIED" && (
-                  <Badge label="Verified" className="bg-emerald-50 text-emerald-700 border-emerald-200" />
-                )}
-                {canApprove && insp.status !== "VERIFIED" && (
-                  <Button size="sm" onClick={() => { setScopeInsp(insp); setScopeForm({ reportPdfName: insp.reportPdfName || `${insp.enquiry?.inquiryNo}-report.pdf`, decision: "VERIFIED", clientConfirmedScope: insp.clientConfirmedScope || insp.findings || insp.enquiry?.scopeOfWorks || "", clientConfirmMethod: insp.clientConfirmMethod || "Email", clientConfirmNotes: insp.clientConfirmNotes || "" }); }}><Check className="h-3.5 w-3.5" /> Verify &amp; Send Report</Button>
-                )}
-                {canCreate && insp.status === "VERIFIED" && (
-                  <Button size="sm" onClick={() => continueToEstimation(insp.enquiryId)}>
-                    {(data.estimations || []).some((x: any) => x.enquiryId === insp.enquiryId) ? "Open Estimation" : "+ Create Estimation"}
+                {canEdit && insp.status === "COMPLETED" && (
+                  <Button
+                    size="sm"
+                    onClick={() => patch({ entity: "inspection_update", id: insp.id, status: "VERIFIED" }, "Site inspection verified — ready to move to Report Creation")}
+                  >
+                    <Check className="h-3.5 w-3.5" /> Verify
                   </Button>
                 )}
-                {canEdit && <Button size="sm" variant="secondary" onClick={() => openEdit("inspection", insp)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>}
+                {insp.status === "VERIFIED" && tab !== "report_creation" && (
+                  <Button size="sm" variant="secondary" onClick={() => { setViewInspectionId(null); setTab("report_creation"); }}>
+                    <ArrowRightCircle className="h-3.5 w-3.5 text-emerald-600" /> Move to Report Creation
+                  </Button>
+                )}
+                {(data.estimations || []).some((x: any) => x.enquiryId === insp.enquiryId) && (
+                  <Button size="sm" onClick={() => continueToEstimation(insp.enquiryId)}>
+                    Open Estimation
+                  </Button>
+                )}
               </div>
             </Card>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -1469,8 +2054,25 @@ export default function CrmPage() {
                   <div className="font-semibold uppercase text-slate-500">Photos, Reports & Attachments</div>
                   {insp.attachmentNames || insp.reportPdfName ? (
                     <div className="flex flex-wrap gap-2">
-                      {insp.reportPdfName && <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-800"><FileText className="h-3.5 w-3.5" /> {insp.reportPdfName}</span>}
-                      {(insp.attachmentNames ? insp.attachmentNames.split(",") : []).map((n: string) => <span key={n} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700"><FileText className="h-3.5 w-3.5" /> {n.trim()}</span>)}
+                      {insp.reportPdfName && (
+          <button
+                          type="button"
+                          onClick={() => openDocPreview(insp.reportPdfName, `Site Inspection · ${insp.enquiry?.inquiryNo || ""}`, insp.findings || insp.enquiry?.scopeOfWorks)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-800 hover:bg-emerald-100 transition"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> {insp.reportPdfName}
+                        </button>
+                      )}
+                      {(insp.attachmentNames ? insp.attachmentNames.split(",") : []).map((n: string) => (
+          <button
+                          key={n}
+                          type="button"
+                          onClick={() => openDocPreview(n, `Site Inspection · ${insp.enquiry?.inquiryNo || ""}`, insp.findings || insp.enquiry?.scopeOfWorks)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700 hover:border-brand-300 hover:bg-brand-50 transition"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-brand-600" /> {n.trim()}
+                        </button>
+                      ))}
                     </div>
                   ) : <p className="text-slate-500">No photos or report files attached yet.</p>}
                 </Card>
@@ -1504,29 +2106,7 @@ export default function CrmPage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(i.scheduledAt)}</td>
                     <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{i.findings || i.notes || "—"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      {canEdit ? (
-                        <select
-                          className="rounded border border-slate-200 bg-white pl-2 pr-6 py-1 text-[11px]"
-                          value={i.status}
-                          onChange={async (ev) => {
-                            const val = ev.target.value;
-                            const res = await patch({ entity: "inspection_update", id: i.id, status: val }, val === "VERIFIED" ? "Verified & moved to Estimation" : "Inspection status updated");
-                            if (val === "VERIFIED" && res?.ok) {
-                              continueToEstimation(i.enquiryId, res.estimation);
-                            }
-                          }}
-                        >
-                          <option value="AUTO">(Auto from uploads)</option>
-                          <option value="SCHEDULED">Scheduled</option>
-                          <option value="ACCEPTED">Accepted</option>
-                          <option value="IN_PROGRESS">In Progress</option>
-                          <option value="REPORT_CREATED">Report Created</option>
-                          <option value="COMPLETED">Completed</option>
-                          <option value="VERIFIED">Verified - Ready for Estimation</option>
-                          <option value="REWORK_REQUIRED">Rework Required</option>
-                          <option value="CANCELLED">Cancelled</option>
-                        </select>
-                      ) : <Badge status={i.status} />}
+                      <Badge status={i.status} />
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
@@ -1545,6 +2125,10 @@ export default function CrmPage() {
                                 siteConditions: i.siteConditions || "",
                                 requirements: i.requirements || "",
                                 voiceNotesTranscript: i.voiceNotesTranscript || "",
+                                voiceNoteUrl: i.voiceNoteUrl || "",
+                                voiceNoteLang: i.voiceNoteLang || "en",
+                                voiceTranscriptNative: i.voiceTranscriptNative || "",
+                                voiceTranscriptEn: i.voiceTranscriptEn || i.voiceNotesTranscript || "",
                                 sitePhotos: i.attachmentNames || "",
                                 reportPdfName: i.reportPdfName || "",
                                 layoutDrawings: "",
@@ -1554,40 +2138,26 @@ export default function CrmPage() {
                             <Upload className="h-3 w-3" /> {(i.reportPdfName || i.findings || ["REPORT_CREATED", "COMPLETED", "VERIFIED"].includes(i.status)) ? "Edit Report" : "Add Report"}
                           </Button>
                         )}
-                        <Button size="sm" variant="secondary" onClick={() => setReportDocInsp(i)}><FileText className="h-3 w-3" /> Report Doc</Button>
-                        {canEdit && i.status !== "VERIFIED" && !i.reportSentAt && (
+                        {canEdit && i.status === "COMPLETED" && (
                           <Button
                             size="sm"
-                            variant="secondary"
-                            onClick={() => patch({ entity: "inspection_report_send", id: i.id, reportPdfName: i.reportPdfName || `${i.enquiry?.inquiryNo || "inspection"}-report.pdf` }, "Report sent to client")}
-                          >
-                            <Send className="h-3 w-3" /> Send Report
-                          </Button>
-                        )}
-                        {i.status === "VERIFIED" && (
-                          <Badge label="Verified" className="bg-emerald-50 text-emerald-700 border-emerald-200" />
-                        )}
-                        {canApprove && i.status !== "VERIFIED" && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setScopeInsp(i);
-                              setScopeForm({
-                                reportPdfName: i.reportPdfName || `${i.enquiry?.inquiryNo || "inspection"}-report.pdf`,
-                                decision: "VERIFIED",
-                                clientConfirmedScope: i.clientConfirmedScope || i.findings || i.enquiry?.scopeOfWorks || "",
-                                clientConfirmMethod: i.clientConfirmMethod || "Email",
-                                clientConfirmNotes: i.clientConfirmNotes || "",
-                              });
+                            disabled={busy}
+                            onClick={async () => {
+                              const res = await patch({ entity: "inspection_update", id: i.id, status: "VERIFIED" }, "Site inspection verified — moved to Report Creation");
+                              if (res) setTab("report_creation");
                             }}
                           >
-                            <Check className="h-3 w-3" /> {i.reportSentAt ? "Verify" : "Verify & Send"}
+                            <Check className="h-3 w-3" /> Verify
                           </Button>
                         )}
-                        {i.status === "VERIFIED" && (
-                          <Button size="sm" variant="secondary" onClick={() => continueToEstimation(i.enquiryId)}>
-                            <Check className="h-3 w-3 text-emerald-600" /> Completed → Estimation
+                        {canEdit && i.status === "VERIFIED" && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => patch({ entity: "inspection_update", id: i.id, status: "COMPLETED" }, "Inspection reopened for revision")}
+                          >
+                            <RefreshCcw className="h-3 w-3" /> Revise
                           </Button>
                         )}
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit inspection" onClick={() => openEdit("inspection", i)}><Pencil className="h-3.5 w-3.5" /></Button>}
@@ -1624,14 +2194,14 @@ export default function CrmPage() {
                 <h2 className="text-lg font-bold text-slate-900">{est.companyName} ({est.enquiry?.inquiryNo})</h2>
               </div>
               <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => exportEstimationAsImage(est)}><ImageIcon className="h-3.5 w-3.5" /> Image</Button>
+                <Button size="sm" variant="secondary" onClick={() => exportEstimationAsPdf(est)}><Printer className="h-3.5 w-3.5" /> PDF</Button>
                 <Button size="sm" variant="secondary" onClick={() => downloadCsv(`${est.estNo}.csv`, ["Head", "Description", "Unit", "Duration", "Qty", "Rate", "Total"], (est.lines || []).map((l: any) => [l.head, l.description, l.unit, l.duration || "", l.qty, l.unitCost, l.totalCost]))}><Download className="h-3.5 w-3.5" /> Excel</Button>
-                {canEdit && (est.status === "DRAFT" || est.status === "REVISED") && (
-                  <Button size="sm" onClick={() => patch({ entity: "estimation_submit", id: est.id }, `${est.estNo} submitted for approval`)}><Send className="h-3.5 w-3.5" /> Submit for Approval</Button>
+                {canEdit && est.status !== "APPROVED" && (
+                  <Button size="sm" onClick={() => patch({ entity: "estimation", id: est.id, action: "FINALIZE" }, `${est.estNo} verified`)}><Check className="h-3.5 w-3.5" /> Verify</Button>
                 )}
-                {canApprove && est.status === "SUBMITTED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "Manager approved")}>Mgr Approve</Button>}
-                {canApprove && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "GM approved")}>GM Approve</Button>}
-                {canCreate && <Button size="sm" variant="secondary" onClick={async () => { await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "estimation_revise", estimationId: est.id }) }); await load(); setFeedback({ type: "success", text: `Created new revision from ${est.estNo}` }); setViewEstimationId(null); }}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>}
-                {canCreate && est.status === "APPROVED" && <Button size="sm" onClick={() => { setEditingId(null); setForm({ companyName: est.companyName, enquiryId: est.enquiryId, estimationId: est.id, formatType: "CONCISE", validityDays: 30, subtotal: Number(est.proposedQuoteValue || est.grandTotal), lines: [] }); setModal("quotation"); }}><ArrowRightCircle className="h-3.5 w-3.5" /> Convert → Quotation</Button>}
+                {canCreate && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation", id: est.id, action: "REVISE" }, `${est.estNo} moved to Revised`)}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>}
+                {canCreate && est.status === "APPROVED" && <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: est.companyName, enquiryId: est.enquiryId, estimationId: est.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(est.proposedQuoteValue || est.grandTotal), lines: [] })); setModal("quotation"); }}><ArrowRightCircle className="h-3.5 w-3.5" /> Move to Quotation</Button>}
                 {canEdit && <Button size="sm" variant="secondary" onClick={() => openEdit("estimation", est)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>}
                 {canDelete && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setConfirm({ entity: "estimation", id: est.id, label: est.estNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
               </div>
@@ -1655,6 +2225,43 @@ export default function CrmPage() {
                 <div><div className="text-[10px] uppercase text-slate-400">Duration</div><div className="font-medium">{est.projectDurationValue ? `${est.projectDurationValue} ${est.projectDurationUnit}` : "—"}</div></div>
                 <div><div className="text-[10px] uppercase text-slate-400">Negotiable Buffer</div><div className="font-semibold text-emerald-700">{formatMoney(est.negotiableBuffer || 0, est.currency || "AED")}</div></div>
               </Card>
+
+              {Array.isArray(est.vendorQuotes) && est.vendorQuotes.length > 0 && (
+                <Card className="p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold uppercase text-slate-500">Vendor Quote Ranking (Automated Low → High)</span>
+                    {est.bor?.borNo && <Badge label={`Linked BOR: ${est.bor.borNo}`} />}
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                        <th className="py-1.5 pr-3">Rank</th>
+                        <th className="py-1.5 pr-3">Vendor</th>
+                        <th className="py-1.5 pr-3">Quote Value</th>
+                        <th className="py-1.5">Quotation Doc</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {est.vendorQuotes.map((vq: any) => (
+                        <tr key={vq.id} className={vq.rank === 1 ? "bg-emerald-50/60" : ""}>
+                          <td className="py-2 pr-3 font-mono font-bold">
+                            #{vq.rank || "-"} {vq.rank === 1 && <Badge label="LOWEST" className="ml-1 bg-emerald-100 text-emerald-800 border-emerald-200" />}
+                          </td>
+                          <td className="py-2 pr-3 font-semibold">{vq.vendorName}</td>
+                          <td className="py-2 pr-3 font-mono font-bold">{formatMoney(vq.quoteValue, est.currency || "AED")}</td>
+                          <td className="py-2">
+                            {vq.quotationDocName ? (
+                <button type="button" onClick={() => openDocPreview(vq.quotationDocName, `Vendor Quote — ${vq.vendorName}`, undefined, vq.quotationDocUrl)} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
+                                <Eye className="h-3 w-3" /> {vq.quotationDocName}
+                              </button>
+                            ) : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </Card>
+              )}
 
               <Card className="p-4 space-y-2">
                 <div className="text-xs font-semibold uppercase text-slate-500">Cost Heads (Rolled Up by Head)</div>
@@ -1723,55 +2330,137 @@ export default function CrmPage() {
         <Card className="p-4 overflow-x-auto">
           {data.estimations.length === 0 ? <EmptyState title="No estimations yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Est No</th><th className="py-2 pr-3">Company</th><th className="py-2 pr-3">Cost (C)</th><th className="py-2 pr-3">Floor (F)</th><th className="py-2 pr-3">Quote (Q)</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Est No</th><th className="py-2 pr-3 whitespace-nowrap">Company</th><th className="py-2 pr-3">Scope / BOR</th><th className="py-2 pr-3 whitespace-nowrap">Pre-Est Supplier</th><th className="py-2 pr-3 whitespace-nowrap">Cost (C)</th><th className="py-2 pr-3 whitespace-nowrap">Floor (F)</th><th className="py-2 pr-3 whitespace-nowrap">Quote (Q)</th><th className="py-2 pr-3 whitespace-nowrap">Status</th><th className="py-2 text-right whitespace-nowrap">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {data.estimations.map((e: any) => (
+                {data.estimations.map((e: any) => {
+                  const linkedBor = (data.bors || []).find((b: any) => b.id === e.borId);
+                  const preEstDone = Array.isArray(e.vendorQuotes) && e.vendorQuotes.length > 0;
+                  return (
                   <tr key={e.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
-                      <button type="button" className="hover:underline" onClick={() => setViewEstimationId(e.id)}>{e.estNo}</button> <span className="text-[10px] font-normal text-slate-400">v{e.version || 1}</span>
+        <button type="button" className="hover:underline" onClick={() => setViewEstimationId(e.id)}>{e.estNo}</button> <span className="text-[10px] font-normal text-slate-400">v{e.version || 1}</span>
                     </td>
-                    <td className="py-2.5 pr-3 font-semibold">{e.companyName}<div className="text-[10px] text-slate-500">{e.enquiry?.inquiryNo || ""}</div></td>
-                    <td className="py-2.5 pr-3">{formatMoney(e.grandTotal, "")}</td>
-                    <td className="py-2.5 pr-3">{formatMoney(e.commercialFloor || e.grandTotal, "")}</td>
-                    <td className="py-2.5 pr-3 font-bold text-slate-900">{formatMoney(e.proposedQuoteValue || e.grandTotal, "")}</td>
-                    <td className="py-2.5 pr-3"><Badge status={e.status} /></td>
+                    <td className="py-2.5 pr-3 font-semibold whitespace-nowrap">
+                      {e.companyName}
+                      <div className="text-[10px] text-slate-500">{e.enquiry?.inquiryNo || ""}</div>
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <div className="font-medium text-slate-800 max-w-[165px] truncate" title={linkedBor?.projectTitle || e.scopeSummary || ""}>{linkedBor?.projectTitle || e.scopeSummary || "Project Scope"}</div>
+                      <div className="text-[10px] text-slate-500 whitespace-nowrap">{linkedBor?.borNo ? `${linkedBor.borNo} · ` : ""}{(e.lines || []).length} items</div>
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      {Array.isArray(e.vendorQuotes) && e.vendorQuotes[0] ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200 max-w-[155px] truncate" title={`${e.vendorQuotes[0].vendorName}: ${formatMoney(e.vendorQuotes[0].quoteValue, e.currency || "")}`}>
+                          {e.vendorQuotes[0].vendorName}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 border border-amber-200">
+                          Pending
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(e.grandTotal, "")}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(e.commercialFloor || e.grandTotal, "")}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-bold text-slate-900">{formatMoney(e.proposedQuoteValue || e.grandTotal, "")}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap"><Badge status={e.status} /></td>
                     <td className="py-2.5 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
+                      <div className="relative flex items-center justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant={preEstDone ? "secondary" : undefined}
+                          title="Open Pre-Est (Supplier Quotes & Item-Wise Cost Sync)"
+                          onClick={() => setPreEstId(e.id)}
+                        >
+                          Pre-Est
+                        </Button>
                         <Button size="sm" variant="secondary" aria-label="View estimation" onClick={() => setViewEstimationId(e.id)}><Eye className="h-3.5 w-3.5" /></Button>
-                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit estimation" onClick={() => openEdit("estimation", e)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                        {canCreate && (
-                          <Button size="sm" variant="secondary" title="Revise (New Version)" onClick={async () => { await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "estimation_revise", estimationId: e.id }) }); await load(); setFeedback({ type: "success", text: `Revised ${e.estNo}` }); }}><RefreshCcw className="h-3 w-3" /> Revise</Button>
+                        {preEstDone && canEdit && e.status !== "APPROVED" && (
+                          <Button size="sm" variant="ghost" aria-label="Edit estimation" onClick={() => openEdit("estimation", e)}><Pencil className="h-3.5 w-3.5" /></Button>
                         )}
-                        {canEdit && (
-                          <Button size="sm" variant="ghost" title="Change Estimation Number" onClick={() => setRenumberEst({ id: e.id, estNo: e.estNo })}><Hash className="h-3.5 w-3.5" /></Button>
-                        )}
-                        <Button size="sm" variant="ghost" title="Export Excel / CSV" onClick={() => downloadCsv(`${e.estNo}.csv`, ["Head", "Description", "Unit", "Duration", "Qty", "Rate", "Total"], (e.lines || []).map((l: any) => [l.head, l.description, l.unit, l.duration || "", l.qty, l.unitCost, l.totalCost]))}><FileSpreadsheet className="h-3.5 w-3.5" /></Button>
-                        {canApprove && (e.status === "SUBMITTED" || e.status === "REVISED" || e.status === "DRAFT") && (
-                          <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved — pending GM")}>Mgr Approve</Button>
-                        )}
-                        {canApprove && e.status === "MANAGER_APPROVED" && (
-                          <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: e.id, stage: "GENERAL_MANAGER" }, "GM approved — ready for quotation")}>GM Approve</Button>
-                        )}
-                        {e.quotations && e.quotations.length > 0 ? (
-                          <Button size="sm" variant="secondary" onClick={() => { setTab("quotations"); setViewQuotationId(e.quotations[0].id); }}><FileText className="h-3 w-3" /> Quotation</Button>
-                        ) : canCreate && e.status === "APPROVED" ? (
-                          <Button size="sm" onClick={() => { setEditingId(null); setForm({ companyName: e.companyName, enquiryId: e.enquiryId, estimationId: e.id, formatType: "CONCISE", validityDays: 30, subtotal: Number(e.proposedQuoteValue || e.grandTotal), lines: [] }); setModal("quotation"); }}><ArrowRightCircle className="h-3 w-3" /> Convert</Button>
-                        ) : null}
-                        {canApprove && e.status !== "APPROVED" && e.status !== "REVISED" && (
+                        {preEstDone && canEdit && e.status === "APPROVED" && (
                           <Button
                             size="sm"
-                            variant="ghost"
-                            className="text-rose-600"
-                            onClick={() => setRejectModal({ entity: "estimation_reject", id: e.id, stage: e.status === "MANAGER_APPROVED" ? "GENERAL_MANAGER" : "MANAGER", label: e.estNo, reason: "" })}
+                            variant="secondary"
+                            title="Revise & Re-open Estimation for Editing"
+                            onClick={async () => {
+                              const revised = await patch({ entity: "estimation", id: e.id, action: "REVISE" }, `${e.estNo} reopened for revision`);
+                              if (revised) {
+                                openEdit("estimation", revised);
+                              }
+                            }}
                           >
-                            <XCircle className="h-3.5 w-3.5" /> Return
+                            <RefreshCcw className="h-3 w-3" /> Revise
                           </Button>
                         )}
-                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete estimation" onClick={() => setConfirm({ entity: "estimation", id: e.id, label: e.estNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                        {preEstDone && canEdit && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => setVerifyEstPreview(e)}
+                          >
+                            <Check className="h-3 w-3" /> Verify
+                          </Button>
+                        )}
+                        {preEstDone && canCreate && e.status === "APPROVED" && !(e.quotations && e.quotations.length > 0) && (
+                          <Button size="sm" onClick={() => setVerifyEstPreview(e)}><ArrowRightCircle className="h-3 w-3" /> Convert</Button>
+                        )}
+                        <div className="relative inline-flex" data-est-menu>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="More actions"
+                          onClick={() => setEstMenuId(estMenuId === e.id ? null : e.id)}
+                        >
+                          ⋯
+                        </Button>
+                        {estMenuId === e.id && (
+                          <div className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg text-left text-[11px] space-y-0.5">
+                            {preEstDone && canEdit && (
+                              <button type="button" onClick={() => { setEstMenuId(null); setRenumberEst({ id: e.id, estNo: e.estNo }); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                <Hash className="h-3.5 w-3.5" /> Change EST No
+                              </button>
+                            )}
+                            {preEstDone && (
+                              <>
+                                <button type="button" onClick={() => { setEstMenuId(null); exportEstimationAsImage(e); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                  <ImageIcon className="h-3.5 w-3.5" /> Export PNG
+                                </button>
+                                <button type="button" onClick={() => { setEstMenuId(null); exportEstimationAsPdf(e); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                  <Printer className="h-3.5 w-3.5" /> Export PDF
+                                </button>
+                                <button type="button" onClick={() => { setEstMenuId(null); downloadCsv(`${e.estNo}.csv`, ["Head", "Description", "Unit", "Duration", "Qty", "Rate", "Total"], (e.lines || []).map((l: any) => [l.head, l.description, l.unit, l.duration || "", l.qty, l.unitCost, l.totalCost])); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                  <FileSpreadsheet className="h-3.5 w-3.5" /> Export CSV
+                                </button>
+                              </>
+                            )}
+                            {preEstDone && canApprove && (e.status === "COMPLETED" || e.status === "SUBMITTED") && (
+                              <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved — pending GM"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                <Check className="h-3.5 w-3.5" /> Mgr Approve
+                              </button>
+                            )}
+                            {preEstDone && canApprove && e.status === "MANAGER_APPROVED" && (
+                              <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "GENERAL_MANAGER" }, "GM approved — ready for quotation"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                                <Check className="h-3.5 w-3.5" /> GM Approve
+                              </button>
+                            )}
+                            {preEstDone && canApprove && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
+                              <button type="button" onClick={() => { setEstMenuId(null); setRejectModal({ entity: "estimation_reject", id: e.id, stage: e.status === "MANAGER_APPROVED" ? "GENERAL_MANAGER" : "MANAGER", label: e.estNo, reason: "" }); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-600 hover:bg-rose-50">
+                                <XCircle className="h-3.5 w-3.5" /> Return
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button type="button" onClick={() => { setEstMenuId(null); setConfirm({ entity: "estimation", id: e.id, label: e.estNo }); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-600 hover:bg-rose-50">
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        </div>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -1851,7 +2540,7 @@ export default function CrmPage() {
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
                   <div className="text-[10px] uppercase text-slate-400">Enquiry</div>
                   {linkedEnq ? (
-                    <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); openPortfolio(linkedEnq.id); }}>
+      <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); openPortfolio(linkedEnq.id); }}>
                       {linkedEnq.inquiryNo}
                     </button>
                   ) : (
@@ -1861,7 +2550,7 @@ export default function CrmPage() {
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
                   <div className="text-[10px] uppercase text-slate-400">Linked Estimation</div>
                   {linkedEst ? (
-                    <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); setViewEstimationId(linkedEst.id); }}>
+      <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); setViewEstimationId(linkedEst.id); }}>
                       {linkedEst.estNo}
                     </button>
                   ) : (
@@ -1871,7 +2560,7 @@ export default function CrmPage() {
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5">
                   <div className="text-[10px] uppercase text-slate-400">Source Quotation</div>
                   {linkedQuote ? (
-                    <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); setViewQuotationId(linkedQuote.id); }}>
+      <button type="button" className="mt-0.5 font-mono font-bold text-brand-700 hover:underline" onClick={() => { setViewBoqId(null); setViewQuotationId(linkedQuote.id); }}>
                       {linkedQuote.quoteNo}
                     </button>
                   ) : (
@@ -2036,54 +2725,1005 @@ export default function CrmPage() {
       })()}
       </Modal>
 
-      {tab === "boq" && (
-        <div className="space-y-3">
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            <strong>BOQ vs POQ Distinction Preserved:</strong> Both BOQ (Bill of Quantities) and POQ sheets can be created and tracked distinctly until business confirmation finalizes the exact workflow rule.
-          </div>
-          <Card className="p-4 overflow-x-auto">
-            {data.boqs.length === 0 ? <EmptyState title="No BOQ / POQ records yet" /> : (
-              <table className="w-full text-left text-xs">
-                <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">No</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Company</th><th className="py-2 pr-3">Purchase</th><th className="py-2 pr-3">Labour</th><th className="py-2 pr-3">Grand Total</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data.boqs.map((b: any) => (
-                    <tr key={b.id}>
-                      <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
-                        <button type="button" className="hover:underline" onClick={() => setViewBoqId(b.id)}>{b.boqNo}</button>
-                      </td>
-                      <td className="py-2.5 pr-3"><Badge label={b.docType} className={b.docType === "POQ" ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-sky-50 text-sky-700 border-sky-200"} /></td>
-                      <td className="py-2.5 pr-3 font-semibold">{b.companyName}</td>
-                      <td className="py-2.5 pr-3">{formatMoney(b.purchaseAmt, "")}</td>
-                      <td className="py-2.5 pr-3">{formatMoney(b.labourAmt, "")}</td>
-                      <td className="py-2.5 pr-3 font-bold">{formatMoney(b.grandTotal, "")}</td>
-                      <td className="py-2.5 pr-3"><Badge status={b.status} /></td>
-                      <td className="py-2.5 whitespace-nowrap">
-                        <div className="flex items-center gap-1">
-                          <Button size="sm" variant="secondary" aria-label="View BOQ" onClick={() => setViewBoqId(b.id)}><Eye className="h-3.5 w-3.5" /></Button>
-                          {canEdit && b.status !== "LOCKED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "boq_status", id: b.id, status: "LOCKED" }, `${b.boqNo} locked`)}>Lock</Button>}
-                          {canEdit && <Button size="sm" variant="ghost" aria-label="Edit BOQ" onClick={() => openEdit("boq", b)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                          {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete BOQ" onClick={() => setConfirm({ entity: "boq", id: b.id, label: b.boqNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+      {tab === "report_creation" && (() => {
+        const submittedReports = (data.inspections || []).filter((i: any) =>
+          ["COMPLETED", "REPORT_CREATED", "REPORT_VERIFIED", "VERIFIED"].includes(i.status) || i.findings || i.measurements || i.voiceNoteUrl,
+        );
+        return (
+          <Card className="p-4 space-y-4 overflow-x-auto">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Report Creation — Review Site Inspection &amp; Upload External Report</h3>
+              <p className="text-[11px] text-slate-500">Review site measurements, conditions, and voice notes, upload external report PDF/Doc, then proceed to BOR.</p>
+            </div>
+            {submittedReports.length === 0 ? (
+              <EmptyState title="No submitted site inspection reports yet" />
+            ) : (
+              <div className="space-y-3">
+                {submittedReports.map((i: any) => (
+                  <div key={i.id} className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-brand-700">{i.enquiry?.inquiryNo}</span>
+                          <span className="font-semibold text-slate-900">{i.enquiry?.companyName}</span>
+                          <Badge status={i.status} />
+                          <span className="text-[11px] text-slate-500">Inspector: {i.inspectorName}</span>
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        <div className="text-slate-600">{i.findings || i.enquiry?.scopeOfWorks || "—"}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => setViewInspectionId(i.id)}><Eye className="h-3.5 w-3.5" /> View Details</Button>
+                        {i.externalReportName && (
+                          <Button size="sm" variant="secondary" onClick={() => openDocPreview(i.externalReportName, "External Report", undefined, i.externalReportUrl)}><FileText className="h-3.5 w-3.5" /> Preview Report</Button>
+                        )}
+                        {canEdit && i.externalReportName && i.status !== "REPORT_VERIFIED" && (
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={async () => {
+                              const res = await patch({ entity: "inspection_update", id: i.id, status: "REPORT_VERIFIED" }, "Report verified & BOR synced automatically");
+                              if (res) {
+                                setTab("bor");
+                              }
+                            }}
+                          >
+                            <Check className="h-3.5 w-3.5" /> Verify
+                          </Button>
+                        )}
+                        {canEdit && i.status === "REPORT_VERIFIED" && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => patch({ entity: "inspection_update", id: i.id, status: "REPORT_CREATED" }, "Report reopened for revision")}
+                          >
+                            <RefreshCcw className="h-3.5 w-3.5" /> Revise
+                          </Button>
+                        )}
+                        {!i.externalReportName && (
+                          <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                            Upload report to verify
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5">
+                      <div><span className="text-[10px] font-semibold uppercase text-slate-400">Measurements</span><div className="mt-0.5 text-slate-700">{i.measurements || "—"}</div></div>
+                      <div><span className="text-[10px] font-semibold uppercase text-slate-400">Site Conditions</span><div className="mt-0.5 text-slate-700">{i.siteConditions || "—"}</div></div>
+                      <div><span className="text-[10px] font-semibold uppercase text-slate-400">Requirements</span><div className="mt-0.5 text-slate-700">{i.requirements || "—"}</div></div>
+                    </div>
+
+                    {(i.voiceNoteUrl || i.voiceTranscriptEn || i.voiceTranscriptNative) && (
+                      <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase text-sky-700">Voice Note ({String(i.voiceNoteLang || "en").toUpperCase()} → English)</span>
+                          {i.voiceNoteUrl && <audio controls src={i.voiceNoteUrl} className="h-7 max-w-xs" />}
+                        </div>
+                        {i.voiceTranscriptNative && <div className="text-[11px] text-slate-500"><strong>Native:</strong> {i.voiceTranscriptNative}</div>}
+                        {(i.voiceTranscriptEn || i.voiceNotesTranscript) && <div className="text-[11px] text-slate-800"><strong>English:</strong> {i.voiceTranscriptEn || i.voiceNotesTranscript}</div>}
+                      </div>
+                    )}
+
+                    {canEdit && (
+                      <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-2.5">
+                        <label className="text-[11px] font-semibold text-slate-600">Upload External Report (PDF / DOCX / Image):</label>
+                        <input
+                          type="file"
+                          accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+                          className="text-[11px]"
+                          onChange={async (e) => {
+                            const { names, docs } = await uploadFilesToServer(e.target.files);
+                            if (names) {
+                              await patch(
+                                {
+                                  entity: "inspection_update",
+                                  id: i.id,
+                                  externalReportName: docs[0]?.name || names,
+                                  externalReportUrl: docs[0]?.url || "",
+                                  status: "REPORT_CREATED",
+                                },
+                                "External report uploaded",
+                              );
+                            }
+                          }}
+                        />
+                        {i.externalReportName && (
+                          <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-700">
+              <button type="button" onClick={() => openDocPreview(i.externalReportName, "External Report", undefined, i.externalReportUrl)} className="hover:underline">{i.externalReportName}</button>
+              <button type="button" aria-label="Remove external report" onClick={() => patch({ entity: "inspection_update", id: i.id, externalReportName: "", externalReportUrl: "" }, "External report removed")} className="ml-0.5 text-emerald-700 hover:text-rose-600"><X className="h-3 w-3" /></button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </Card>
-        </div>
+        );
+      })()}
+
+      {tab === "bor" && (
+        <Card className="p-4 space-y-3 overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">BOR — Bill of Requirements</h3>
+              <p className="text-[11px] text-slate-500">Define project items &amp; target prices. Revise or Finalize to link directly into Estimation.</p>
+            </div>
+            {canCreate && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  setBorModal({
+                    enquiryId: "",
+                    inspectionId: "",
+                    companyName: "",
+                    projectTitle: "",
+                    notes: "",
+                    lines: [{ itemName: "", description: "", unit: "NOS", qty: 1, unitPrice: 0 }],
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5" /> New BOR
+              </Button>
+            )}
+          </div>
+          {(data.bors || []).length === 0 ? (
+            <EmptyState title="No Bill of Requirements (BOR) created yet" />
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                  <th className="py-2 pr-3">BOR No</th>
+                  <th className="py-2 pr-3">Company</th>
+                  <th className="py-2 pr-3">Project / Scope</th>
+                  <th className="py-2 pr-3">Items</th>
+                  <th className="py-2 pr-3">Total Value</th>
+                  <th className="py-2 pr-3">Rev</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(data.bors || []).map((b: any) => (
+                  <tr key={b.id}>
+                    <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">{b.borNo}</td>
+                    <td className="py-2.5 pr-3 font-semibold">{b.companyName}<div className="text-[10px] text-slate-400">{b.enquiry?.inquiryNo || ""}</div></td>
+                    <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{b.projectTitle || "—"}</td>
+                    <td className="py-2.5 pr-3">{(b.lines || []).length}</td>
+                    <td className="py-2.5 pr-3 font-mono font-bold">{formatMoney(b.totalAmount || 0, "AED")}</td>
+                    <td className="py-2.5 pr-3">Rev {b.revision || 1}</td>
+                    <td className="py-2.5 pr-3"><Badge status={b.status} /></td>
+                    <td className="py-2.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        {canEdit && b.status !== "FINALIZED" && (
+                          <Button size="sm" variant="secondary" onClick={() => setBorModal({ ...b, lines: (b.lines || []).length ? b.lines : [{ itemName: "", description: "", unit: "NOS", qty: 1, unitPrice: 0 }] })}><Pencil className="h-3 w-3" /> Edit</Button>
+                        )}
+                        {canEdit && (
+                          <Button size="sm" variant="secondary" onClick={() => patch({ entity: "bor", id: b.id, action: "REVISE" }, `${b.borNo} moved to Revised`)}><RefreshCcw className="h-3 w-3" /> Revise</Button>
+                        )}
+                        {canEdit && b.status !== "FINALIZED" && (
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={async () => {
+                              const res = await patch({ entity: "bor", id: b.id, action: "FINALIZE" }, `${b.borNo} verified — moved to Estimation`);
+                              if (res) {
+                                setTab("estimations");
+                              }
+                            }}
+                          >
+                            <Check className="h-3 w-3" /> Verify
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setConfirm({ entity: "bor", id: b.id, label: b.borNo })}><Trash2 className="h-3.5 w-3.5" /></Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
       )}
+
+      <Modal
+        open={!!preEstId}
+        onClose={() => { setPreEstId(null); setSmartPaste(null); }}
+        title="Pre-Est — Multi-Supplier Quote Matrix"
+        maxWidth="max-w-6xl"
+      >
+        {(() => {
+          const est = (data.estimations || []).find((x: any) => x.id === preEstId);
+          if (!est) return null;
+          const linkedBor = (data.bors || []).find((b: any) => b.id === est.borId);
+          const borLines: any[] = linkedBor?.lines?.length ? linkedBor.lines : (est.lines || []);
+          const existingVqs: any[] = Array.isArray(est.vendorQuotes) ? est.vendorQuotes : [];
+
+          const parseVqNotes = (notesStr?: string | null): Record<number, string> => {
+            if (!notesStr) return {};
+            try {
+              const parsed = JSON.parse(notesStr);
+              if (parsed && typeof parsed.itemPrices === "object") return parsed.itemPrices;
+            } catch {
+              // ignore non-json notes
+            }
+            return {};
+          };
+
+          const rows: any[] = preEstQuotes[est.id] || existingVqs.map((vq: any) => ({
+            vendorId: vq?.vendorId || "",
+            vendorName: vq?.vendorName || "",
+            quoteValue: vq?.quoteValue !== undefined ? String(vq.quoteValue) : "",
+            quotationDocName: vq?.quotationDocName || "",
+            quotationDocUrl: vq?.quotationDocUrl || "",
+            itemPrices: parseVqNotes(vq?.notes),
+          }));
+
+          const setRows = (nextRows: any[]) => setPreEstQuotes((prev) => ({ ...prev, [est.id]: nextRows }));
+          const updateRow = (idx: number, patchObj: Record<string, any>) => {
+            const next = [...rows];
+            next[idx] = { ...next[idx], ...patchObj };
+            setRows(next);
+          };
+          const updateItemPrice = (vendorIdx: number, itemIdx: number, val: string) => {
+            const curPrices = { ...(rows[vendorIdx]?.itemPrices || {}) };
+            if (val === "" || Number(val) <= 0) delete curPrices[itemIdx];
+            else curPrices[itemIdx] = val;
+            const itemSum = Object.values(curPrices).reduce((s: number, v: any) => s + (Number(v) || 0), 0);
+            updateRow(vendorIdx, {
+              itemPrices: curPrices,
+              ...(itemSum > 0 ? { quoteValue: String(Math.round(itemSum * 100) / 100) } : {}),
+            });
+          };
+
+          // Compute per-item best (lowest) vendor & optimal split total
+          const itemWinners = borLines.map((ln: any, itemIdx: number) => {
+            let bestVendorIdx = -1;
+            let bestPrice = Infinity;
+            rows.forEach((vq, vIdx) => {
+              if (!String(vq.vendorName || "").trim()) return;
+              const p = Number(vq.itemPrices?.[itemIdx] ?? 0);
+              if (p > 0 && p < bestPrice) {
+                bestPrice = p;
+                bestVendorIdx = vIdx;
+              }
+            });
+            return {
+              itemIdx,
+              itemName: ln.itemName || ln.description || `Item ${itemIdx + 1}`,
+              bestVendorIdx,
+              bestVendorName: bestVendorIdx >= 0 ? rows[bestVendorIdx].vendorName : "",
+              bestPrice: bestVendorIdx >= 0 ? bestPrice : 0,
+            };
+          });
+
+          const optimalItemTotal = Math.round(itemWinners.reduce((s, w) => s + w.bestPrice, 0) * 100) / 100;
+          const coveredItemCount = itemWinners.filter((w) => w.bestVendorIdx >= 0).length;
+          const activeVendors = rows.filter((r) => String(r.vendorName || "").trim().length > 0 && (Number(r.quoteValue) > 0 || Object.keys(r.itemPrices || {}).length > 0 || r.remarksOnly || String(r.remarks || "").trim().length > 0));
+          const canVerify = activeVendors.length >= 1 && (coveredItemCount > 0 || activeVendors.some((r) => Number(r.quoteValue) > 0 || r.remarksOnly || String(r.remarks || "").trim().length > 0));
+          const isRanked = existingVqs.length > 0;
+
+          return (
+            <div className="space-y-4 text-xs">
+              {/* Project Header + Actions */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-brand-700">{est.estNo}</span>
+                    {linkedBor?.borNo && <Badge label={`BOR: ${linkedBor.borNo}`} />}
+                    {est.enquiry?.inquiryNo && <Badge label={est.enquiry.inquiryNo} />}
+                    <Badge
+                      label={isRanked ? `SAVED (${existingVqs.length} SUPPLIERS)` : `${activeVendors.length} SUPPLIERS READY`}
+                      className={isRanked ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-800 border-amber-200"}
+                    />
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">{est.companyName}</div>
+                  <div className="text-slate-600">{linkedBor?.projectTitle || est.scopeSummary || "Project Requirements"}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      downloadCsv(
+                        `${linkedBor?.borNo || est.estNo}-RFQ.csv`,
+                        ["#", "Category", "Item Name", "Unit", "Qty", "Duration", "Supplier Price"],
+                        borLines.map((ln: any, i: number) => [
+                          i + 1,
+                          ln.description || ln.head || "PURCHASE",
+                          ln.itemName || ln.description || "",
+                          ln.unit || "NOS",
+                          Number(ln.qty || 1),
+                          ln.notes || ln.duration || "",
+                          "",
+                        ]),
+                      )
+                    }
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" /> Download RFQ Sheet
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      await load();
+                      setPreEstQuotes((prev) => {
+                        const next = { ...prev };
+                        delete next[est.id];
+                        return next;
+                      });
+                      const links = await apiFetch(`/api/v1/rfq-links?estimationId=${encodeURIComponent(est.id)}`);
+                      setRfqLinks(Array.isArray(links) ? links : []);
+                      setFeedback({ type: "success", text: "Refreshed supplier quotes & RFQ links." });
+                    }}
+                  >
+                    <RefreshCcw className="h-3.5 w-3.5" /> Refresh
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setRfqShareOpen((v) => !v)}
+                  >
+                    <Send className="h-3.5 w-3.5" /> Send RFQ Link
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      setSupplierQuoteModal({
+                        estId: est.id,
+                        slotIdx: null,
+                        draft: { vendorId: "", vendorName: "", quoteValue: "", quotationDocName: "", quotationDocUrl: "", itemPrices: {} },
+                        pasteText: "",
+                      })
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Supplier Quote
+                  </Button>
+                </div>
+              </div>
+
+              {/* Supplier Self-Service RFQ Link & 6-Digit Passcode Drawer */}
+              {rfqShareOpen && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-teal-900">
+                      Share Unique Supplier RFQ Link (6-Digit Passcode + Expiry — Supplier Fills &amp; Edits Directly)
+                    </span>
+      <button type="button" onClick={() => setRfqShareOpen(false)} className="text-slate-400 hover:text-slate-700">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <div className="sm:col-span-5">
+                      <Select
+                        value={rfqDraft.vendorId}
+                        onChange={(e) => {
+                          const v = (data.vendors || []).find((x: any) => x.id === e.target.value);
+                          setRfqDraft((p) => ({ ...p, vendorId: e.target.value, supplierName: v?.name || "" }));
+                        }}
+                      >
+                        <option value="">Select Supplier...</option>
+                        {(data.vendors || []).map((v: any) => (
+                          <option key={v.id} value={v.id}>{v.name} ({v.vendorType})</option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Input
+                        placeholder="Or type supplier name..."
+                        value={rfqDraft.supplierName}
+                        onChange={(e) => setRfqDraft((p) => ({ ...p, supplierName: e.target.value }))}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Select
+                        value={String(rfqDraft.expiryHours)}
+                        onChange={(e) => setRfqDraft((p) => ({ ...p, expiryHours: Number(e.target.value) || 48 }))}
+                      >
+                        <option value="24">Expires 24h</option>
+                        <option value="48">Expires 48h</option>
+                        <option value="72">Expires 72h</option>
+                        <option value="168">Expires 7 Days</option>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="w-full"
+                        disabled={busy || !rfqDraft.supplierName.trim()}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const created = await apiFetch("/api/v1/rfq-links", {
+                              method: "POST",
+                              body: JSON.stringify({
+                                estimationId: est.id,
+                                vendorId: rfqDraft.vendorId || undefined,
+                                supplierName: rfqDraft.supplierName.trim(),
+                                expiryHours: rfqDraft.expiryHours,
+                              }),
+                            });
+                            setRfqLinks((prev) => [created, ...prev]);
+                            setRfqDraft({ vendorId: "", supplierName: "", expiryHours: 48 });
+                            setFeedback({ type: "success", text: `RFQ link created for ${created.supplierName} (Passcode: ${created.passcode})` });
+                          } catch (err) {
+                            setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to create link" });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Generate Link
+                      </Button>
+                    </div>
+                  </div>
+
+                  {rfqLinks.length > 0 && (
+                    <div className="space-y-1.5">
+                      {rfqLinks.map((lk: any) => {
+                        const nowMs = Date.now();
+                        const isExpired = nowMs > new Date(lk.expiresAt).getTime();
+                        const isOver4Hrs = !lk.submittedAt && (nowMs - new Date(lk.createdAt).getTime()) >= 4 * 3600 * 1000;
+                        const statusLabel = isExpired
+                          ? "Expired"
+                          : lk.submittedAt
+                            ? `Submitted (${formatMoney(lk.quoteValue || 0, est.currency || "AED")})`
+                            : isOver4Hrs
+                              ? "Not Submitted"
+                              : "Active";
+                        const statusCls = isExpired
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : lk.submittedAt
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : isOver4Hrs
+                              ? "bg-orange-50 text-orange-700 border border-orange-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200";
+                        const shareUrl = typeof window !== "undefined" ? `${window.location.origin}/rfq/${lk.token}` : `/rfq/${lk.token}`;
+                        return (
+                          <div key={lk.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px]">
+                            <span className="sm:col-span-3 font-semibold text-slate-900 truncate" title={lk.supplierName}>
+                              {lk.supplierName}
+                            </span>
+                            <div className="sm:col-span-2">
+                              <span className="inline-block rounded bg-teal-50 border border-teal-200 px-2 py-0.5 font-mono font-bold text-teal-800 whitespace-nowrap">
+                                Passcode: {lk.passcode}
+                              </span>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <span className={`inline-block rounded px-2 py-0.5 font-semibold whitespace-nowrap ${statusCls}`}>
+                                {statusLabel}
+                              </span>
+                            </div>
+                            <span className="sm:col-span-2 text-slate-500 whitespace-nowrap">
+                              Expires {formatDate(lk.expiresAt)}
+                            </span>
+                            <div className="sm:col-span-3 flex items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  const msg = `RFQ for ${est.companyName} (${linkedBor?.borNo || est.estNo})\nLink: ${shareUrl}\n6-Digit Passcode: ${lk.passcode}\nExpires: ${new Date(lk.expiresAt).toLocaleString()}`;
+                                  navigator.clipboard?.writeText(msg);
+                                  setFeedback({ type: "success", text: `Copied link & passcode for ${lk.supplierName}` });
+                                }}
+                              >
+                                Copy Link + Passcode
+                              </Button>
+                              <a
+                                href={shareUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <Eye className="h-3 w-3" /> Open
+                              </a>
+                <button
+                                type="button"
+                                title="Revoke RFQ Link"
+                                onClick={async () => {
+                                  await apiFetch(`/api/v1/rfq-links?id=${encodeURIComponent(lk.id)}`, { method: "DELETE" });
+                                  setRfqLinks((prev) => prev.filter((x) => x.id !== lk.id));
+                                }}
+                                className="rounded p-1 text-rose-500 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Added Suppliers Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold uppercase text-slate-500">Suppliers ({rows.length}):</span>
+                  {rows.length === 0 ? (
+                    <span className="text-[11px] text-slate-400">No suppliers added yet — click &ldquo;+ Add Supplier Quote&rdquo; above.</span>
+                  ) : (
+                    rows.map((vq, idx) => (
+                      <span key={idx} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
+                        <span className="font-mono text-[10px] font-bold text-slate-400">S{idx + 1}</span>
+                        <span className="font-semibold text-slate-900">{vq.vendorName || `Supplier #${idx + 1}`}</span>
+                        {Number(vq.quoteValue) > 0 && (
+                          <span className="font-mono text-emerald-700">({formatMoney(vq.quoteValue, "")})</span>
+                        )}
+                        {vq.quotationDocName && (
+            <button type="button" title={`Preview ${vq.quotationDocName}`} onClick={() => openDocPreview(vq.quotationDocName, vq.vendorName || `Supplier ${idx + 1}`, undefined, vq.quotationDocUrl)} className="text-brand-700 hover:text-brand-900">
+                            <Eye className="h-3 w-3" />
+                          </button>
+                        )}
+          <button
+                          type="button"
+                          title="Edit Supplier Quote / Smart Fill"
+                          onClick={() => setSupplierQuoteModal({ estId: est.id, slotIdx: idx, draft: { ...vq, itemPrices: { ...(vq.itemPrices || {}) } }, pasteText: "" })}
+                          className="text-slate-500 hover:text-brand-700"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+          <button
+                          type="button"
+                          title="Remove supplier"
+                          onClick={() => setRows(rows.filter((_, i) => i !== idx))}
+                          className="text-slate-400 hover:text-rose-600"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+                {optimalItemTotal > 0 && (
+                  <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                    Optimal Split Total ({coveredItemCount}/{borLines.length} items): {formatMoney(optimalItemTotal, est.currency || "AED")}
+                  </span>
+                )}
+              </div>
+
+              {/* Item-Wise Multi-Vendor Comparison Matrix */}
+              <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase text-slate-500">
+                      <th className="py-2 px-2.5">#</th>
+                      <th className="py-2 px-2.5">Item / Category</th>
+                      <th className="py-2 px-2.5 whitespace-nowrap">Unit · Qty · Dur</th>
+                      {rows.map((vq, vIdx) => (
+                        <th key={vIdx} className="py-2 px-2 min-w-[125px]">
+                          {vq.vendorName || `Supplier #${vIdx + 1}`}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {borLines.map((ln: any, itemIdx: number) => {
+                      const winner = itemWinners[itemIdx];
+                      return (
+                        <tr key={itemIdx}>
+                          <td className="py-2 px-2.5 text-slate-400">{itemIdx + 1}</td>
+                          <td className="py-2 px-2.5">
+                            <div className="font-semibold text-slate-800">{ln.itemName || ln.description}</div>
+                            <div className="text-[10px] text-slate-400">{ln.description || ln.head || "PURCHASE"}</div>
+                          </td>
+                          <td className="py-2 px-2.5 whitespace-nowrap text-slate-600">
+                            {Number(ln.qty || 1)} {ln.unit || "NOS"}{ln.notes || ln.duration ? ` · ${ln.notes || ln.duration}` : ""}
+                          </td>
+                          {rows.map((vq, vIdx) => {
+                            const val = vq.itemPrices?.[itemIdx] ?? "";
+                            const isBest = winner.bestVendorIdx === vIdx && Number(val) > 0;
+                            return (
+                              <td key={vIdx} className={`py-1.5 px-2 ${isBest ? "bg-emerald-50/70" : ""}`}>
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="—"
+                                  className={isBest ? "border-emerald-400 font-semibold text-emerald-800" : ""}
+                                  value={val}
+                                  onChange={(e) => updateItemPrice(vIdx, itemIdx, e.target.value)}
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Bottom Pre-Est Remarks + Special Submit with Remarks Only */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">Pre-Est Remarks (Optional)</span>
+                  <span className="text-[11px] text-slate-500">Use &ldquo;Submit with Remarks Only&rdquo; if supplier quotes are attached or noted without item prices.</span>
+                </div>
+                <Textarea
+                  rows={2}
+                  placeholder="Enter overall Pre-Est remarks, supplier conditions, or justification..."
+                  value={preEstRemarks[est.id] ?? ""}
+                  onChange={(e) => setPreEstRemarks((prev) => ({ ...prev, [est.id]: e.target.value }))}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <span className="text-[11px] text-slate-500">
+                  {optimalItemTotal > 0
+                    ? `Optimal split total ${formatMoney(optimalItemTotal, est.currency || "AED")} across ${coveredItemCount}/${borLines.length} items will sync to Estimation.`
+                    : "Enter item prices, or add supplier remarks & click Submit with Remarks Only."}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => { setPreEstId(null); setSmartPaste(null); }}>
+                    Close
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy || (!canVerify && activeVendors.length > 0)}
+                    onClick={async () => {
+                      const remarksText = (preEstRemarks[est.id] || "").trim();
+                      const payloadQuotes = activeVendors.length > 0
+                        ? activeVendors.map((vq) => ({
+                            vendorId: vq.vendorId,
+                            vendorName: vq.vendorName,
+                            vendorPhone: vq.pocPhone || vq.vendorPhone || "",
+                            vendorEmail: vq.pocEmail || vq.vendorEmail || "",
+                            quoteValue: Number(vq.quoteValue) || 0,
+                            quotationDocName: vq.quotationDocName || "",
+                            quotationDocUrl: vq.quotationDocUrl || "",
+                            notes: JSON.stringify({
+                              itemPrices: vq.itemPrices || {},
+                              passedItems: vq.passedItems || {},
+                              pocName: vq.pocName || "",
+                              remarks: vq.remarks || remarksText,
+                              quotedCount: Object.keys(vq.itemPrices || {}).length,
+                              totalItems: borLines.length,
+                            }),
+                          }))
+                        : [
+                            {
+                              vendorName: remarksText ? "Remarks Only" : "Direct / No Supplier",
+                              quoteValue: 0,
+                              notes: JSON.stringify({ remarks: remarksText, noSupplier: true }),
+                            },
+                          ];
+
+                      const syncedLines = borLines.map((ln: any, itemIdx: number) => {
+                        const qty = Number(ln.qty || 1) || 1;
+                        const durRaw = String(ln.notes || ln.duration || "").trim().split(/\s+/)[0];
+                        const dur = durRaw && !Number.isNaN(Number(durRaw)) && Number(durRaw) > 0 ? Number(durRaw) : 1;
+                        const bestLineTotal = itemWinners[itemIdx]?.bestPrice || 0;
+                        const unitCost = bestLineTotal > 0
+                          ? Math.round((bestLineTotal / (qty * dur)) * 100) / 100
+                          : Number(ln.unitCost ?? ln.unitPrice ?? 0);
+                        return {
+                          head: ln.description || ln.head || "PURCHASE",
+                          description: ln.itemName || ln.description || `Item ${itemIdx + 1}`,
+                          unit: ln.unit || "NOS",
+                          duration: ln.notes || ln.duration || "",
+                          qty,
+                          unitCost,
+                        };
+                      });
+
+                      const res = await patch(
+                        {
+                          entity: "estimation",
+                          id: est.id,
+                          lines: syncedLines,
+                          purchaseTotal: optimalItemTotal > 0 ? optimalItemTotal : est.purchaseTotal,
+                          labourTotal: est.labourTotal,
+                          overheadTotal: est.overheadTotal,
+                          miscTotal: est.miscTotal,
+                          notes: remarksText ? `Pre-Est Remarks: ${remarksText}` : est.notes,
+                          vendorQuotes: payloadQuotes,
+                          optimalTotal: optimalItemTotal > 0 ? optimalItemTotal : undefined,
+                          syncRankedLowest: activeVendors.length > 0,
+                          skipBorSync: true,
+                        },
+                        activeVendors.length > 0
+                          ? `${est.estNo}: ${payloadQuotes.length} suppliers saved — lowest cost (${formatMoney(optimalItemTotal || activeVendors[0]?.quoteValue || 0, est.currency || "AED")}) synced to Estimation`
+                          : `${est.estNo}: Pre-Est verified — Estimation unlocked`,
+                      );
+                      if (res) {
+                        setPreEstId(null);
+                        setSmartPaste(null);
+                        setTab("estimations");
+                      }
+                    }}
+                  >
+                    <Check className="h-3.5 w-3.5" /> Verify &amp; Sync → Estimation
+                  </Button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* BOR CREATE / EDIT MODAL */}
+      <Modal open={Boolean(borModal)} onClose={() => setBorModal(null)} title={borModal?.id ? `Edit ${borModal.borNo}` : "New Bill of Requirements (BOR)"} maxWidth="max-w-4xl">
+        {borModal && (
+          <form
+            className="space-y-4 text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              try {
+                if (borModal.id) {
+                  await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "bor", ...borModal }) });
+                  setFeedback({ type: "success", text: `Updated ${borModal.borNo}` });
+                } else {
+                  await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "bor", ...borModal }) });
+                  setFeedback({ type: "success", text: "BOR created successfully." });
+                }
+                setBorModal(null);
+                setTab("bor");
+                await load();
+              } catch (err) {
+                setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to save BOR" });
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Field label="Link Enquiry">
+                <Select
+                  value={borModal.enquiryId || ""}
+                  onChange={(e) => {
+                    const enq = (data.enquiries || []).find((x: any) => x.id === e.target.value);
+                    setBorModal({
+                      ...borModal,
+                      enquiryId: e.target.value,
+                      companyName: enq?.companyName || borModal.companyName,
+                      projectTitle: enq?.scopeOfWorks || borModal.projectTitle,
+                    });
+                  }}
+                >
+                  <option value="">-- optional --</option>
+                  {(data.enquiries || []).map((enq: any) => (
+                    <option key={enq.id} value={enq.id}>{enq.inquiryNo} — {enq.companyName}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Company Name" required>
+                <Input required value={borModal.companyName || ""} onChange={(e) => setBorModal({ ...borModal, companyName: e.target.value })} />
+              </Field>
+              <Field label="Project Title">
+                <Input value={borModal.projectTitle || ""} onChange={(e) => setBorModal({ ...borModal, projectTitle: e.target.value })} />
+              </Field>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold uppercase text-slate-500">Requirement Items</span>
+                <span className="text-[11px] text-slate-400">Enter: next field (new row on Duration) · Arrows: move left/right/up/down</span>
+              </div>
+              <div className="grid grid-cols-12 gap-2 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span className="col-span-2">Category</span>
+                <span className="col-span-3">Item Name</span>
+                <span className="col-span-2">Unit</span>
+                <span className="col-span-1">Qty</span>
+                <span className="col-span-3">Duration (Hrs / Days / Mons)</span>
+                <span className="col-span-1 text-center">Actions</span>
+              </div>
+              <div className="space-y-2">
+                {(borModal.lines || []).map((ln: any, idx: number) => {
+                  const focusCell = (r: number, c: number) => {
+                    const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-bor-cell="${r}-${c}"]`);
+                    el?.focus();
+                    if (el && "select" in el) (el as HTMLInputElement).select?.();
+                  };
+                  const insertRowBelow = () => {
+                    const next = [...(borModal.lines || [])];
+                    next.splice(idx + 1, 0, { itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" });
+                    setBorModal({ ...borModal, lines: next });
+                    setTimeout(() => focusCell(idx + 1, 0), 20);
+                  };
+                  const onCellKeyDown = (col: number) => (e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>) => {
+                    const totalRows = (borModal.lines || []).length;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (col < 4) {
+                        focusCell(idx, col + 1);
+                      } else if (idx === totalRows - 1) {
+                        insertRowBelow();
+                      } else {
+                        focusCell(idx + 1, 0);
+                      }
+                      return;
+                    }
+                    if (e.key === "ArrowRight") {
+                      const inp = e.currentTarget as HTMLInputElement;
+                      const atEnd = inp.tagName === "SELECT" || inp.type === "number" || (inp.selectionStart !== null && inp.selectionStart === inp.value.length && inp.selectionEnd === inp.value.length);
+                      if (atEnd && col < 4) {
+                        e.preventDefault();
+                        focusCell(idx, col + 1);
+                      }
+                      return;
+                    }
+                    if (e.key === "ArrowLeft") {
+                      const inp = e.currentTarget as HTMLInputElement;
+                      const atStart = inp.tagName === "SELECT" || inp.type === "number" || (inp.selectionStart !== null && inp.selectionStart === 0 && inp.selectionEnd === 0);
+                      if (atStart && col > 0) {
+                        e.preventDefault();
+                        focusCell(idx, col - 1);
+                      }
+                      return;
+                    }
+                    if (e.key === "ArrowDown" && e.currentTarget.tagName !== "SELECT") {
+                      e.preventDefault();
+                      if (idx + 1 < totalRows) focusCell(idx + 1, col);
+                      return;
+                    }
+                    if (e.key === "ArrowUp" && e.currentTarget.tagName !== "SELECT") {
+                      e.preventDefault();
+                      if (idx - 1 >= 0) focusCell(idx - 1, col);
+                    }
+                  };
+                  const durParts = String(ln.notes || "").trim().split(/\s+/);
+                  const durVal = durParts[0] && !Number.isNaN(Number(durParts[0])) ? durParts[0] : "";
+                  const durUnit = ["HRS", "DAYS", "MONS"].includes((durParts[1] || "").toUpperCase()) ? durParts[1].toUpperCase() : "DAYS";
+                  return (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 bg-slate-50/50 p-2">
+                      <Select
+                        data-bor-cell={`${idx}-0`}
+                        className="col-span-2"
+                        value={ln.description || "PURCHASE"}
+                        onKeyDown={onCellKeyDown(0)}
+                        onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, description: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
+                      >
+                        <option value="PURCHASE">Purchase</option>
+                        <option value="MATERIAL">Material</option>
+                        <option value="LABOUR">Labour</option>
+                        <option value="OVERHEAD">Overhead</option>
+                        <option value="RENTAL">Rental</option>
+                        <option value="TRANSPORTATION">Transport</option>
+                        <option value="FINISHING">Finishing</option>
+                        <option value="CIVIL">Civil</option>
+                        <option value="MISC">Misc</option>
+                      </Select>
+                      <Input
+                        data-bor-cell={`${idx}-1`}
+                        list="crm-bor-items-list"
+                        className="col-span-3"
+                        placeholder="Item / Requirement (type to suggest or add new)"
+                        required
+                        value={ln.itemName || ""}
+                        onKeyDown={onCellKeyDown(1)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matched = (data.itemCatalog || []).find(
+                            (it: any) => String(it.name || "").toLowerCase() === val.trim().toLowerCase(),
+                          );
+                          const next = [...borModal.lines];
+                          next[idx] = {
+                            ...ln,
+                            itemName: val,
+                            ...(matched ? { description: matched.category || ln.description, unit: matched.unit || ln.unit } : {}),
+                          };
+                          setBorModal({ ...borModal, lines: next });
+                        }}
+                      />
+                      <Input
+                        data-bor-cell={`${idx}-2`}
+                        className="col-span-2"
+                        placeholder="NOS"
+                        value={ln.unit || "NOS"}
+                        onKeyDown={onCellKeyDown(2)}
+                        onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, unit: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
+                      />
+                      <Input
+                        data-bor-cell={`${idx}-3`}
+                        className="col-span-1"
+                        type="number"
+                        step="0.01"
+                        placeholder="Qty"
+                        value={ln.qty ?? 1}
+                        onKeyDown={onCellKeyDown(3)}
+                        onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, qty: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
+                      />
+                      <div className="col-span-3 flex items-center gap-1">
+                        <Input
+                          data-bor-cell={`${idx}-4`}
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          placeholder="Duration"
+                          value={durVal}
+                          onKeyDown={onCellKeyDown(4)}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            const next = [...borModal.lines];
+                            next[idx] = { ...ln, notes: v ? `${v} ${durUnit}` : "" };
+                            setBorModal({ ...borModal, lines: next });
+                          }}
+                        />
+                        <Select
+                          className="w-24 shrink-0"
+                          value={durUnit}
+                          onChange={(e) => {
+                            const u = e.target.value;
+                            const next = [...borModal.lines];
+                            next[idx] = { ...ln, notes: `${durVal || 1} ${u}` };
+                            setBorModal({ ...borModal, lines: next });
+                          }}
+                        >
+                          <option value="HRS">Hrs</option>
+                          <option value="DAYS">Days</option>
+                          <option value="MONS">Mons</option>
+                        </Select>
+                      </div>
+                      <div className="col-span-1 flex items-center justify-center gap-1">
+          <button type="button" title="Add item below" onClick={insertRowBelow} className="rounded p-0.5 text-brand-600 hover:bg-brand-50"><Plus className="h-3.5 w-3.5" /></button>
+          <button type="button" title="Remove item" onClick={() => { const next = borModal.lines.filter((_: any, i: number) => i !== idx); setBorModal({ ...borModal, lines: next.length ? next : [{ itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" }] }); }} className="rounded p-0.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"><X className="h-3.5 w-3.5" /></button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <datalist id="crm-bor-items-list">
+                {(data.itemCatalog || []).map((it: any) => (
+                  <option key={it.key} value={it.name}>{it.category} · {it.unit}</option>
+                ))}
+              </datalist>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextIdx = (borModal.lines || []).length;
+                  setBorModal({ ...borModal, lines: [...(borModal.lines || []), { itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" }] });
+                  setTimeout(() => {
+                    const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-bor-cell="${nextIdx}-0"]`);
+                    el?.focus();
+                  }, 20);
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/40 py-2 text-xs font-semibold text-slate-600 transition hover:border-brand-400 hover:bg-brand-50/40 hover:text-brand-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Item
+              </button>
+            </div>
+
+            <Field label="Notes">
+              <Textarea rows={2} value={borModal.notes || ""} onChange={(e) => setBorModal({ ...borModal, notes: e.target.value })} />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setBorModal(null)}>Cancel</Button>
+              <Button type="submit">{borModal.id ? "Save BOR" : "Create BOR"}</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* QUOTATIONS PORTFOLIO MODAL */}
       <Modal
         open={Boolean(viewQuotationId)}
-        onClose={() => setViewQuotationId(null)}
+        onClose={() => { setViewQuotationId(null); setPreviewQuoteFormat(null); }}
         title="Quotation Portfolio"
         maxWidth="max-w-5xl"
       >
       {viewQuotationId && (() => {
         const qt = (data.quotations || []).find((x: any) => x.id === viewQuotationId);
         if (!qt) return null;
+        const savedFmt = qt.formatType === "CONCISE" ? "OVERVIEW" : qt.formatType === "DETAILED" ? "DETAILED_QUOTE" : qt.formatType || "OVERVIEW";
+        const activeFmt = (previewQuoteFormat || savedFmt) as "OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE";
+        const siblingQuotes: any[] = qt.estimationId
+          ? (data.quotations || [])
+              .filter((x: any) => x.estimationId === qt.estimationId)
+              .sort((a: any, b: any) => {
+                const aOverall = String(a.subject || "").toLowerCase().includes("overall") ? 0 : 1;
+                const bOverall = String(b.subject || "").toLowerCase().includes("overall") ? 0 : 1;
+                return aOverall - bOverall || String(a.quoteNo).localeCompare(String(b.quoteNo));
+              })
+          : [qt];
         return (
           <div className="space-y-4">
             <Card className="p-4 flex flex-wrap items-start justify-between gap-3">
@@ -2091,67 +3731,276 @@ export default function CrmPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-base font-bold text-brand-700">{qt.quoteNo}</span>
                   <Badge label={`Rev ${qt.revision || 1}`} />
-                  <Badge label={qt.formatType || "CONCISE"} />
                   <Badge status={qt.approvalStatus} />
-                  <Badge status={qt.clientStage} />
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">{qt.companyName}{qt.subject ? ` — ${qt.subject}` : ""}</h2>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="secondary" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /> Print / PDF</Button>
                 {canEdit && (
-                  <Button size="sm" variant="secondary" onClick={() => { setPoModalQuote(qt); setPoForm({ clientPoNumber: qt.clientPoNumber || "", clientPoDate: qt.clientPoDate ? new Date(qt.clientPoDate).toISOString().slice(0, 10) : "", clientPoUrl: qt.clientPoUrl || "" }); }}><Upload className="h-3.5 w-3.5" /> Upload PO</Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const tpl = (data.quoteTemplates || [])[0] || { formatType: "OVERVIEW", title: "Standard Quotation Template" };
+                      setEditingTemplate({ ...tpl });
+                      setQuoteTemplatesOpen(true);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit Template
+                  </Button>
                 )}
+                <Button size="sm" variant="secondary" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /> Print / PDF</Button>
                 {canCreate && (
                   <Button size="sm" variant="secondary" onClick={async () => { await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "quotation_revise", quotationId: qt.id }) }); await load(); setFeedback({ type: "success", text: `Created new revision from ${qt.quoteNo}` }); setViewQuotationId(null); }}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>
-                )}
-                {canCreate && (
-                  <Button size="sm" variant="secondary" onClick={() => { setViewQuotationId(null); setEditingId(null); setForm({ docType: "BOQ", companyName: qt.companyName, enquiryId: qt.enquiryId || "", estimationId: qt.estimationId || "", quotationId: qt.id, lines: [] }); setModal("boq"); }}>+ Add BOQ</Button>
                 )}
                 {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
                 {canEdit && qt.approvalStatus === "APPROVED" && (
                   <Button size="sm" variant="secondary" onClick={() => { setEmailModalQuote(qt); setEmailForm({ to: "", cc: "", subject: `${qt.quoteNo} — ${qt.subject || qt.companyName}`, message: `Please find attached our commercial quotation ${qt.quoteNo}.` }); }}><Send className="h-3.5 w-3.5" /> Send by Email</Button>
                 )}
                 {canApprove && qt.approvalStatus === "APPROVED" && qt.clientStage !== "CONFIRMED" && <Button size="sm" onClick={() => convertQuote(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Convert → Project</Button>}
+                {canDelete && (
+                  <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" onClick={() => { setViewQuotationId(null); setConfirm({ entity: "quotation", id: qt.id, label: qt.quoteNo }); }}><Trash2 className="h-3.5 w-3.5" /></Button>
+                )}
               </div>
             </Card>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <Card className="lg:col-span-2 p-5 space-y-4 text-xs">
-                <div className="flex justify-between border-b-2 border-slate-800 pb-3">
-                  <div>
-                    <div className="text-base font-extrabold tracking-tight text-slate-900 uppercase">{qt.companyName} — Commercial Offer</div>
-                    <div className="text-slate-600 font-medium">{qt.subject || "Project Commercial Proposal"}</div>
-                    <div className="text-slate-500">Ref: {qt.quoteNo} (Rev {qt.revision || 1}) · Project: {qt.projectName || "—"} · Validity: {qt.validityDays || 30} days</div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-slate-500">Grand Total</div>
-                    <div className="text-base font-bold text-brand-700">{formatMoney(qt.grandTotal, "AED")}</div>
-                  </div>
-                </div>
-                {(qt.lines || []).length > 0 && (
-                  <div>
-                    <div className="font-semibold text-slate-800 mb-1">SECTION 4: COMMERCIAL OFFER</div>
-                    <table className="w-full text-left text-xs">
-                      <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-1.5 pr-2">Description</th><th className="py-1.5 pr-2">Duration</th><th className="py-1.5 pr-2">Qty</th><th className="py-1.5 pr-2">Unit Rate</th><th className="py-1.5">Total</th></tr></thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {qt.lines.map((l: any) => <tr key={l.id}><td className="py-2 pr-2">{l.description}</td><td className="py-2 pr-2">{l.duration || "—"}</td><td className="py-2 pr-2">{Number(l.qty)}</td><td className="py-2 pr-2">{formatMoney(l.unitPrice, "")}</td><td className="py-2 font-bold">{formatMoney(l.totalAmount, "")}</td></tr>)}
-                      </tbody>
-                    </table>
-                  </div>
+              <div className="lg:col-span-2">
+                {(() => {
+                  const fmt = activeFmt;
+                  const tpl = getQuoteTemplate(fmt);
+                  const pageTheme = tpl?.pageTheme || "LIGHT";
+                  const isDarkPage = pageTheme === "DARK";
+                  const pageBgCls = pageTheme === "DARK"
+                    ? "bg-slate-900 text-slate-100 border-slate-700"
+                    : pageTheme === "SLATE"
+                      ? "bg-slate-100 text-slate-900 border-slate-300"
+                      : pageTheme === "WARM"
+                        ? "bg-[#FAF8F5] text-slate-900 border-amber-200/70"
+                        : "bg-white text-slate-900 border-slate-200";
+                  const mutedTextCls = isDarkPage ? "text-slate-300" : "text-slate-600";
+                  const subBoxCls = isDarkPage ? "border-slate-700 bg-slate-800/80 text-slate-200" : "border-slate-200 bg-slate-50/70 text-slate-700";
+                  const headerAspectCls = tpl?.headerAspectRatio === "16:3" ? "aspect-[16/3]" : tpl?.headerAspectRatio === "8:1" ? "aspect-[8/1]" : tpl?.headerAspectRatio === "auto" ? "" : "aspect-[21/4]";
+                  const footerAspectCls = tpl?.footerAspectRatio === "16:2" ? "aspect-[16/2]" : tpl?.footerAspectRatio === "auto" ? "" : "aspect-[21/2]";
+                  const wmOpacity = typeof tpl?.watermarkOpacity === "number" ? tpl.watermarkOpacity : 0.1;
+
+                  return (
+                    <div
+                      className={`relative mx-auto w-full max-w-[210mm] min-h-[297mm] rounded-xl border p-6 shadow-sm text-xs overflow-hidden print:shadow-none print:border-0 print:rounded-none ${pageBgCls}`}
+                      style={{ pageBreakAfter: "auto" }}
+                    >
+                      {/* Background Watermark */}
+                      {(tpl?.watermarkImageUrl || tpl?.watermarkText) && (
+                        <div
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
+                          style={{ opacity: wmOpacity }}
+                        >
+                          {tpl.watermarkImageUrl ? (
+                            <img src={tpl.watermarkImageUrl} alt="Watermark" className="max-w-[65%] max-h-[65%] object-contain -rotate-12" />
+                          ) : (
+                            <span className="text-5xl font-black uppercase tracking-[0.25em] -rotate-30 text-current">
+                              {tpl.watermarkText}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Repeating A4 Table Wrapper so Header & Footer appear on Page 2+ when printed */}
+                      <table className="relative z-10 w-full border-collapse">
+                        {tpl?.headerImageUrl && (
+                          <thead className="table-header-group">
+                            <tr>
+                              <td className="pb-3">
+                                <img
+                                  src={tpl.headerImageUrl}
+                                  alt="Company Header"
+                                  className={`w-full rounded object-cover ${headerAspectCls}`}
+                                />
+                              </td>
+                            </tr>
+                          </thead>
+                        )}
+                        {tpl?.footerImageUrl && (
+                          <tfoot className="table-footer-group">
+                            <tr>
+                              <td className="pt-4">
+                                <img
+                                  src={tpl.footerImageUrl}
+                                  alt="Company Footer"
+                                  className={`w-full rounded object-cover ${footerAspectCls}`}
+                                />
+                              </td>
+                            </tr>
+                          </tfoot>
+                        )}
+                        <tbody>
+                          <tr>
+                            <td className="space-y-4 align-top">
+                              <div className={`flex justify-between border-b-2 pb-3 ${isDarkPage ? "border-slate-600" : "border-slate-800"}`}>
+                                <div>
+                                  <div className="text-base font-extrabold tracking-tight uppercase">
+                                    {qt.companyName} — Commercial Quotation
+                                  </div>
+                                  <div className={`font-medium ${mutedTextCls}`}>{qt.subject || "Project Commercial Proposal"}</div>
+                                  <div className={mutedTextCls}>Ref: {qt.quoteNo} (Rev {qt.revision || 1}) · Project: {qt.projectName || "—"} · Validity: {qt.validityDays || 30} days</div>
+                                  {tpl?.headerNote && <div className={`mt-1 text-[11px] italic ${mutedTextCls}`}>{tpl.headerNote}</div>}
+                                </div>
+                                <div className="text-right whitespace-nowrap shrink-0 pl-4">
+                                  <div className={`text-[11px] ${mutedTextCls}`}>Grand Total (A4 Fixed)</div>
+                                  <div className={`text-base font-bold ${isDarkPage ? "text-teal-300" : "text-brand-700"}`}>{formatMoney(qt.grandTotal, "AED")}</div>
+                                </div>
+                              </div>
+
+                              {(qt.lines || []).length > 0 && (() => {
+                                const isOverallQt = String(qt.subject || "").toLowerCase().includes("overall");
+                                const subjParts = String(qt.subject || "").split(" — ");
+                                const fixedVendor = !isOverallQt && subjParts.length > 1 ? subjParts[subjParts.length - 1] : "";
+                                const linkedEst = qt.estimationId ? (data.estimations || []).find((x: any) => x.id === qt.estimationId) : null;
+                                const estSels = linkedEst ? parseEstSelections(linkedEst) : {};
+                                const estLines: any[] = linkedEst?.lines || [];
+                                const resolveLineVendor = (line: any, lineIdx: number) => {
+                                  if (fixedVendor) return fixedVendor;
+                                  const estIdx = estLines.findIndex((el: any) => String(el.description || "").toLowerCase() === String(line.description || "").toLowerCase());
+                                  const sel = estSels[String(estIdx >= 0 ? estIdx : lineIdx)];
+                                  if (sel?.vendorName) return sel.vendorName;
+                                  const vqs: any[] = Array.isArray(linkedEst?.vendorQuotes) ? linkedEst.vendorQuotes : [];
+                                  let bestV = "";
+                                  let bestP = Infinity;
+                                  for (const vq of vqs) {
+                                    let pNotes: any = {};
+                                    try { pNotes = JSON.parse(vq.notes || "{}"); } catch { pNotes = {}; }
+                                    const p = Number(pNotes?.itemPrices?.[estIdx >= 0 ? estIdx : lineIdx] ?? 0);
+                                    if (p > 0 && p < bestP) {
+                                      bestP = p;
+                                      bestV = vq.vendorName;
+                                    }
+                                  }
+                                  return bestV || "—";
+                                };
+                                return (
+                                <div>
+                                  <div className="font-semibold mb-1">COMMERCIAL SCHEDULE</div>
+                                  <table className="w-full text-left text-xs">
+                                    <thead>
+                                      <tr className={`border-b text-[11px] uppercase ${isDarkPage ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-500"}`}>
+                                        <th className="py-1.5 pr-2">Description</th>
+                                        <th className="py-1.5 pr-2">Vendor</th>
+                                        <th className="py-1.5 pr-2">Duration</th>
+                                        <th className="py-1.5 pr-2">Qty</th>
+                                        <th className="py-1.5 pr-2">Unit Rate</th>
+                                        <th className="py-1.5 text-right">Total</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className={`divide-y ${isDarkPage ? "divide-slate-800" : "divide-slate-100"}`}>
+                                      {qt.lines.map((l: any, lIdx: number) => (
+                                        <tr key={l.id} className="break-inside-avoid">
+                                          <td className="py-2 pr-2 font-medium">{l.description}</td>
+                                          <td className={`py-2 pr-2 text-[11px] ${mutedTextCls}`}>{resolveLineVendor(l, lIdx)}</td>
+                                          <td className="py-2 pr-2">{l.duration || "—"}</td>
+                                          <td className="py-2 pr-2">{Number(l.qty)}</td>
+                                          <td className="py-2 pr-2">{formatMoney(l.unitPrice, "")}</td>
+                                          <td className="py-2 text-right font-bold">{formatMoney(l.totalAmount, "")}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                                );
+                              })()}
+
+                              <div className={`rounded border px-3 py-2 text-[11px] font-semibold italic ${subBoxCls}`}>
+                                AMOUNT IN WORDS: {amountToWords(Number(qt.grandTotal || 0), "DIRHAMS")}
+                              </div>
+
+                              <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t ${isDarkPage ? "border-slate-700" : "border-slate-100"}`}>
+                                <div><div className="font-semibold">SCOPE INCLUDES</div><p className={`mt-0.5 whitespace-pre-wrap ${mutedTextCls}`}>{qt.scopeIncludes || "—"}</p></div>
+                                <div><div className="font-semibold">SCOPE EXCLUDES</div><p className={`mt-0.5 whitespace-pre-wrap ${mutedTextCls}`}>{qt.scopeExcludes || "—"}</p></div>
+                                {(() => {
+                                  let drawingDocs: Array<{ name: string; url?: string }> = [];
+                                  if (qt.refDrawings) {
+                                    try {
+                                      const parsed = JSON.parse(qt.refDrawings);
+                                      if (Array.isArray(parsed)) drawingDocs = parsed;
+                                    } catch {
+                                      drawingDocs = String(qt.refDrawings).split(",").map((s) => ({ name: s.trim() })).filter((d) => d.name);
+                                    }
+                                  }
+                                  if (drawingDocs.length === 0) return null;
+                                  return (
+                                    <div>
+                                      <div className="font-semibold">REFERENCE DRAWINGS</div>
+                                      <div className="mt-1 flex flex-wrap gap-1.5">
+                                        {drawingDocs.map((d, dIdx) => (
+                                          <button
+                                            key={dIdx}
+                                            type="button"
+                                            onClick={() => openDocPreview(d.name, `Quotation ${qt.quoteNo} · Ref Drawing`, undefined, d.url)}
+                                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-brand-700 hover:underline"
+                                          >
+                                            <Eye className="h-3 w-3" /> {d.name}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                                <div><div className="font-semibold">PAYMENT &amp; DELIVERY TERMS</div><p className={`mt-0.5 ${mutedTextCls}`}>{qt.paymentTerms || "—"} {qt.deliveryAssumptions ? `· ${qt.deliveryAssumptions}` : ""}</p></div>
+                              </div>
+
+                              {qt.termsConditions && (
+                                <div className={`pt-2 border-t ${isDarkPage ? "border-slate-700" : "border-slate-100"}`}>
+                                  <div className="font-semibold">Terms &amp; Conditions</div>
+                                  <p className={`mt-0.5 whitespace-pre-wrap ${mutedTextCls}`}>{qt.termsConditions}</p>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
+              <div className="space-y-4 h-fit">
+                {siblingQuotes.length > 1 && (
+                  <Card className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold uppercase text-slate-500">Vendors &amp; Overall ({siblingQuotes.length})</span>
+                      <span className="text-[10px] text-slate-400">Select to view</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+                      {siblingQuotes.map((sib: any) => {
+                        const isOverall = String(sib.subject || "").toLowerCase().includes("overall");
+                        const parts = String(sib.subject || "").split(" — ");
+                        const label = isOverall ? "Overall Quotation (All Items)" : parts.length > 1 ? parts[parts.length - 1] : sib.quoteNo;
+                        const active = sib.id === qt.id;
+                        return (
+                          <button
+                            key={sib.id}
+                            type="button"
+                            onClick={() => setViewQuotationId(sib.id)}
+                            className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
+                              active
+                                ? "border-slate-900 bg-slate-900 text-white"
+                                : isOverall
+                                  ? "border-brand-200 bg-brand-50/70 text-brand-900 hover:bg-brand-100/70"
+                                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{label}</div>
+                              <div className={`font-mono text-[10px] ${active ? "text-slate-300" : "text-slate-400"}`}>{sib.quoteNo}</div>
+                            </div>
+                            <span className={`font-mono font-bold whitespace-nowrap ${active ? "text-white" : "text-slate-900"}`}>
+                              {formatMoney(sib.grandTotal, "")}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Card>
                 )}
-                <div className="rounded bg-slate-50 px-3 py-2 text-[11px] font-semibold italic text-slate-700">
-                  AMOUNT IN WORDS: {amountToWords(Number(qt.grandTotal || 0), "DIRHAMS")}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                  <div><div className="font-semibold text-slate-700">SECTION 1: SCOPE INCLUDES</div><p className="text-slate-600 mt-0.5 whitespace-pre-wrap">{qt.scopeIncludes || "—"}</p></div>
-                  <div><div className="font-semibold text-slate-700">SECTION 2: SCOPE EXCLUDES</div><p className="text-slate-600 mt-0.5 whitespace-pre-wrap">{qt.scopeExcludes || "—"}</p></div>
-                  <div><div className="font-semibold text-slate-700">SECTION 3: REFERENCE DRAWINGS</div><p className="text-slate-600 mt-0.5">{qt.refDrawings || "—"}</p></div>
-                  <div><div className="font-semibold text-slate-700">PAYMENT & DELIVERY TERMS</div><p className="text-slate-600 mt-0.5">{qt.paymentTerms || "—"} {qt.deliveryAssumptions ? `· ${qt.deliveryAssumptions}` : ""}</p></div>
-                </div>
-                {qt.termsConditions && <div className="pt-2 border-t border-slate-100"><div className="font-semibold text-slate-700">Terms & Conditions</div><p className="text-slate-600 mt-0.5 whitespace-pre-wrap">{qt.termsConditions}</p></div>}
-              </Card>
-              <Card className="p-4 space-y-2 text-xs h-fit">
-                <div className="font-semibold uppercase text-slate-500">Approval, PO & Totals</div>
+                <Card className="p-4 space-y-2 text-xs">
+                  <div className="font-semibold uppercase text-slate-500">Approval, PO &amp; Totals</div>
                 <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><span>{formatMoney(qt.subtotal, "AED")}</span></div>
                 <div className="flex justify-between"><span className="text-slate-500">Discount</span><span>{formatMoney(qt.discountAmount || 0, "AED")}</span></div>
                 <div className="flex justify-between"><span className="text-slate-500">VAT ({Number(qt.taxRate)}%)</span><span>{formatMoney(qt.taxAmount, "AED")}</span></div>
@@ -2160,9 +4009,18 @@ export default function CrmPage() {
                   <div className="flex justify-between"><span className="text-slate-500">Approved By</span><span>{qt.approvedBy || "Pending"}</span></div>
                   <div className="flex justify-between"><span className="text-slate-500">Sent At</span><span>{qt.sentAt ? formatDate(qt.sentAt) : "Not sent"}</span></div>
                   <div className="flex justify-between"><span className="text-slate-500">Client PO</span><span>{qt.clientPoNumber || "—"}</span></div>
-                  {qt.clientPoUrl && <div className="text-brand-700 truncate">PO File: {qt.clientPoUrl}</div>}
+                  {qt.clientPoUrl && (
+      <button
+                      type="button"
+                      onClick={() => openDocPreview(qt.clientPoUrl, `Quotation ${qt.quoteNo} · Client PO`, qt.clientPoNumber ? `PO #: ${qt.clientPoNumber}` : undefined)}
+                      className="inline-flex items-center gap-1 text-brand-700 hover:underline truncate max-w-full"
+                    >
+                      <Eye className="h-3 w-3 shrink-0" /> PO File: {qt.clientPoUrl}
+                    </button>
+                  )}
                 </div>
               </Card>
+              </div>
             </div>
           </div>
         );
@@ -2171,24 +4029,77 @@ export default function CrmPage() {
 
       {tab === "quotations" && (
         <Card className="p-4 overflow-x-auto">
-          {quotations.length === 0 ? <EmptyState title="No quotations yet" /> : (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-slate-500">Auto-generated vendor quotations from verified estimations &amp; custom A4 layout</span>
+            {canEdit && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const tpl = (data.quoteTemplates || [])[0] || { formatType: "OVERVIEW", title: "Standard Quotation Template" };
+                  setEditingTemplate({ ...tpl });
+                  setQuoteTemplatesOpen(true);
+                }}
+              >
+                <Pencil className="h-3.5 w-3.5" /> Edit Quotation Template
+              </Button>
+            )}
+          </div>
+          {quotations.length === 0 ? <EmptyState title="No quotations yet" /> : (() => {
+            const groupMap = new Map<string, any[]>();
+            for (const qItem of quotations) {
+              const gKey = qItem.estimationId || qItem.id;
+              if (!groupMap.has(gKey)) groupMap.set(gKey, []);
+              groupMap.get(gKey)!.push(qItem);
+            }
+            const groupedRows = Array.from(groupMap.values()).map((grp) => {
+              const overall = grp.find((x) => String(x.subject || "").toLowerCase().includes("overall")) || grp[0];
+              const vendorsOnly = grp.filter((x) => x.id !== overall.id);
+              return { overall, vendorsOnly, all: grp };
+            });
+
+            return (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Quote No</th><th className="py-2 pr-3">Company</th><th className="py-2 pr-3">Subtotal</th><th className="py-2 pr-3">Tax</th><th className="py-2 pr-3">Grand Total</th><th className="py-2 pr-3">Internal</th><th className="py-2 pr-3">Client</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Quote No</th><th className="py-2 pr-3">Company</th><th className="py-2 pr-3 whitespace-nowrap">Vendors / Docs</th><th className="py-2 pr-3">Subtotal</th><th className="py-2 pr-3">Tax</th><th className="py-2 pr-3">Grand Total</th><th className="py-2 pr-3">Internal</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {quotations.map((qt: any) => (
+                {groupedRows.map(({ overall: qt, vendorsOnly }) => (
                   <tr key={qt.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
                       <button type="button" className="hover:underline" onClick={() => setViewQuotationId(qt.id)}>{qt.quoteNo}</button>
                     </td>
-                    <td className="py-2.5 pr-3 font-semibold">{qt.companyName}<div className="text-[10px] text-slate-500">{qt.clientPoNumber ? `PO: ${qt.clientPoNumber}` : ""}</div></td>
+                    <td className="py-2.5 pr-3 font-semibold">
+                      {qt.companyName}
+                      {(qt.clientPoNumber || qt.clientPoUrl) && (
+                        <div className="text-[10px] text-slate-500 flex items-center gap-1.5">
+                          {qt.clientPoNumber && <span>PO: {qt.clientPoNumber}</span>}
+                          {qt.clientPoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => openDocPreview(qt.clientPoUrl, `Quotation ${qt.quoteNo} · Client PO`, qt.clientPoNumber ? `PO #: ${qt.clientPoNumber}` : undefined)}
+                              className="inline-flex items-center gap-0.5 text-brand-700 hover:underline"
+                            >
+                              <Eye className="h-2.5 w-2.5" /> Preview
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => { setPreviewQuoteFormat(null); setViewQuotationId(qt.id); }}
+                        className="inline-flex items-center gap-1 rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-[11px] font-semibold text-brand-800 hover:bg-brand-100"
+                      >
+                        {vendorsOnly.length > 0 ? `${vendorsOnly.length} Vendors + 1 Overall` : "1 Overall"}
+                      </button>
+                    </td>
                     <td className="py-2.5 pr-3">{formatMoney(qt.subtotal, "")}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(qt.taxAmount, "")} ({Number(qt.taxRate)}%)</td>
                     <td className="py-2.5 pr-3 font-bold text-slate-900">{formatMoney(qt.grandTotal, "")}</td>
                     <td className="py-2.5 pr-3"><Badge status={qt.approvalStatus} /></td>
-                    <td className="py-2.5 pr-3"><Badge status={qt.clientStage} /></td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        <Button size="sm" variant="secondary" aria-label="View quotation" onClick={() => setViewQuotationId(qt.id)}><Eye className="h-3.5 w-3.5" /></Button>
+                        <Button size="sm" variant="secondary" aria-label="View quotation" onClick={() => { setPreviewQuoteFormat(null); setViewQuotationId(qt.id); }}><Eye className="h-3.5 w-3.5" /></Button>
                         {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
                         {canApprove && qt.approvalStatus !== "APPROVED" && qt.approvalStatus !== "REJECTED" && (
                           <Button
@@ -2203,19 +4114,33 @@ export default function CrmPage() {
                         {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && (
                           <Button size="sm" variant="secondary" onClick={() => { setEmailModalQuote(qt); setEmailForm({ to: "", cc: "", subject: `${qt.quoteNo} — ${qt.subject || qt.companyName}`, message: `Please find attached our commercial quotation ${qt.quoteNo}.` }); }}><Send className="h-3 w-3" /> Send</Button>
                         )}
-                        {canEdit && (
-                          <Button size="sm" variant="ghost" title="Upload / Update PO" onClick={() => { setPoModalQuote(qt); setPoForm({ clientPoNumber: qt.clientPoNumber || "", clientPoDate: qt.clientPoDate ? new Date(qt.clientPoDate).toISOString().slice(0, 10) : "", clientPoUrl: qt.clientPoUrl || "" }); }}><Upload className="h-3.5 w-3.5" /></Button>
-                        )}
                         {canApprove && qt.approvalStatus === "APPROVED" && qt.clientStage !== "CONFIRMED" && <Button size="sm" onClick={() => convertQuote(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Convert</Button>}
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit quotation" onClick={() => openEdit("quotation", qt)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete quotation" onClick={() => setConfirm({ entity: "quotation", id: qt.id, label: qt.quoteNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                        {canDelete && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-rose-600 hover:bg-rose-50"
+                            aria-label="Delete quotation"
+                            onClick={() =>
+                              setConfirm({
+                                entity: vendorsOnly.length > 0 ? "quotation_group" : "quotation",
+                                id: qt.id,
+                                label: vendorsOnly.length > 0 ? `${qt.quoteNo} (${vendorsOnly.length + 1} docs)` : qt.quoteNo,
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          )}
+            );
+          })()}
         </Card>
       )}
 
@@ -2266,38 +4191,6 @@ export default function CrmPage() {
         );
       })()}
       </Modal>
-
-      {tab === "clients" && (
-        <Card className="p-4 overflow-x-auto">
-          {clients.length === 0 ? <EmptyState title="No clients yet" /> : (
-            <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Client Name</th><th className="py-2 pr-3">TRN</th><th className="py-2 pr-3">Phone / Email</th><th className="py-2 pr-3">Credit Limit</th><th className="py-2 pr-3">Old Balance</th><th className="py-2 pr-3">Exposure</th><th className="py-2">Actions</th></tr></thead>
-              <tbody className="divide-y divide-slate-100">
-                {clients.map((c: any) => (
-                  <tr key={c.id}>
-                    <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                      <button type="button" className="hover:underline text-left" onClick={() => setViewClientId(c.id)}>{c.name}</button>
-                      <div className="text-[10px] text-slate-500">{c.location || c.gradeCategory?.name || ""}</div>
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono text-[11px] whitespace-nowrap">{c.trnNumber || "—"}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{c.phone}<div className="text-[10px] text-slate-500">{c.email || ""}</div></td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(c.creditLimit, "")} ({c.creditDays}d)</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(c.oldBalance, "")}</td>
-                    <td className="py-2.5 pr-3 font-bold text-slate-900 whitespace-nowrap">{formatMoney(c.currentExposure, "")}</td>
-                    <td className="py-2.5 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
-                        <Button size="sm" variant="secondary" aria-label="View client" onClick={() => setViewClientId(c.id)}><Eye className="h-3.5 w-3.5" /></Button>
-                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit client" onClick={() => openEdit("client", c)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Archive client" onClick={() => setConfirm({ entity: "client", id: c.id, label: c.name, isArchive: true })}><Trash2 className="h-3.5 w-3.5" /></Button>}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
-      )}
 
       {/* ACTIVITIES / FOLLOW-UPS */}
       {tab === "activities" && (
@@ -2427,8 +4320,54 @@ export default function CrmPage() {
       {/* NEW MANUAL LEAD MODAL */}
       <Modal open={modal === "lead"} onClose={() => { setModal(null); setEditingId(null); }} title="New Lead" maxWidth="max-w-3xl">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submitForm("lead", form); }}>
+          {(() => {
+            const leadMatches = !form.linkedClientId ? findMatchingClients({ companyName: form.companyName, email: form.pocEmail, phone: form.pocMobile }) : [];
+            return (
+              <>
+                {form.linkedClientName && (
+                  <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                    <span>Connected to existing client: <strong>{form.linkedClientName}</strong> (duplicate avoided)</span>
+      <button type="button" className="text-[11px] font-medium underline" onClick={() => setForm({ ...form, linkedClientId: "", linkedClientName: "" })}>Unlink</button>
+                  </div>
+                )}
+                {leadMatches.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1.5">
+                    <div className="font-semibold text-amber-900">Existing Client Match Detected — Connect details to avoid duplicate:</div>
+                    {leadMatches.map(({ client: c, reasons }) => (
+                      <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200/80 bg-white px-2.5 py-1.5">
+                        <div className="text-[11px] text-slate-700">
+                          <span className="font-semibold text-slate-900">{c.name}</span>
+                          {c.phone && <span className="ml-2 text-slate-500">· {c.phone}</span>}
+                          {c.email && <span className="ml-2 text-slate-500">· {c.email}</span>}
+                          {c.location && <span className="ml-2 text-slate-500">· {c.location}</span>}
+                          <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Matched by {reasons.join(", ")}</span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              linkedClientId: c.id,
+                              linkedClientName: c.name,
+                              companyName: c.name,
+                              pocMobile: form.pocMobile || c.phone || "",
+                              pocEmail: form.pocEmail || c.email || "",
+                              location: form.location || c.location || "",
+                            })
+                          }
+                        >
+                          Connect Existing Details
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })()}
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Company Name"><Input value={form.companyName || ""} onChange={(e) => setForm({ ...form, companyName: e.target.value })} /></Field>
+            <Field label="Company Name"><Input value={form.companyName || ""} onChange={(e) => setForm({ ...form, companyName: e.target.value })} placeholder="Start typing company..." /></Field>
             <Field label="Location">
               <Select value={form.location || ""} onChange={(e) => setForm({ ...form, location: e.target.value })}>
                 <option value="">-- select region --</option>
@@ -2447,8 +4386,52 @@ export default function CrmPage() {
             <Field label="POC Mobile"><Input value={form.pocMobile || ""} onChange={(e) => setForm({ ...form, pocMobile: e.target.value })} /></Field>
             <Field label="POC Email"><Input type="email" value={form.pocEmail || ""} onChange={(e) => setForm({ ...form, pocEmail: e.target.value })} /></Field>
           </div>
-          <Field label="Subject"><Input value={form.subject || ""} onChange={(e) => setForm({ ...form, subject: e.target.value })} /></Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Subject"><Input value={form.subject || ""} onChange={(e) => setForm({ ...form, subject: e.target.value })} /></Field>
+            <Field label="Lead Source">
+              <Select value={form.leadSource || ""} onChange={(e) => setForm({ ...form, leadSource: e.target.value })}>
+                <option value="">-- select source --</option>
+                <option value="Website">Website</option>
+                <option value="Referral">Referral</option>
+                <option value="Walk-in">Walk-in</option>
+                <option value="Call">Call</option>
+                <option value="Email">Email</option>
+                <option value="Other">Other</option>
+              </Select>
+            </Field>
+          </div>
           <Field label="Scope of Works"><Textarea rows={3} value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} /></Field>
+          <Field label="Optional Attachments (PDF / Drawings / Images)">
+            <Input
+              type="file"
+              multiple
+              accept=".pdf,.dwg,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png"
+              onChange={async (e) => {
+                const { names, docs } = await uploadFilesToServer(e.target.files);
+                if (names) {
+                  setForm((prev) => ({
+                    ...prev,
+                    attachmentNames: prev.attachmentNames ? `${prev.attachmentNames}, ${names}` : names,
+                    attachmentDocs: JSON.stringify(docs),
+                  }));
+                }
+              }}
+            />
+            {form.attachmentNames && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-slate-600">
+                {form.attachmentNames.split(",").map((n: string) => (
+                  <span key={n} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5">
+      <button type="button" onClick={() => openDocPreview(n, "New Lead")} className="inline-flex items-center gap-1 hover:text-brand-700">
+                      <Eye className="h-3 w-3" /> {n.trim()}
+                    </button>
+      <button type="button" aria-label={`Cancel ${n.trim()}`} onClick={() => setForm({ ...form, attachmentNames: removeAttachedFile(form.attachmentNames, n) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </Field>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Lead</Button></div>
         </form>
       </Modal>
@@ -2538,6 +4521,44 @@ export default function CrmPage() {
             </Field>
             <Field label="Project Title"><Input value={form.projectTitle || ""} onChange={(e) => setForm({ ...form, projectTitle: e.target.value })} placeholder="e.g. Rooftop Steel Tank Works" /></Field>
           </div>
+          {!form.clientId && (() => {
+            const enqMatches = findMatchingClients({ companyName: form.companyName, email: form.pocEmail, phone: form.pocMobile });
+            if (enqMatches.length === 0) return null;
+            return (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1.5">
+                <div className="font-semibold text-amber-900">Existing Client Detected — Connect existing details to avoid duplicate:</div>
+                {enqMatches.map(({ client: c, reasons }) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200/80 bg-white px-2.5 py-1.5">
+                    <div className="text-[11px] text-slate-700">
+                      <span className="font-semibold text-slate-900">{c.name}</span>
+                      {c.phone && <span className="ml-2 text-slate-500">· {c.phone}</span>}
+                      {c.email && <span className="ml-2 text-slate-500">· {c.email}</span>}
+                      {c.location && <span className="ml-2 text-slate-500">· {c.location}</span>}
+                      <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Matched by {reasons.join(", ")}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        setForm({
+                          ...form,
+                          clientType: "EXISTING_CLIENT",
+                          clientId: c.id,
+                          companyName: c.name,
+                          pocMobile: form.pocMobile || c.phone || "",
+                          pocEmail: form.pocEmail || c.email || "",
+                          location: form.location || c.location || "",
+                          address: form.address || c.address || "",
+                        })
+                      }
+                    >
+                      Connect Existing Client
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           <div className="grid grid-cols-3 gap-3">
             <Field label="POC Name" required><Input required value={form.pocName || ""} onChange={(e) => setForm({ ...form, pocName: e.target.value })} /></Field>
             <Field label="POC Mobile" required><Input required value={form.pocMobile || ""} onChange={(e) => setForm({ ...form, pocMobile: e.target.value })} /></Field>
@@ -2565,45 +4586,15 @@ export default function CrmPage() {
           </div>
           <Field label="Address"><Textarea rows={2} value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full site address" /></Field>
           <Field label="Scope of Works" required><Textarea rows={3} required value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} placeholder="Describe scope, materials, deliverables..." /></Field>
-          <div className="grid grid-cols-3 gap-3">
-            <Field label="Inspection Date"><Input type="date" value={form.inspectionDate || ""} onChange={(e) => setForm({ ...form, inspectionDate: e.target.value })} /></Field>
-            <Field label="Lead Source">
-              <Select value={form.leadSource || ""} onChange={(e) => setForm({ ...form, leadSource: e.target.value })}>
-                <option value="">-- select source --</option>
-                <option value="Website">Website</option>
-                <option value="Referral">Referral</option>
-                <option value="Walk-in">Walk-in</option>
-                <option value="Call">Call</option>
-                <option value="Email">Email</option>
-                <option value="Other">Other</option>
-              </Select>
-            </Field>
-            <Field label="Site Inspection Required?">
-              <Select value={form.inspectionRequired === false ? "NO" : "YES"} onChange={(e) => setForm({ ...form, inspectionRequired: e.target.value === "YES" })}>
-                <option value="YES">Yes — Schedule Visit</option>
-                <option value="NO">No — Skip / Defer</option>
-              </Select>
-            </Field>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Reference / Drawing Nos"><Input value={form.referenceDrawingNo || ""} onChange={(e) => setForm({ ...form, referenceDrawingNo: e.target.value })} /></Field>
-            <Field label="Target Deadline"><Input type="date" value={form.deadlineDate || ""} onChange={(e) => setForm({ ...form, deadlineDate: e.target.value })} /></Field>
-          </div>
+          <Field label="Site Inspection Required?">
+            <Select value={form.inspectionRequired === false ? "NO" : "YES"} onChange={(e) => setForm({ ...form, inspectionRequired: e.target.value === "YES" })}>
+              <option value="YES">Yes — Schedule Visit</option>
+              <option value="NO">No — Skip / Defer</option>
+            </Select>
+          </Field>
           {form.inspectionRequired === false && (
             <Field label="Deferral / Skip Reason"><Input value={form.deferredReason || ""} onChange={(e) => setForm({ ...form, deferredReason: e.target.value })} placeholder="e.g. Site unavailable before PO (post-PO follow-up)" /></Field>
           )}
-          <Field label="Drawings / Documents (PDF / DWG / DOC / DOCX / JPG / PNG)">
-            <Input
-              type="file"
-              multiple
-              accept=".pdf,.dwg,.doc,.docx,.jpg,.jpeg,.png"
-              onChange={(e) => {
-                const names = Array.from(e.target.files || []).map((f) => f.name).join(", ");
-                if (names) setForm({ ...form, attachmentNames: names });
-              }}
-            />
-            {form.attachmentNames && <div className="mt-1 text-[11px] text-slate-500">Attached: {form.attachmentNames}</div>}
-          </Field>
           <Field label="Remarks"><Textarea rows={2} value={form.remarks || ""} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></Field>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Save Enquiry"}</Button></div>
         </form>
@@ -2659,101 +4650,614 @@ export default function CrmPage() {
         </form>
       </Modal>
 
-      <Modal open={modal === "inspection"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Site Inspection" : "Schedule Site Inspection"} maxWidth="max-w-3xl">
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submitForm("inspection", form); }}>
-          {!editingId && (
-            <Field label="Enquiry" required>
-              <Select
-                required
-                value={form.enquiryId || ""}
-                onChange={(e) => {
-                  const enq = (data.enquiries || []).find((x: any) => x.id === e.target.value);
-                  setForm({
-                    ...form,
-                    enquiryId: e.target.value,
-                    snapshotCompany: enq?.companyName || "",
-                    snapshotSitePerson: enq?.sitePersonName || enq?.pocName || "",
-                    snapshotSiteContact: enq?.siteContactNo || enq?.pocMobile || "",
-                    snapshotLocation: enq?.address || enq?.location || "",
-                    snapshotScope: enq?.scopeOfWorks || "",
-                  });
-                }}
-              >
-                <option value="">Select enquiry</option>
-                {data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}
-              </Select>
-            </Field>
-          )}
-          {form.snapshotCompany && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 space-y-2 text-xs">
-              <div className="font-semibold text-amber-900">Site Snapshot (Pre-filled from Enquiry)</div>
-              <div className="grid grid-cols-2 gap-2">
-                <Field label="Company Name"><Input value={form.snapshotCompany || ""} onChange={(e) => setForm({ ...form, snapshotCompany: e.target.value })} /></Field>
-                <Field label="Site Person"><Input value={form.snapshotSitePerson || ""} onChange={(e) => setForm({ ...form, snapshotSitePerson: e.target.value })} /></Field>
-                <Field label="Site Contact"><Input value={form.snapshotSiteContact || ""} onChange={(e) => setForm({ ...form, snapshotSiteContact: e.target.value })} /></Field>
-                <Field label="Site Location / Map"><Input value={form.snapshotLocation || ""} onChange={(e) => setForm({ ...form, snapshotLocation: e.target.value })} /></Field>
+      <Modal open={modal === "inspection"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Site Inspection" : "Inspection Assignment"} maxWidth="max-w-3xl">
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!editingId) {
+              const datePart = form.scheduledDate || new Date().toISOString().slice(0, 10);
+              const timePart = form.scheduledTime || "09:00";
+              submitForm("inspection", {
+                enquiryId: form.enquiryId,
+                inspectorName: form.inspectorName,
+                scheduledAt: `${datePart}T${timePart}`,
+                notes: form.notes || "",
+                snapshotCompany: form.snapshotCompany || "",
+                snapshotSitePerson: form.snapshotSitePerson || "",
+                snapshotSiteContact: form.snapshotSiteContact || "",
+                snapshotLocation: form.snapshotLocation || "",
+                snapshotScope: form.snapshotScope || "",
+              });
+            } else {
+              submitForm("inspection", { ...form, status: "AUTO" });
+            }
+          }}
+        >
+          {!editingId ? (
+            <>
+              <Field label="Enquiry" required>
+                <Select
+                  required
+                  value={form.enquiryId || ""}
+                  onChange={(e) => {
+                    const enq = (data.enquiries || []).find((x: any) => x.id === e.target.value);
+                    setForm({
+                      ...form,
+                      enquiryId: e.target.value,
+                      scheduledDate: enq?.inspectionDate ? String(enq.inspectionDate).slice(0, 10) : form.scheduledDate || new Date().toISOString().slice(0, 10),
+                      scheduledTime: form.scheduledTime || "09:00",
+                      snapshotCompany: enq?.companyName || "",
+                      snapshotSitePerson: enq?.sitePersonName || enq?.pocName || "",
+                      snapshotSiteContact: enq?.siteContactNo || enq?.pocMobile || "",
+                      snapshotLocation: enq?.address || enq?.location || "",
+                      snapshotScope: enq?.scopeOfWorks || "",
+                    });
+                  }}
+                >
+                  <option value="">Select enquiry</option>
+                  {data.enquiries
+                    .filter((e: any) => e.id === form.enquiryId || !(data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED"))
+                    .map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}
+                </Select>
+              </Field>
+
+              <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/40 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">When &amp; Who</div>
+                <Field label="Inspector" required>
+                  <div className="flex gap-2">
+                    <Select required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })}>
+                      <option value="">-- select inspector --</option>
+                      {(data.inspectors || data.users || []).map((u: any) => (
+                        <option key={u.id} value={u.fullName}>{u.fullName}{u.designation ? ` (${u.designation})` : ""}</option>
+                      ))}
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setInspectorForm({ fullName: "", designation: "Inspector", phone: "", email: "" });
+                        setInspectorModal(true);
+                      }}
+                    >
+                      + Add New
+                    </Button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">Not in the list? Add a new inspector on the fly.</p>
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Scheduled Date" required>
+                    <Input type="date" required value={form.scheduledDate || new Date().toISOString().slice(0, 10)} onChange={(e) => setForm({ ...form, scheduledDate: e.target.value })} />
+                  </Field>
+                  <Field label="Scheduled Time">
+                    <Input type="time" value={form.scheduledTime || "09:00"} onChange={(e) => setForm({ ...form, scheduledTime: e.target.value })} />
+                  </Field>
+                </div>
               </div>
-              <Field label="Scope of Works"><Input value={form.snapshotScope || ""} onChange={(e) => setForm({ ...form, snapshotScope: e.target.value })} /></Field>
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Inspector" required>
-              <div className="flex gap-1.5">
-                {newInspectorMode ? (
-                  <Input required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })} placeholder="Type new inspector name..." />
-                ) : (
-                  <Select required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })}>
-                    <option value="">-- select inspector --</option>
-                    {(data.users || []).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName}</option>)}
-                  </Select>
+
+              <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/40 p-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Site Snapshot</div>
+                  <span className="text-[11px] text-slate-500">Pre-filled from enquiry; edit if needed before assigning.</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <Field label="Company Name"><Input value={form.snapshotCompany || ""} onChange={(e) => setForm({ ...form, snapshotCompany: e.target.value })} /></Field>
+                  <Field label="Site Person"><Input value={form.snapshotSitePerson || ""} onChange={(e) => setForm({ ...form, snapshotSitePerson: e.target.value })} /></Field>
+                  <Field label="Site Contact"><Input value={form.snapshotSiteContact || ""} onChange={(e) => setForm({ ...form, snapshotSiteContact: e.target.value })} /></Field>
+                </div>
+                <Field label="Site Location / Map"><Textarea rows={2} value={form.snapshotLocation || ""} onChange={(e) => setForm({ ...form, snapshotLocation: e.target.value })} placeholder="Site address or Google Maps link" /></Field>
+                <Field label="Scope of Works"><Textarea rows={2} value={form.snapshotScope || ""} onChange={(e) => setForm({ ...form, snapshotScope: e.target.value })} /></Field>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/40 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Notes</div>
+                <Field label="Notes for Inspector"><Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Special instructions, parking, access, etc." /></Field>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button>
+                <Button type="submit">Assign Inspection</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Inspector" required>
+                  <div className="flex gap-1.5">
+                    <Select required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })}>
+                      <option value="">-- select inspector --</option>
+                      {(data.inspectors || data.users || []).map((u: any) => (
+                        <option key={u.id} value={u.fullName}>{u.fullName}</option>
+                      ))}
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setInspectorForm({ fullName: "", designation: "Inspector", phone: "", email: "" });
+                        setInspectorModal(true);
+                      }}
+                    >
+                      + Add New
+                    </Button>
+                  </div>
+                </Field>
+                <Field label="Actual Inspection Date"><Input type="date" value={form.actualDate || ""} onChange={(e) => setForm({ ...form, actualDate: e.target.value })} /></Field>
+              </div>
+              <Field label="Scheduled Date & Time" required><Input type="datetime-local" required value={form.scheduledAt || ""} onChange={(e) => setForm({ ...form, scheduledAt: e.target.value })} /></Field>
+              <Field label="Final Scope of Work / Findings"><Textarea rows={2} value={form.findings || ""} onChange={(e) => setForm({ ...form, findings: e.target.value })} /></Field>
+              <Field label="Measurements"><Textarea rows={2} value={form.measurements || ""} onChange={(e) => setForm({ ...form, measurements: e.target.value })} placeholder="e.g. tank dia 1.5m x 2.0m, roof slab 4 x 6m" /></Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Site Conditions"><Textarea rows={2} value={form.siteConditions || ""} onChange={(e) => setForm({ ...form, siteConditions: e.target.value })} placeholder="Access, parking, power, water" /></Field>
+                <Field label="Requirements"><Textarea rows={2} value={form.requirements || ""} onChange={(e) => setForm({ ...form, requirements: e.target.value })} placeholder="Permits, scaffolding, crane, PPE" /></Field>
+              </div>
+              <Field label="Voice Note Transcript (English)"><Textarea rows={2} value={form.voiceNotesTranscript || ""} onChange={(e) => setForm({ ...form, voiceNotesTranscript: e.target.value })} /></Field>
+              <Field label="Site Photos / Inspection Report / Layout Drawings">
+                <Input
+                  type="file"
+                  multiple
+                  accept=".pdf,.dwg,.doc,.docx,.jpg,.jpeg,.png"
+                  onChange={(e) => {
+                    const names = registerFiles(e.target.files);
+                    if (names) setForm({ ...form, attachmentNames: names });
+                  }}
+                />
+                {form.attachmentNames && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-slate-600">
+                    {form.attachmentNames.split(",").map((n: string) => (
+                      <span key={n} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5">
+          <button type="button" onClick={() => openDocPreview(n, "Site Inspection")} className="inline-flex items-center gap-1 hover:text-brand-700">
+                          <Eye className="h-3 w-3" /> {n.trim()}
+                        </button>
+          <button type="button" aria-label={`Cancel ${n.trim()}`} title="Remove attached document" onClick={() => setForm({ ...form, attachmentNames: removeAttachedFile(form.attachmentNames, n) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 )}
-                <Button type="button" size="sm" variant="secondary" onClick={() => setNewInspectorMode(!newInspectorMode)}>
-                  {newInspectorMode ? "List" : "+ Add New"}
-                </Button>
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Notes for Inspector"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Special instructions, parking, access" /></Field>
+                <Field label="Reschedule / Return Reason"><Input value={form.rescheduleReason || ""} onChange={(e) => setForm({ ...form, rescheduleReason: e.target.value })} /></Field>
               </div>
-            </Field>
-            <Field label="Status">
-              <Select value={form.status || "SCHEDULED"} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-                <option value="AUTO">(Auto from uploads)</option>
-                <option value="SCHEDULED">Scheduled</option>
-                <option value="ACCEPTED">Accepted</option>
-                <option value="IN_PROGRESS">In Progress</option>
-                <option value="REPORT_CREATED">Report Created</option>
-                <option value="COMPLETED">Completed</option>
-                <option value="VERIFIED">Verified - Ready for Estimation</option>
-                <option value="REWORK_REQUIRED">Rework Required</option>
-                <option value="CANCELLED">Cancelled</option>
+              <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Changes</Button></div>
+            </>
+          )}
+        </form>
+      </Modal>
+
+      {/* SUPPLIER QUOTE POPUP MODAL (ADD / EDIT SUPPLIER + SMART IMPORT) */}
+      <Modal
+        open={!!supplierQuoteModal}
+        onClose={() => setSupplierQuoteModal(null)}
+        title={supplierQuoteModal?.slotIdx !== null && supplierQuoteModal?.slotIdx !== undefined ? "Edit Supplier Quote" : "Add Supplier Quote"}
+        maxWidth="max-w-3xl"
+        zIndexClass="z-[65]"
+      >
+        {supplierQuoteModal && (() => {
+          const est = (data.estimations || []).find((x: any) => x.id === supplierQuoteModal.estId);
+          const linkedBor = est ? (data.bors || []).find((b: any) => b.id === est.borId) : null;
+          const borLines: any[] = linkedBor?.lines?.length ? linkedBor.lines : (est?.lines || []);
+          const draft = supplierQuoteModal.draft;
+          const selectedVendor = (data.vendors || []).find((x: any) => x.id === draft.vendorId);
+          const updateDraft = (patchObj: Record<string, any>) =>
+            setSupplierQuoteModal((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patchObj } } : null));
+
+          const saveSupplierDraft = (remarksOnlyFlag: boolean) => {
+            if (!draft.vendorName) {
+              setFeedback({ type: "error", text: "Please select or add a supplier." });
+              return;
+            }
+            if (remarksOnlyFlag && !String(draft.remarks || "").trim()) {
+              setFeedback({ type: "error", text: "Please enter remarks to submit with Remarks Only." });
+              return;
+            }
+            const nextDraft = { ...draft, remarksOnly: remarksOnlyFlag };
+            const existingVqs: any[] = Array.isArray(est?.vendorQuotes) ? est.vendorQuotes : [];
+            setPreEstQuotes((prev) => {
+              const cur = prev[supplierQuoteModal.estId] || existingVqs.map((vq: any) => {
+                let parsed: any = {};
+                try { parsed = JSON.parse(vq?.notes || "{}"); } catch { parsed = {}; }
+                return {
+                  vendorId: vq?.vendorId || "",
+                  vendorName: vq?.vendorName || "",
+                  pocName: parsed?.pocName || "",
+                  pocPhone: vq?.vendorPhone || "",
+                  pocEmail: vq?.vendorEmail || "",
+                  quoteValue: vq?.quoteValue !== undefined ? String(vq.quoteValue) : "",
+                  quotationDocName: vq?.quotationDocName || "",
+                  quotationDocUrl: vq?.quotationDocUrl || "",
+                  itemPrices: parsed?.itemPrices || {},
+                  passedItems: parsed?.passedItems || {},
+                  remarks: parsed?.remarks || "",
+                  remarksOnly: Boolean(parsed?.remarksOnly),
+                };
+              });
+              const next = [...cur];
+              if (supplierQuoteModal.slotIdx !== null && supplierQuoteModal.slotIdx !== undefined) {
+                next[supplierQuoteModal.slotIdx] = nextDraft;
+              } else {
+                next.push(nextDraft);
+              }
+              return { ...prev, [supplierQuoteModal.estId]: next };
+            });
+            setSupplierQuoteModal(null);
+          };
+
+          const focusNextItem = (idx: number) => {
+            const nextEl = document.querySelector<HTMLInputElement>(`input[data-sq-price="${idx + 1}"]`);
+            nextEl?.focus();
+            nextEl?.select?.();
+          };
+
+          const passItem = (idx: number) => {
+            const currentlyPassed = Boolean(draft.passedItems?.[idx]) && !draft.itemPrices?.[idx];
+            const nextPrices = { ...(draft.itemPrices || {}) };
+            const nextPassed = { ...(draft.passedItems || {}) };
+            if (currentlyPassed) {
+              delete nextPassed[idx];
+              updateDraft({ passedItems: nextPassed });
+              setTimeout(() => {
+                const curEl = document.querySelector<HTMLInputElement>(`input[data-sq-price="${idx}"]`);
+                curEl?.focus();
+                curEl?.select?.();
+              }, 15);
+              return;
+            }
+            delete nextPrices[idx];
+            nextPassed[idx] = true;
+            const itemSum = Object.values(nextPrices).reduce((s: number, v: any) => s + (Number(v) || 0), 0);
+            updateDraft({
+              itemPrices: nextPrices,
+              passedItems: nextPassed,
+              quoteValue: itemSum > 0 ? String(Math.round(itemSum * 100) / 100) : "",
+            });
+            setTimeout(() => focusNextItem(idx), 15);
+          };
+
+          return (
+            <form
+              className="space-y-3 text-xs"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveSupplierDraft(false);
+              }}
+            >
+              <Field label="Supplier" required>
+                <div className="flex items-center gap-2">
+                  <Select
+                    required
+                    value={draft.vendorId || ""}
+                    onChange={(e) => {
+                      const v = (data.vendors || []).find((x: any) => x.id === e.target.value);
+                      updateDraft({
+                        vendorId: e.target.value,
+                        vendorName: v?.name || "",
+                        pocPhone: draft.pocPhone || v?.phone || "",
+                        pocEmail: draft.pocEmail || v?.email || "",
+                      });
+                    }}
+                  >
+                    <option value="">Select Supplier...</option>
+                    {(data.vendors || []).map((v: any) => (
+                      <option key={v.id} value={v.id}>{v.name} ({v.vendorType})</option>
+                    ))}
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setVendorForm({ name: "", vendorType: "SUPPLIER", phone: "", email: "", trade: "", trnNumber: "", address: "" });
+                      setVendorModal({ slotIdx: supplierQuoteModal.slotIdx, estId: supplierQuoteModal.estId });
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Supplier
+                  </Button>
+                </div>
+              </Field>
+
+              {/* Supplier Details & POC Details */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold uppercase text-slate-600">Supplier &amp; POC Details</span>
+                  {selectedVendor && (
+                    <span className="text-slate-500">
+                      {selectedVendor.trade ? `${selectedVendor.trade} · ` : ""}
+                      {selectedVendor.phone}{selectedVendor.email ? ` · ${selectedVendor.email}` : ""}
+                      {selectedVendor.trnNumber ? ` · TRN: ${selectedVendor.trnNumber}` : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <Field label="POC Name">
+                    <Input
+                      placeholder="Contact person name"
+                      value={draft.pocName || ""}
+                      onChange={(e) => updateDraft({ pocName: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="POC Phone / Mobile">
+                    <Input
+                      placeholder="+971..."
+                      value={draft.pocPhone || ""}
+                      onChange={(e) => updateDraft({ pocPhone: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="POC Email">
+                    <Input
+                      type="email"
+                      placeholder="poc@supplier.com"
+                      value={draft.pocEmail || ""}
+                      onChange={(e) => updateDraft({ pocEmail: e.target.value })}
+                    />
+                  </Field>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Supplier Total (auto-calculated from items or lump-sum)">
+                  <Input
+                    type="number"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={draft.quoteValue ?? ""}
+                    onChange={(e) => updateDraft({ quoteValue: e.target.value })}
+                  />
+                </Field>
+                <Field label="Attach Quotation Document (PDF / CSV / Image)">
+                  <div className="space-y-1.5">
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,.csv,.tsv,.txt,.jpg,.jpeg,.png"
+                      className="w-full text-[11px]"
+                      onChange={async (e) => {
+                        const { names, docs } = await uploadFilesToServer(e.target.files);
+                        if (names) updateDraft({ quotationDocName: docs[0]?.name || names, quotationDocUrl: docs[0]?.url || "" });
+                      }}
+                    />
+                    {draft.quotationDocName && (
+                      <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
+          <button type="button" onClick={() => openDocPreview(draft.quotationDocName, draft.vendorName || "Supplier", undefined, draft.quotationDocUrl)} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
+                          <Eye className="h-3 w-3" /> {draft.quotationDocName}
+                        </button>
+          <button type="button" onClick={() => updateDraft({ quotationDocName: "", quotationDocUrl: "" })} className="text-slate-400 hover:text-rose-600">
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </Field>
+              </div>
+
+              {/* BOR Items Copy Table — Enter goes to next price, P or Pass skips item */}
+              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2">
+                  <span className="font-semibold uppercase text-slate-600">BOR Items ({borLines.length})</span>
+                  <span className="text-[11px] text-slate-500">Enter: next item · Press P or click Pass: skip unavailable item</span>
+                </div>
+                <div className="max-h-56 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-400">
+                        <th className="py-1.5 px-2.5">#</th>
+                        <th className="py-1.5 px-2.5">Category</th>
+                        <th className="py-1.5 px-2.5">Item Name</th>
+                        <th className="py-1.5 px-2.5">Unit · Qty · Dur</th>
+                        <th className="py-1.5 px-2.5 w-36">Price</th>
+                        <th className="py-1.5 px-2.5 text-center w-20">Pass</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {borLines.map((ln: any, idx: number) => {
+                        const isPassed = Boolean(draft.passedItems?.[idx]) && !draft.itemPrices?.[idx];
+                        return (
+                          <tr key={idx} className={isPassed ? "bg-slate-50/80 text-slate-400" : ""}>
+                            <td className="py-1.5 px-2.5">{idx + 1}</td>
+                            <td className="py-1.5 px-2.5 text-[11px] font-semibold">{ln.description || ln.head || "PURCHASE"}</td>
+                            <td className="py-1.5 px-2.5 font-medium text-slate-800">{ln.itemName || ln.description}</td>
+                            <td className="py-1.5 px-2.5 whitespace-nowrap">
+                              {Number(ln.qty || 1)} {ln.unit || "NOS"}{ln.notes || ln.duration ? ` · ${ln.notes || ln.duration}` : ""}
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <Input
+                                data-sq-price={idx}
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                placeholder={isPassed ? "PASSED" : "0.00"}
+                                value={draft.itemPrices?.[idx] ?? ""}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    focusNextItem(idx);
+                                  } else if (e.key === "p" || e.key === "P") {
+                                    e.preventDefault();
+                                    passItem(idx);
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const nextPrices = { ...(draft.itemPrices || {}) };
+                                  const nextPassed = { ...(draft.passedItems || {}) };
+                                  if (!val || Number(val) <= 0) {
+                                    delete nextPrices[idx];
+                                  } else {
+                                    nextPrices[idx] = val;
+                                    delete nextPassed[idx];
+                                  }
+                                  const itemSum = Object.values(nextPrices).reduce((s: number, v: any) => s + (Number(v) || 0), 0);
+                                  updateDraft({
+                                    itemPrices: nextPrices,
+                                    passedItems: nextPassed,
+                                    ...(itemSum > 0 ? { quoteValue: String(Math.round(itemSum * 100) / 100) } : {}),
+                                  });
+                                }}
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5 text-center">
+                <button
+                                type="button"
+                                title={isPassed ? "Click or press P to unpass and enter price" : "Click or press P to pass item"}
+                                onClick={() => passItem(idx)}
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${isPassed ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+                              >
+                                {isPassed ? "Passed ↺" : "Pass"}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <Field label="Supplier Remarks (Optional)">
+                <Textarea
+                  rows={2}
+                  placeholder="Delivery lead time, validity, partial supply notes..."
+                  value={draft.remarks || ""}
+                  onChange={(e) => updateDraft({ remarks: e.target.value })}
+                />
+              </Field>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                <Button type="button" variant="secondary" size="sm" onClick={() => setSupplierQuoteModal(null)}>Cancel</Button>
+                <Button type="submit" size="sm">Save Supplier Quote</Button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
+      {/* ADD NEW VENDOR MODAL (FROM ESTIMATION) */}
+      <Modal open={Boolean(vendorModal)} onClose={() => setVendorModal(null)} title="Add New Supplier" maxWidth="max-w-xl" zIndexClass="z-[70]">
+        <form
+          className="space-y-3 text-xs"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!vendorForm.name.trim() || !vendorForm.phone.trim()) return;
+            setBusy(true);
+            try {
+              const created = await apiFetch("/api/v1/crm", {
+                method: "POST",
+                body: JSON.stringify({ entity: "vendor", ...vendorForm }),
+              });
+              await load();
+              if (supplierQuoteModal) {
+                setSupplierQuoteModal((prev) =>
+                  prev ? { ...prev, draft: { ...prev.draft, vendorId: created.id, vendorName: created.name } } : null,
+                );
+              } else if (vendorModal?.slotIdx !== null && vendorModal?.slotIdx !== undefined && vendorModal?.estId) {
+                setPreEstQuotes((prev) => {
+                  const cur = prev[vendorModal.estId!] || [];
+                  const next = [...cur];
+                  if (next[vendorModal.slotIdx!]) {
+                    next[vendorModal.slotIdx!] = { ...next[vendorModal.slotIdx!], vendorId: created.id, vendorName: created.name };
+                  }
+                  return { ...prev, [vendorModal.estId!]: next };
+                });
+              }
+              setFeedback({ type: "success", text: `Supplier "${created.name}" added and selected.` });
+              setVendorModal(null);
+            } catch (err) {
+              setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to add vendor" });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Vendor Name" required><Input required value={vendorForm.name} onChange={(e) => setVendorForm({ ...vendorForm, name: e.target.value })} placeholder="e.g. Emirates Steel Supplies LLC" /></Field>
+            <Field label="Vendor Type" required>
+              <Select value={vendorForm.vendorType} onChange={(e) => setVendorForm({ ...vendorForm, vendorType: e.target.value })}>
+                <option value="SUPPLIER">SUPPLIER</option>
+                <option value="SUBCONTRACTOR">SUBCONTRACTOR</option>
               </Select>
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Scheduled Date & Time" required><Input type="datetime-local" required value={form.scheduledAt || ""} onChange={(e) => setForm({ ...form, scheduledAt: e.target.value })} /></Field>
-            <Field label="Actual Inspection Date"><Input type="date" value={form.actualDate || ""} onChange={(e) => setForm({ ...form, actualDate: e.target.value })} /></Field>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Phone" required><Input required value={vendorForm.phone} onChange={(e) => setVendorForm({ ...vendorForm, phone: e.target.value })} placeholder="+971..." /></Field>
+            <Field label="Email"><Input type="email" value={vendorForm.email} onChange={(e) => setVendorForm({ ...vendorForm, email: e.target.value })} /></Field>
+            <Field label="Trade / Specialty"><Input value={vendorForm.trade} onChange={(e) => setVendorForm({ ...vendorForm, trade: e.target.value })} placeholder="Steel, MEP..." /></Field>
           </div>
-          <Field label="Final Scope of Work / Findings"><Textarea rows={2} value={form.findings || ""} onChange={(e) => setForm({ ...form, findings: e.target.value })} /></Field>
-          <Field label="Measurements"><Textarea rows={2} value={form.measurements || ""} onChange={(e) => setForm({ ...form, measurements: e.target.value })} placeholder="e.g. tank dia 1.5m x 2.0m, roof slab 4 x 6m" /></Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Site Conditions"><Textarea rows={2} value={form.siteConditions || ""} onChange={(e) => setForm({ ...form, siteConditions: e.target.value })} placeholder="Access, parking, power, water" /></Field>
-            <Field label="Requirements"><Textarea rows={2} value={form.requirements || ""} onChange={(e) => setForm({ ...form, requirements: e.target.value })} placeholder="Permits, scaffolding, crane, PPE" /></Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="TRN / Tax ID"><Input value={vendorForm.trnNumber} onChange={(e) => setVendorForm({ ...vendorForm, trnNumber: e.target.value })} /></Field>
+            <Field label="Address / Location"><Input value={vendorForm.address} onChange={(e) => setVendorForm({ ...vendorForm, address: e.target.value })} /></Field>
           </div>
-          <Field label="Voice Note Transcript (English)"><Textarea rows={2} value={form.voiceNotesTranscript || ""} onChange={(e) => setForm({ ...form, voiceNotesTranscript: e.target.value })} /></Field>
-          <Field label="Site Photos / Inspection Report / Layout Drawings">
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setVendorModal(null)}>Cancel</Button>
+            <Button type="submit" disabled={busy}>Save Vendor</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ADD NEW INSPECTOR MODAL */}
+      <Modal open={inspectorModal} onClose={() => setInspectorModal(false)} title="Add New Inspector" zIndexClass="z-[70]">
+        <form
+          className="space-y-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!inspectorForm.fullName.trim()) return;
+            setBusy(true);
+            try {
+              const created = await apiFetch("/api/v1/crm", {
+                method: "POST",
+                body: JSON.stringify({ entity: "inspector", ...inspectorForm }),
+              });
+              await load();
+              setForm((prev) => ({ ...prev, inspectorName: created.fullName || inspectorForm.fullName.trim() }));
+              setFeedback({ type: "success", text: `Inspector "${created.fullName || inspectorForm.fullName.trim()}" added to list.` });
+              setInspectorModal(false);
+            } catch (err) {
+              setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to add inspector" });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <p className="text-xs text-slate-500">
+            Quickly register an inspector for this branch. You can complete their full profile later from Employee Management.
+          </p>
+          <Field label="Full Name" required>
             <Input
-              type="file"
-              multiple
-              accept=".pdf,.dwg,.doc,.docx,.jpg,.jpeg,.png"
-              onChange={(e) => {
-                const names = Array.from(e.target.files || []).map((f) => f.name).join(", ");
-                if (names) setForm({ ...form, attachmentNames: names });
-              }}
+              required
+              value={inspectorForm.fullName}
+              onChange={(e) => setInspectorForm({ ...inspectorForm, fullName: e.target.value })}
+              placeholder="e.g. John Mathew"
             />
-            {form.attachmentNames && <div className="mt-1 text-[11px] text-slate-500">Attached: {form.attachmentNames}</div>}
+          </Field>
+          <Field label="Designation">
+            <Input
+              value={inspectorForm.designation}
+              onChange={(e) => setInspectorForm({ ...inspectorForm, designation: e.target.value })}
+              placeholder="Inspector"
+            />
           </Field>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Notes for Inspector"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Special instructions, parking, access" /></Field>
-            <Field label="Reschedule / Return Reason"><Input value={form.rescheduleReason || ""} onChange={(e) => setForm({ ...form, rescheduleReason: e.target.value })} /></Field>
+            <Field label="Phone">
+              <Input
+                value={inspectorForm.phone}
+                onChange={(e) => setInspectorForm({ ...inspectorForm, phone: e.target.value })}
+                placeholder="05XXXXXXXX"
+              />
+            </Field>
+            <Field label="Email">
+              <Input
+                type="email"
+                value={inspectorForm.email}
+                onChange={(e) => setInspectorForm({ ...inspectorForm, email: e.target.value })}
+                placeholder="name@example.com"
+              />
+            </Field>
           </div>
-          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Schedule"}</Button></div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setInspectorModal(false)}>Cancel</Button>
+            <Button type="submit" disabled={busy}>Save Inspector</Button>
+          </div>
         </form>
       </Modal>
 
@@ -2787,8 +5291,7 @@ export default function CrmPage() {
                   : subtotalQuotes
           ) * 100) / 100;
 
-          const handleSubmitEstimation = (e: React.FormEvent) => {
-            e.preventDefault();
+          const saveEstimation = (targetStatus: "DRAFT" | "COMPLETED") => {
             const flatLines = sheets.flatMap((s) =>
               (s.lines || []).filter((l: any) => String(l.description || "").trim().length > 0),
             );
@@ -2806,34 +5309,53 @@ export default function CrmPage() {
               { purchaseTotal: 0, labourTotal: 0, overheadTotal: 0, miscTotal: 0 },
             );
             const firstSheet = sheets[0] || {};
+            const firstCalc = computeSheetTotals(firstSheet);
+            const effProfitPct = firstSheet.profitMode === "VAL"
+              ? (firstCalc.costTotal > 0 ? Math.round((firstCalc.profitAmt / firstCalc.costTotal) * 10000) / 100 : 0)
+              : Number(firstSheet.profitPct ?? 35);
+            const effTaxPct = firstSheet.taxMode === "VAL"
+              ? (firstCalc.profitAmt > 0 ? Math.round((firstCalc.taxAmt / firstCalc.profitAmt) * 10000) / 100 : 0)
+              : Number(firstSheet.taxPct ?? 9);
+            const effCommissionPct = firstSheet.commissionMode === "VAL"
+              ? (firstCalc.costTotal > 0 ? Math.round((firstCalc.commissionAmt / firstCalc.costTotal) * 10000) / 100 : 0)
+              : Number(firstSheet.commissionPct ?? 0);
             const meta = sheets.map((s, idx) => ({
               code: s.code || `EST-${idx + 1}`,
               scopeTitle: s.scopeTitle || "",
               profitPct: Number(s.profitPct ?? 35),
+              profitMode: s.profitMode || "PCT",
               taxPct: Number(s.taxPct ?? 9),
+              taxMode: s.taxMode || "PCT",
               commissionPct: Number(s.commissionPct ?? 0),
+              commissionMode: s.commissionMode || "PCT",
               quoteValue: s.quoteValue ?? "",
               lineCount: (s.lines || []).filter((l: any) => String(l.description || "").trim().length > 0).length,
             }));
             const cleanNotes = stripSheetMeta(form.notes);
-            const packedNotes = `${cleanNotes ? `${cleanNotes}\n` : ""}<!--EST_SHEETS:${JSON.stringify(meta)}-->`;
+            const packedNotes = `${cleanNotes ? `${cleanNotes}\n` : ""}<!--EST_SHEETS:${JSON.stringify(meta)}-->\n<!--EST_SELECTIONS:${JSON.stringify(estSelectedQuotes)}-->`;
             const readableScope = sheets
               .map((s, idx) => `${s.code || `EST-${idx + 1}`}${s.scopeTitle ? `: ${s.scopeTitle}` : ""}`)
               .join(" | ");
             submitForm("estimation", {
               ...form,
+              status: targetStatus,
               lines: flatLines,
               purchaseTotal: Math.round(headTotals.purchaseTotal * 100) / 100,
               labourTotal: Math.round(headTotals.labourTotal * 100) / 100,
               overheadTotal: Math.round(headTotals.overheadTotal * 100) / 100,
               miscTotal: Math.round(headTotals.miscTotal * 100) / 100,
-              profitMarkupPct: Number(firstSheet.profitPct ?? 35),
-              provisionRatePct: Number(firstSheet.taxPct ?? 9),
-              commissionPct: Number(firstSheet.commissionPct ?? 0),
+              profitMarkupPct: effProfitPct,
+              provisionRatePct: effTaxPct,
+              commissionPct: effCommissionPct,
               proposedQuoteValue: finalGrandTotal,
               scopeSummary: readableScope || form.scopeSummary || "",
               notes: packedNotes,
             });
+          };
+
+          const handleSubmitEstimation = (e: React.FormEvent) => {
+            e.preventDefault();
+            saveEstimation("COMPLETED");
           };
 
           return (
@@ -2854,6 +5376,368 @@ export default function CrmPage() {
                   </div>
                 </div>
               )}
+
+              {/* Link Finalized BOR (Top of Estimation Modal) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <Field label="Link Finalized BOR (Auto-Loads Requirement Items)" required={!editingId}>
+                    <Select
+                      required={!editingId}
+                      value={form.borId || ""}
+                      onChange={(e) => {
+                        const b = (data.bors || []).find((x: any) => x.id === e.target.value);
+                        if (b) {
+                          setForm((prev) => ({
+                            ...prev,
+                            borId: b.id,
+                            enquiryId: b.enquiryId || prev.enquiryId,
+                            companyName: b.companyName || prev.companyName,
+                            sheets: [
+                              {
+                                code: "EST-1",
+                                scopeTitle: b.projectTitle || prev.scopeSummary || "",
+                                profitPct: 35,
+                                taxPct: 9,
+                                commissionPct: 0,
+                                quoteValue: "",
+                                lines: (b.lines || []).map((l: any) => ({
+                                  head: l.description || "PURCHASE",
+                                  description: l.itemName,
+                                  unit: l.unit || "NOS",
+                                  duration: l.notes || "",
+                                  qty: Number(l.qty || 1),
+                                  unitCost: Number(l.unitPrice || 0),
+                                })),
+                              },
+                            ],
+                          }));
+                        } else {
+                          setForm((prev) => ({ ...prev, borId: "" }));
+                        }
+                      }}
+                    >
+                      <option value="">-- optional: select Finalized BOR --</option>
+                      {(data.bors || [])
+                        .filter((b: any) => b.status === "FINALIZED" || b.id === form.borId)
+                        .map((b: any) => (
+                          <option key={b.id} value={b.id}>{b.borNo} — {b.companyName}</option>
+                        ))}
+                    </Select>
+                  </Field>
+                  {form.borId && (
+                    <div className="pt-4">
+                      <Badge label="Auto-synced with linked BOR" className="bg-emerald-50 text-emerald-700 border-emerald-200" />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const normKey = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+                const firstSheetLines: any[] = sheets[0]?.lines || [];
+                const currentVqs: any[] = Array.isArray(form.vendorQuotes) ? form.vendorQuotes : [];
+                const oldRatesMap: Record<string, any[]> = data.historicalSupplierRates || {};
+
+                // Build per-item comparison combining Current (New) Pre-Est quotes and Historical (Old) normalized unit rates
+                const itemComparisons = firstSheetLines
+                  .filter((ln) => String(ln.description || "").trim().length > 0)
+                  .map((ln, itemIdx) => {
+                    const key = normKey(ln.description);
+                    const qty = Number(ln.qty || 1) || 1;
+                    const unit = ln.unit || "NOS";
+
+                    // Current Pre-Est quotes for this item
+                    const newQuotes: Array<{ vendorName: string; unitRate: number; predictedTotal: number; source: "NEW"; detail: string }> = [];
+                    currentVqs.forEach((vq: any) => {
+                      let parsed: any = {};
+                      try { parsed = JSON.parse(vq?.notes || "{}"); } catch { parsed = {}; }
+                      const p = Number(parsed?.itemPrices?.[itemIdx] ?? 0);
+                      if (p > 0) {
+                        const ur = Math.round((p / qty) * 100) / 100;
+                        newQuotes.push({
+                          vendorName: vq.vendorName,
+                          unitRate: ur,
+                          predictedTotal: Math.round(p * 100) / 100,
+                          source: "NEW",
+                          detail: `Current Pre-Est (${qty} ${unit})`,
+                        });
+                      }
+                    });
+
+                    // Historical (Old) normalized unit rates for this canonical item (exclude current estimation)
+                    const oldQuotes: Array<{ vendorName: string; unitRate: number; predictedTotal: number; source: "OLD"; detail: string }> = (oldRatesMap[key] || [])
+                      .filter((h: any) => !editingId || h.estId !== editingId)
+                      .map((h: any) => ({
+                        vendorName: h.vendorName,
+                        unitRate: Number(h.unitRate || 0),
+                        predictedTotal: Math.round(Number(h.unitRate || 0) * qty * 100) / 100,
+                        source: "OLD" as const,
+                        detail: `Old ${h.estNo} (${h.sourceQty} ${h.sourceUnit} @ ${formatMoney(h.sourceTotal, "")})`,
+                      }));
+
+                    // Merge & rank Low -> High by unitRate
+                    const seen = new Set<string>();
+                    const allRanked = [...newQuotes, ...oldQuotes]
+                      .sort((a, b) => a.unitRate - b.unitRate)
+                      .filter((x) => {
+                        const k = `${x.source}:${x.vendorName.toLowerCase()}`;
+                        if (seen.has(k)) return false;
+                        seen.add(k);
+                        return true;
+                      });
+
+                    return {
+                      itemIdx,
+                      itemName: ln.description,
+                      qty,
+                      unit,
+                      best: allRanked[0] || null,
+                      newQuotes: newQuotes.sort((a, b) => a.unitRate - b.unitRate),
+                      oldQuotes: oldQuotes.sort((a, b) => a.unitRate - b.unitRate),
+                      allRanked,
+                    };
+                  });
+
+                // Overall vendor ranking across all items (Old + New combined) + per-item map
+                const overallVendorMap = new Map<string, { vendorName: string; source: string; covered: number; predictedSum: number; byItem: Record<number, { unitRate: number; predictedTotal: number; rank: number }> }>();
+                itemComparisons.forEach((ic) => {
+                  ic.allRanked.forEach((q, rankIdx) => {
+                    const k = `${q.vendorName.toLowerCase()}::${q.source}`;
+                    const cur = overallVendorMap.get(k) || { vendorName: q.vendorName, source: q.source, covered: 0, predictedSum: 0, byItem: {} };
+                    cur.covered += 1;
+                    cur.predictedSum = Math.round((cur.predictedSum + q.predictedTotal) * 100) / 100;
+                    cur.byItem[ic.itemIdx] = { unitRate: q.unitRate, predictedTotal: q.predictedTotal, rank: rankIdx + 1 };
+                    overallVendorMap.set(k, cur);
+                  });
+                });
+                const overallRanked = Array.from(overallVendorMap.values()).sort((a, b) => b.covered - a.covered || a.predictedSum - b.predictedSum);
+                const chosenItemsCount = Object.keys(estSelectedQuotes).length;
+                const chosenSplitTotal = Math.round(
+                  itemComparisons.reduce((s, ic) => s + (estSelectedQuotes[ic.itemIdx]?.predictedTotal || 0), 0) * 100,
+                ) / 100;
+
+                const toggleItemVendorPrice = (
+                  itemIdx: number,
+                  q: { vendorName: string; source: string; unitRate: number; predictedTotal: number },
+                ) => {
+                  const cur = estSelectedQuotes[itemIdx];
+                  const isSame = cur?.vendorName === q.vendorName && cur?.source === q.source;
+                  setEstSelectedQuotes((prev) => {
+                    const next = { ...prev };
+                    if (isSame) delete next[itemIdx];
+                    else next[itemIdx] = q;
+                    return next;
+                  });
+                  const nextSheets = [...sheets];
+                  if (nextSheets[0]) {
+                    const s0 = { ...nextSheets[0] };
+                    s0.lines = (s0.lines || []).map((ln: any, lIdx: number) =>
+                      lIdx === itemIdx ? { ...ln, unitCost: isSame ? 0 : q.unitRate } : ln,
+                    );
+                    nextSheets[0] = s0;
+                    setSheets(nextSheets);
+                  }
+                };
+
+                if (itemComparisons.length === 0) return null;
+
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900">Predictive Supplier Comparison &amp; Rate Intelligence</span>
+                        <span className="ml-2 text-[11px] text-slate-500">
+                          Click any supplier price in any panel to add or switch its rate directly in Estimation
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {chosenItemsCount > 0 && (
+                          <span className="rounded-full border border-brand-200 bg-brand-50 px-2.5 py-1 text-[11px] font-semibold text-brand-800">
+                            Selected: {chosenItemsCount}/{itemComparisons.length} · {formatMoney(chosenSplitTotal, form.currency || "AED")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 4-Option Comparison Tabs */}
+                    <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+                      {[
+                        { id: "BEST" as const, label: "1. Best Supplier (Each Item)" },
+                        { id: "NEW" as const, label: `2. New Suppliers (${currentVqs.length})` },
+                        { id: "OLD" as const, label: "3. Old Suppliers (Predictive)" },
+                        { id: "ALL" as const, label: `4. Other — All Vendors Ranking (${overallRanked.length})` },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setEstVendorTab(t.id)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${estVendorTab === t.id ? "bg-slate-900 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"}`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {estVendorTab === "ALL" ? (
+                      <div className="space-y-2">
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase text-slate-500">
+                                <th className="py-1.5 px-2.5 whitespace-nowrap">Rank</th>
+                                <th className="py-1.5 px-2.5 whitespace-nowrap">Supplier</th>
+                                <th className="py-1.5 px-2.5 whitespace-nowrap">Type</th>
+                                <th className="py-1.5 px-2.5 whitespace-nowrap">Covered</th>
+                                {itemComparisons.map((ic) => (
+                                  <th key={ic.itemIdx} className="py-1.5 px-2.5 whitespace-nowrap">
+                                    <div>{ic.itemName}</div>
+                                    <div className="text-[9px] font-normal text-slate-400">{ic.qty} {ic.unit}</div>
+                                  </th>
+                                ))}
+                                <th className="py-1.5 px-2.5 text-right whitespace-nowrap">Predicted Total</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {overallRanked.length === 0 ? (
+                                <tr><td colSpan={5 + itemComparisons.length} className="py-3 text-center text-slate-400">No supplier rate history or Pre-Est quotes yet.</td></tr>
+                              ) : overallRanked.map((ov, rIdx) => {
+                                const rankCls = rIdx === 0
+                                  ? "bg-brand-600 text-white border-brand-600"
+                                  : rIdx === 1
+                                    ? "bg-slate-800 text-white border-slate-800"
+                                    : rIdx === 2
+                                      ? "bg-slate-200 text-slate-800 border-slate-300"
+                                      : "bg-slate-50 text-slate-500 border-slate-200";
+                                return (
+                                <tr key={`${ov.vendorName}-${ov.source}-${rIdx}`}>
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                    <span className={`inline-block rounded border px-2 py-0.5 font-mono font-bold ${rankCls}`}>#{rIdx + 1}</span>
+                                  </td>
+                                  <td className="py-1.5 px-2.5 font-semibold text-slate-900 whitespace-nowrap">{ov.vendorName}</td>
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${ov.source === "NEW" ? "bg-emerald-50 text-emerald-700" : "bg-sky-50 text-sky-700"}`}>
+                                      {ov.source === "NEW" ? "New" : "Old"}
+                                    </span>
+                                  </td>
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap">{ov.covered} / {itemComparisons.length}</td>
+                                  {itemComparisons.map((ic) => {
+                                    const cell = ov.byItem[ic.itemIdx];
+                                    const chosen = estSelectedQuotes[ic.itemIdx];
+                                    const isCellSelected = Boolean(cell && chosen?.vendorName === ov.vendorName && chosen?.source === ov.source);
+                                    const cellCls = cell?.rank === 1
+                                      ? "text-brand-700 font-bold"
+                                      : cell?.rank === 2
+                                        ? "text-slate-900 font-semibold"
+                                        : cell?.rank === 3
+                                          ? "text-slate-600 font-medium"
+                                          : "text-slate-500";
+                                    return (
+                                      <td key={ic.itemIdx} className="py-1 px-2 whitespace-nowrap font-mono">
+                                        {cell ? (
+                                          <button
+                                            type="button"
+                                            title="Click to apply this supplier rate to Estimation"
+                                            onClick={() =>
+                                              toggleItemVendorPrice(ic.itemIdx, {
+                                                vendorName: ov.vendorName,
+                                                source: ov.source,
+                                                unitRate: cell.unitRate,
+                                                predictedTotal: cell.predictedTotal,
+                                              })
+                                            }
+                                            className={`w-full text-left rounded-md px-1.5 py-1 transition cursor-pointer ${cellCls} ${isCellSelected ? "bg-brand-50 ring-2 ring-brand-600" : "hover:bg-slate-100"}`}
+                                          >
+                                            {formatMoney(cell.predictedTotal, "")}
+                                            <span className="ml-1 text-[9px] text-slate-400">({formatMoney(cell.unitRate, "")}/{ic.unit})</span>
+                                          </button>
+                                        ) : (
+                                          <span className="px-1.5 text-slate-300">—</span>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="py-1.5 px-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{formatMoney(ov.predictedSum, form.currency || "AED")}</td>
+                                </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase text-slate-500">
+                              <th className="py-1.5 px-2.5">Item</th>
+                              <th className="py-1.5 px-2.5">Current Qty</th>
+                              <th className="py-1.5 px-2.5">
+                                {estVendorTab === "BEST" ? "Choose Supplier (Old / New)" : estVendorTab === "NEW" ? "Choose New Supplier (Pre-Est)" : "Choose Old Supplier (Predictive)"}
+                              </th>
+                              <th className="py-1.5 px-2.5 text-right">Chosen Unit Rate</th>
+                              <th className="py-1.5 px-2.5 text-right">Predicted Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {itemComparisons.map((ic) => {
+                              const list = estVendorTab === "BEST" ? ic.allRanked : estVendorTab === "NEW" ? ic.newQuotes : ic.oldQuotes;
+                              const chosen = estSelectedQuotes[ic.itemIdx] || null;
+                              return (
+                                <tr key={ic.itemIdx}>
+                                  <td className="py-1.5 px-2.5 font-semibold text-slate-900">{ic.itemName}</td>
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap text-slate-600">{ic.qty} {ic.unit}</td>
+                                  <td className="py-1.5 px-2.5">
+                                    {list.length === 0 ? (
+                                      <span className="text-slate-400">No quote history</span>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {list.slice(0, 3).map((q, qIdx) => {
+                                          const badgeCls = qIdx === 0
+                                            ? "bg-brand-50/50 text-slate-900 border-brand-300"
+                                            : qIdx === 1
+                                              ? "bg-slate-100/80 text-slate-800 border-slate-300"
+                                              : "bg-white text-slate-600 border-slate-200";
+                                          const numCls = qIdx === 0
+                                            ? "bg-brand-600 text-white"
+                                            : qIdx === 1
+                                              ? "bg-slate-800 text-white"
+                                              : "bg-slate-200 text-slate-700";
+                                          const isSelected = chosen?.vendorName === q.vendorName && chosen?.source === q.source;
+                                          return (
+                                            <button
+                                              key={qIdx}
+                                              type="button"
+                                              onClick={() =>
+                                                toggleItemVendorPrice(ic.itemIdx, {
+                                                  vendorName: q.vendorName,
+                                                  source: q.source,
+                                                  unitRate: q.unitRate,
+                                                  predictedTotal: q.predictedTotal,
+                                                })
+                                              }
+                                              className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border transition cursor-pointer ${badgeCls} ${isSelected ? "ring-2 ring-slate-900" : "hover:border-slate-400"}`}
+                                            >
+                                              <span className={`rounded px-1 py-0.2 font-mono text-[9px] font-bold ${numCls}`}>#{qIdx + 1}</span>
+                                              <span className="font-semibold">{q.vendorName}</span>
+                                              <span className="text-slate-500">({q.source === "NEW" ? "New" : "Old"}: {formatMoney(q.unitRate, "")}/{ic.unit})</span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 text-right font-mono text-slate-700">{chosen ? formatMoney(chosen.unitRate, "") : "—"}</td>
+                                  <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700">{chosen ? formatMoney(chosen.predictedTotal, form.currency || "AED") : "—"}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
                 {editingId ? (
@@ -3113,15 +5997,22 @@ export default function CrmPage() {
                     <div className="border-t border-slate-200 bg-slate-50/70 px-3.5 py-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center text-xs">
                       <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase text-emerald-700">Profit %</span>
-                            <span className="font-mono font-semibold text-emerald-700">{formatMoney(profitAmt, "")}</span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-semibold uppercase text-emerald-700">Profit</span>
+                            <div className="flex items-center gap-1">
+                              <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 text-[9px] font-semibold">
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, profitMode: "PCT" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${(sheet.profitMode || "PCT") === "PCT" ? "bg-emerald-600 text-white" : "text-slate-500"}`}>%</button>
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, profitMode: "VAL" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${sheet.profitMode === "VAL" ? "bg-emerald-600 text-white" : "text-slate-500"}`}>Val</button>
+                              </div>
+                              <span className="font-mono font-semibold text-emerald-700">{formatMoney(profitAmt, "")}</span>
+                            </div>
                           </div>
                           <Input
                             className="mt-1"
                             type="number"
-                            step="0.1"
-                            value={sheet.profitPct ?? 35}
+                            step="0.01"
+                            placeholder={sheet.profitMode === "VAL" ? "Amount" : "%"}
+                            value={sheet.profitPct ?? (sheet.profitMode === "VAL" ? 0 : 35)}
                             onChange={(e) => {
                               const next = [...sheets];
                               next[sIdx] = { ...sheet, profitPct: e.target.value };
@@ -3130,15 +6021,22 @@ export default function CrmPage() {
                           />
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase text-sky-700">Corp. Tax %</span>
-                            <span className="font-mono font-semibold text-sky-700">{formatMoney(taxAmt, "")}</span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-semibold uppercase text-sky-700">Corp. Tax</span>
+                            <div className="flex items-center gap-1">
+                              <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 text-[9px] font-semibold">
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, taxMode: "PCT" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${(sheet.taxMode || "PCT") === "PCT" ? "bg-sky-600 text-white" : "text-slate-500"}`}>%</button>
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, taxMode: "VAL" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${sheet.taxMode === "VAL" ? "bg-sky-600 text-white" : "text-slate-500"}`}>Val</button>
+                              </div>
+                              <span className="font-mono font-semibold text-sky-700">{formatMoney(taxAmt, "")}</span>
+                            </div>
                           </div>
                           <Input
                             className="mt-1"
                             type="number"
-                            step="0.1"
-                            value={sheet.taxPct ?? 9}
+                            step="0.01"
+                            placeholder={sheet.taxMode === "VAL" ? "Amount" : "%"}
+                            value={sheet.taxPct ?? (sheet.taxMode === "VAL" ? 0 : 9)}
                             onChange={(e) => {
                               const next = [...sheets];
                               next[sIdx] = { ...sheet, taxPct: e.target.value };
@@ -3147,14 +6045,21 @@ export default function CrmPage() {
                           />
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase text-rose-600">Commission %</span>
-                            <span className="font-mono font-semibold text-rose-600">{formatMoney(commissionAmt, "")}</span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-semibold uppercase text-rose-600">Commission</span>
+                            <div className="flex items-center gap-1">
+                              <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 text-[9px] font-semibold">
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, commissionMode: "PCT" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${(sheet.commissionMode || "PCT") === "PCT" ? "bg-rose-600 text-white" : "text-slate-500"}`}>%</button>
+                  <button type="button" onClick={() => { const next = [...sheets]; next[sIdx] = { ...sheet, commissionMode: "VAL" }; setSheets(next); }} className={`rounded px-1.5 py-0.5 ${sheet.commissionMode === "VAL" ? "bg-rose-600 text-white" : "text-slate-500"}`}>Val</button>
+                              </div>
+                              <span className="font-mono font-semibold text-rose-600">{formatMoney(commissionAmt, "")}</span>
+                            </div>
                           </div>
                           <Input
                             className="mt-1"
                             type="number"
-                            step="0.1"
+                            step="0.01"
+                            placeholder={sheet.commissionMode === "VAL" ? "Amount" : "%"}
                             value={sheet.commissionPct ?? 0}
                             onChange={(e) => {
                               const next = [...sheets];
@@ -3193,7 +6098,7 @@ export default function CrmPage() {
                   </div>
                 ))}
 
-                <button
+  <button
                   type="button"
                   onClick={() => {
                     const nextIdx = sheets.length + 1;
@@ -3272,7 +6177,8 @@ export default function CrmPage() {
 
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button>
-                <Button type="submit">{editingId ? "Save Changes" : "Submit Estimation"}</Button>
+                <Button variant="secondary" type="button" onClick={() => saveEstimation("DRAFT")}>Save as Draft</Button>
+                <Button type="submit">Completed</Button>
               </div>
             </form>
           );
@@ -3657,6 +6563,61 @@ export default function CrmPage() {
                 </div>
               </div>
 
+              {/* Link Finalized BOR + 3-Vendor Comparison (Auto-Ranked Low → High) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <Field label="Link Finalized BOR (Auto-Loads Requirement Items)" required={!editingId}>
+                    <Select
+                      required={!editingId}
+                      value={form.borId || ""}
+                      onChange={(e) => {
+                        const b = (data.bors || []).find((x: any) => x.id === e.target.value);
+                        if (b) {
+                          setForm((prev) => ({
+                            ...prev,
+                            borId: b.id,
+                            enquiryId: b.enquiryId || prev.enquiryId,
+                            companyName: b.companyName || prev.companyName,
+                            sheets: [
+                              {
+                                code: "EST-1",
+                                scopeTitle: b.projectTitle || prev.scopeSummary || "",
+                                profitPct: 35,
+                                taxPct: 9,
+                                commissionPct: 0,
+                                quoteValue: "",
+                                lines: (b.lines || []).map((l: any) => ({
+                                  head: l.description || "PURCHASE",
+                                  description: l.itemName,
+                                  unit: l.unit || "NOS",
+                                  duration: l.notes || "",
+                                  qty: Number(l.qty || 1),
+                                  unitCost: Number(l.unitPrice || 0),
+                                })),
+                              },
+                            ],
+                          }));
+                        } else {
+                          setForm((prev) => ({ ...prev, borId: "" }));
+                        }
+                      }}
+                    >
+                      <option value="">-- optional: select Finalized BOR --</option>
+                      {(data.bors || [])
+                        .filter((b: any) => b.status === "FINALIZED" || b.id === form.borId)
+                        .map((b: any) => (
+                          <option key={b.id} value={b.id}>{b.borNo} — {b.companyName} ({formatMoney(b.totalAmount || 0, "AED")})</option>
+                        ))}
+                    </Select>
+                  </Field>
+                  {form.borId && (
+                    <div className="pt-4">
+                      <Badge label="Auto-synced with linked BOR" className="bg-emerald-50 text-emerald-700 border-emerald-200" />
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <Field label="Remarks">
                 <Textarea rows={2} value={form.remarks || ""} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Internal notes about this BOQ (procurement strategy, vendor instructions, ...)" />
               </Field>
@@ -3673,23 +6634,128 @@ export default function CrmPage() {
 
       <Modal open={modal === "quotation"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Quotation" : "New Quotation"} maxWidth="max-w-4xl">
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submitForm("quotation", form); }}>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Field label="Company Name" required><Input required value={form.companyName || ""} onChange={(e) => setForm({ ...form, companyName: e.target.value })} /></Field>
-            <Field label="Quotation Format">
-              <Select value={form.formatType || "CONCISE"} onChange={(e) => setForm({ ...form, formatType: e.target.value })}>
-                <option value="CONCISE">Concise (1–2 pages)</option>
-                <option value="DETAILED">Detailed (Multi-page)</option>
-              </Select>
-            </Field>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
             <Field label="Subject" required><Input required value={form.subject || ""} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Commercial offer subject" /></Field>
             <Field label="Project Name"><Input value={form.projectName || ""} onChange={(e) => setForm({ ...form, projectName: e.target.value })} /></Field>
           </div>
           {!editingId && (
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Link Enquiry (Optional)"><Select value={form.enquiryId || ""} onChange={(e) => setForm({ ...form, enquiryId: e.target.value })}><option value="">None</option>{data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}</Select></Field>
-              <Field label="Link Estimation (Optional)"><Select value={form.estimationId || ""} onChange={(e) => setForm({ ...form, estimationId: e.target.value })}><option value="">None</option>{data.estimations.map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Link Enquiry (Optional)"><Select value={form.enquiryId || ""} onChange={(e) => setForm({ ...form, enquiryId: e.target.value })}><option value="">None</option>{data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}</Select></Field>
+                <Field label="Link Estimation (Optional)"><Select value={form.estimationId || ""} onChange={(e) => setForm({ ...form, estimationId: e.target.value })}><option value="">None</option>{data.estimations.map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
+              </div>
+              {(() => {
+                const linkedEst = (data.estimations || []).find((x: any) => x.id === form.estimationId);
+                const vqs: any[] = Array.isArray(linkedEst?.vendorQuotes) ? linkedEst.vendorQuotes.filter((v: any) => v.vendorName && v.vendorName !== "Direct / No Supplier" && v.vendorName !== "Remarks Only") : [];
+                if (!linkedEst || vqs.length === 0) return null;
+                const estLines = linkedEst.lines || [];
+                const buildVendorLines = (vq: any) => {
+                  let parsed: any = {};
+                  try { parsed = JSON.parse(vq?.notes || "{}"); } catch { parsed = {}; }
+                  const itemPrices = parsed?.itemPrices || {};
+                  const picked = estLines
+                    .map((ln: any, idx: number) => {
+                      const p = Number(itemPrices[idx] ?? 0);
+                      if (p <= 0) return null;
+                      const qty = Number(ln.qty || 1) || 1;
+                      return {
+                        description: ln.description,
+                        duration: ln.duration || "",
+                        unit: ln.unit || "LOT",
+                        qty,
+                        unitPrice: Math.round((p / qty) * 100) / 100,
+                      };
+                    })
+                    .filter(Boolean);
+                  return picked.length > 0 ? picked : estLines.map((ln: any) => ({
+                    description: ln.description,
+                    duration: ln.duration || "",
+                    unit: ln.unit || "LOT",
+                    qty: Number(ln.qty || 1),
+                    unitPrice: Number(ln.unitCost || 0),
+                  }));
+                };
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-700">Vendor Quotation Scope:</span>
+                      <Select
+                        className="max-w-xs"
+                        value={form.selectedVendorFilter || ""}
+                        onChange={(e) => {
+                          const vName = e.target.value;
+                          if (!vName) {
+                            updateQuoteLines(estLines.map((ln: any) => ({
+                              description: ln.description,
+                              duration: ln.duration || "",
+                              unit: ln.unit || "LOT",
+                              qty: Number(ln.qty || 1),
+                              unitPrice: Number(ln.unitCost || 0),
+                            })));
+                            setForm((prev) => ({ ...prev, selectedVendorFilter: "", subject: linkedEst.scopeSummary || prev.subject }));
+                            return;
+                          }
+                          const vq = vqs.find((x: any) => x.vendorName === vName);
+                          if (vq) {
+                            const vLines = buildVendorLines(vq);
+                            updateQuoteLines(vLines);
+                            setForm((prev) => ({
+                              ...prev,
+                              selectedVendorFilter: vName,
+                              subject: `${linkedEst.scopeSummary || "Commercial Offer"} — ${vName}`,
+                            }));
+                          }
+                        }}
+                      >
+                        <option value="">All Estimation Items (Combined)</option>
+                        {vqs.map((vq: any) => (
+                          <option key={vq.id || vq.vendorName} value={vq.vendorName}>{vq.vendorName}</option>
+                        ))}
+                      </Select>
+                    </div>
+                    {vqs.length > 1 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            let createdCount = 0;
+                            for (const vq of vqs) {
+                              const vLines = buildVendorLines(vq);
+                              const sub = Math.round(vLines.reduce((s: number, l: any) => s + Number(l.qty || 1) * Number(l.unitPrice || 0), 0) * 100) / 100;
+                              await apiFetch("/api/v1/crm", {
+                                method: "POST",
+                                body: JSON.stringify({
+                                  ...form,
+                                  entity: "quotation",
+                                  subject: `${form.subject || linkedEst.scopeSummary || "Commercial Offer"} — ${vq.vendorName}`,
+                                  lines: vLines,
+                                  subtotal: sub,
+                                }),
+                              });
+                              createdCount += 1;
+                            }
+                            await load();
+                            setModal(null);
+                            setTab("quotations");
+                            setFeedback({ type: "success", text: `Created ${createdCount} separated vendor quotations from ${linkedEst.estNo}` });
+                          } catch (err) {
+                            setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to create vendor quotations" });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Generate Separate Quotations ({vqs.length} Vendors)
+                      </Button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
           <div className="rounded-lg border border-slate-200 p-2.5 space-y-2">
@@ -3742,18 +6808,81 @@ export default function CrmPage() {
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
               onChange={(e) => {
-                const name = e.target.files?.[0]?.name || "";
+                const name = registerFiles(e.target.files);
                 if (name) setForm({ ...form, clientPoUrl: name });
               }}
             />
-            {form.clientPoUrl && <div className="mt-1 text-[11px] text-slate-500">PO File: {form.clientPoUrl}</div>}
+            {form.clientPoUrl && (
+              <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
+  <button type="button" onClick={() => openDocPreview(form.clientPoUrl, "Quotation PO")} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
+                  <Eye className="h-3 w-3" /> Preview PO File: {form.clientPoUrl}
+                </button>
+  <button type="button" aria-label="Cancel PO file" title="Remove attached PO file" onClick={() => setForm({ ...form, clientPoUrl: "" })} className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Inclusions (Scope Includes)"><Textarea rows={2} value={form.scopeIncludes || ""} onChange={(e) => setForm({ ...form, scopeIncludes: e.target.value })} /></Field>
             <Field label="Excludes (Scope Excludes)"><Textarea rows={2} value={form.scopeExcludes || ""} onChange={(e) => setForm({ ...form, scopeExcludes: e.target.value })} /></Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Ref Drawings"><Textarea rows={2} value={form.refDrawings || ""} onChange={(e) => setForm({ ...form, refDrawings: e.target.value })} /></Field>
+            <Field label="Ref Drawings (Attach Only)">
+              {(() => {
+                let drawingDocs: Array<{ name: string; url?: string }> = [];
+                if (form.refDrawings) {
+                  try {
+                    const parsed = JSON.parse(form.refDrawings);
+                    if (Array.isArray(parsed)) drawingDocs = parsed;
+                  } catch {
+                    drawingDocs = String(form.refDrawings).split(",").map((s) => ({ name: s.trim() })).filter((d) => d.name);
+                  }
+                }
+                return (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-2.5">
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.dwg,.png,.jpg,.jpeg,.doc,.docx"
+                      className="w-full text-[11px]"
+                      onChange={async (e) => {
+                        const { docs } = await uploadFilesToServer(e.target.files);
+                        if (docs.length > 0) {
+                          const merged = [...drawingDocs, ...docs];
+                          setForm({ ...form, refDrawings: JSON.stringify(merged) });
+                        }
+                      }}
+                    />
+                    {drawingDocs.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {drawingDocs.map((d, dIdx) => (
+                          <span key={dIdx} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => openDocPreview(d.name, "Ref Drawing", undefined, d.url)}
+                              className="inline-flex items-center gap-1 text-brand-700 hover:underline"
+                            >
+                              <Eye className="h-3 w-3" /> {d.name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = drawingDocs.filter((_, i) => i !== dIdx);
+                                setForm({ ...form, refDrawings: next.length ? JSON.stringify(next) : "" });
+                              }}
+                              className="text-slate-400 hover:text-rose-600"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </Field>
             <Field label="Terms & Conditions"><Textarea rows={2} value={form.termsConditions || ""} onChange={(e) => setForm({ ...form, termsConditions: e.target.value })} /></Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -4042,8 +7171,17 @@ export default function CrmPage() {
           <Field label="PO Number" required><Input required value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
           <Field label="PO Date"><Input type="date" value={poForm.clientPoDate} onChange={(e) => setPoForm({ ...poForm, clientPoDate: e.target.value })} /></Field>
           <Field label="PO Document (PDF / JPG / PNG)">
-            <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { const n = e.target.files?.[0]?.name || ""; if (n) setPoForm({ ...poForm, clientPoUrl: n }); }} />
-            {poForm.clientPoUrl && <div className="mt-1 text-[11px] text-slate-500">Selected: {poForm.clientPoUrl}</div>}
+            <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { const n = registerFiles(e.target.files); if (n) setPoForm({ ...poForm, clientPoUrl: n }); }} />
+            {poForm.clientPoUrl && (
+              <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
+  <button type="button" onClick={() => openDocPreview(poForm.clientPoUrl, `PO — ${poModalQuote?.quoteNo || ""}`)} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
+                  <Eye className="h-3 w-3" /> Preview: {poForm.clientPoUrl}
+                </button>
+  <button type="button" aria-label="Cancel PO file" title="Remove attached PO file" onClick={() => setPoForm({ ...poForm, clientPoUrl: "" })} className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
           </Field>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoModalQuote(null)}>Cancel</Button>
@@ -4094,22 +7232,21 @@ export default function CrmPage() {
                   entity: "inspection_update",
                   id: addReportInsp.id,
                   actualDate: addReportForm.actualDate,
-                  status: addReportForm.status,
+                  status: "COMPLETED",
                   findings: addReportForm.findings,
                   measurements: addReportForm.measurements,
                   siteConditions: addReportForm.siteConditions,
                   requirements: addReportForm.requirements,
-                  voiceNotesTranscript: addReportForm.voiceNotesTranscript,
+                  voiceNotesTranscript: addReportForm.voiceTranscriptEn || addReportForm.voiceNotesTranscript,
+                  voiceNoteUrl: addReportForm.voiceNoteUrl || undefined,
+                  voiceNoteLang: addReportForm.voiceNoteLang || "en",
+                  voiceTranscriptNative: addReportForm.voiceTranscriptNative || undefined,
+                  voiceTranscriptEn: addReportForm.voiceTranscriptEn || undefined,
                   attachmentNames: combinedAttachments || undefined,
-                  reportPdfName: addReportForm.reportPdfName || undefined,
                 },
-                addReportForm.status === "VERIFIED" ? "Inspection report saved & moved to Estimation" : "Inspection report saved",
+                "Inspection details saved — click Verify to proceed",
               );
-              const enqId = addReportInsp.enquiryId;
               setAddReportInsp(null);
-              if (addReportForm.status === "VERIFIED" && res?.ok) {
-                continueToEstimation(enqId, res.estimation);
-              }
             }}
           >
             <div className="grid grid-cols-3 gap-3 rounded-lg border border-sky-200 bg-sky-50/70 p-3">
@@ -4120,50 +7257,129 @@ export default function CrmPage() {
 
             <div className="space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Visit Details</div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Actual Inspection Date" required><Input type="date" required value={addReportForm.actualDate} onChange={(e) => setAddReportForm({ ...addReportForm, actualDate: e.target.value })} /></Field>
-                <Field label="Status">
-                  <Select value={addReportForm.status} onChange={(e) => setAddReportForm({ ...addReportForm, status: e.target.value })}>
-                    <option value="AUTO">(Auto from uploads)</option>
-                    <option value="SCHEDULED">Scheduled</option>
-                    <option value="IN_PROGRESS">In Progress</option>
-                    <option value="REPORT_CREATED">Report Created</option>
-                    <option value="COMPLETED">Completed</option>
-                    <option value="VERIFIED">Verified - Ready for Estimation</option>
-                    <option value="REWORK_REQUIRED">Rework Required</option>
-                    <option value="CANCELLED">Cancelled</option>
-                  </Select>
-                </Field>
-              </div>
+              <Field label="Actual Inspection Date" required><Input type="date" required value={addReportForm.actualDate} onChange={(e) => setAddReportForm({ ...addReportForm, actualDate: e.target.value })} /></Field>
             </div>
 
             <div className="space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Findings</div>
               <Field label="Final Scope of Work" required><Textarea rows={3} required value={addReportForm.findings} onChange={(e) => setAddReportForm({ ...addReportForm, findings: e.target.value })} placeholder="Describe final confirmed site scope..." /></Field>
-              <Field label="Measurements"><Textarea rows={2} value={addReportForm.measurements} onChange={(e) => setAddReportForm({ ...addReportForm, measurements: e.target.value })} placeholder="e.g. tank dia 1.5m x 2.0m, roof slab 4 x 6m, etc." /></Field>
+              <Field label="Measurements" required><Textarea rows={2} required value={addReportForm.measurements} onChange={(e) => setAddReportForm({ ...addReportForm, measurements: e.target.value })} placeholder="e.g. tank dia 1.5m x 2.0m, roof slab 4 x 6m, etc." /></Field>
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Site Conditions"><Textarea rows={2} value={addReportForm.siteConditions} onChange={(e) => setAddReportForm({ ...addReportForm, siteConditions: e.target.value })} placeholder="Access, parking, power, water, noise constraints" /></Field>
-                <Field label="Requirements"><Textarea rows={2} value={addReportForm.requirements} onChange={(e) => setAddReportForm({ ...addReportForm, requirements: e.target.value })} placeholder="Permits, scaffolding, crane, special tools, PPE" /></Field>
+                <Field label="Site Conditions" required><Textarea rows={2} required value={addReportForm.siteConditions} onChange={(e) => setAddReportForm({ ...addReportForm, siteConditions: e.target.value })} placeholder="Access, parking, power, water, noise constraints" /></Field>
+                <Field label="Requirements" required><Textarea rows={2} required value={addReportForm.requirements} onChange={(e) => setAddReportForm({ ...addReportForm, requirements: e.target.value })} placeholder="Permits, scaffolding, crane, special tools, PPE" /></Field>
               </div>
-              <Field label="Voice Note Transcript (English)"><Textarea rows={2} value={addReportForm.voiceNotesTranscript} onChange={(e) => setAddReportForm({ ...addReportForm, voiceNotesTranscript: e.target.value })} /></Field>
+              <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+                  Voice Note &amp; Multi-Language Translation (Tamil, Malayalam, Telugu, Hindi, Arabic, Urdu → English)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                  <Field label="Voice / Speech Language">
+                    <Select
+                      value={addReportForm.voiceNoteLang}
+                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceNoteLang: e.target.value })}
+                    >
+                      {VOICE_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>{l.label}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isRecordingVoice ? "danger" : "secondary"}
+                      onClick={toggleVoiceRecording}
+                    >
+                      {isRecordingVoice ? <><Square className="h-3.5 w-3.5" /> Stop Recording</> : <><Mic className="h-3.5 w-3.5" /> Record Voice Note</>}
+                    </Button>
+                  </div>
+                  <Field label="Or Upload Audio Note">
+                    <Input
+                      type="file"
+                      accept=".webm,.mp3,.wav,.m4a,.ogg,audio/*"
+                      onChange={async (e) => {
+                        const { docs } = await uploadFilesToServer(e.target.files);
+                        if (docs[0]?.url) setAddReportForm({ ...addReportForm, voiceNoteUrl: docs[0].url });
+                      }}
+                    />
+                  </Field>
+                </div>
+                {addReportForm.voiceNoteUrl && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <audio controls src={addReportForm.voiceNoteUrl} className="h-8 flex-1" />
+      <button type="button" onClick={() => setAddReportForm({ ...addReportForm, voiceNoteUrl: "" })} className="rounded p-1 text-slate-400 hover:text-rose-600" title="Remove voice note">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Field label="Native Transcript / Notes">
+                    <Textarea
+                      rows={2}
+                      value={addReportForm.voiceTranscriptNative}
+                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceTranscriptNative: e.target.value })}
+                      placeholder="Speak or type in Tamil, Malayalam, Telugu, Hindi, Arabic, Urdu..."
+                    />
+                  </Field>
+                  <Field label="English Translation (Auto / Editable)">
+                    <Textarea
+                      rows={2}
+                      value={addReportForm.voiceTranscriptEn}
+                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceTranscriptEn: e.target.value, voiceNotesTranscript: e.target.value })}
+                      placeholder="Translated English text appears here..."
+                    />
+                  </Field>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={translatingVoice || !addReportForm.voiceTranscriptNative.trim()}
+                    onClick={() => translateVoiceText(addReportForm.voiceTranscriptNative, addReportForm.voiceNoteLang)}
+                  >
+                    <Languages className="h-3.5 w-3.5" /> {translatingVoice ? "Translating..." : "Translate Native → English"}
+                  </Button>
+                </div>
+              </div>
             </div>
 
             <div className="space-y-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Photos & Documents</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Site Photos &amp; Drawings (Report file uploaded in Report Creation panel)</div>
               <Field label="Site Photos (JPG / PNG / GIF — Multiple files allowed)">
-                <Input type="file" multiple accept=".jpg,.jpeg,.png,.gif" onChange={(e) => { const n = Array.from(e.target.files || []).map((f) => f.name).join(", "); if (n) setAddReportForm({ ...addReportForm, sitePhotos: n }); }} />
-                {addReportForm.sitePhotos && <div className="mt-1 text-[11px] text-slate-500">Photos: {addReportForm.sitePhotos}</div>}
+                <Input type="file" multiple accept=".jpg,.jpeg,.png,.gif" onChange={(e) => { const n = registerFiles(e.target.files); if (n) setAddReportForm({ ...addReportForm, sitePhotos: n }); }} />
+                {addReportForm.sitePhotos && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                    {addReportForm.sitePhotos.split(",").map((n: string) => (
+                      <span key={n} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+          <button type="button" onClick={() => openDocPreview(n, "Site Photos")} className="inline-flex items-center gap-1 hover:text-brand-700">
+                          <Eye className="h-3 w-3" /> {n.trim()}
+                        </button>
+          <button type="button" aria-label={`Cancel ${n.trim()}`} title="Remove attached photo" onClick={() => setAddReportForm({ ...addReportForm, sitePhotos: removeAttachedFile(addReportForm.sitePhotos, n) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </Field>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Inspection Report File (PDF / DOC / DOCX)">
-                  <Input type="file" accept=".pdf,.doc,.docx" onChange={(e) => { const n = e.target.files?.[0]?.name || ""; if (n) setAddReportForm({ ...addReportForm, reportPdfName: n }); }} />
-                  {addReportForm.reportPdfName && <div className="mt-1 text-[11px] text-emerald-700">Report: {addReportForm.reportPdfName}</div>}
-                </Field>
-                <Field label="Layout Drawings (DWG / PDF / JPG / PNG)">
-                  <Input type="file" multiple accept=".dwg,.pdf,.jpg,.jpeg,.png" onChange={(e) => { const n = Array.from(e.target.files || []).map((f) => f.name).join(", "); if (n) setAddReportForm({ ...addReportForm, layoutDrawings: n }); }} />
-                  {addReportForm.layoutDrawings && <div className="mt-1 text-[11px] text-slate-500">Drawings: {addReportForm.layoutDrawings}</div>}
-                </Field>
-              </div>
+              <Field label="Layout Drawings (DWG / PDF / JPG / PNG)">
+                <Input type="file" multiple accept=".dwg,.pdf,.jpg,.jpeg,.png" onChange={(e) => { const n = registerFiles(e.target.files); if (n) setAddReportForm({ ...addReportForm, layoutDrawings: n }); }} />
+                {addReportForm.layoutDrawings && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
+                    {addReportForm.layoutDrawings.split(",").map((n: string) => (
+                      <span key={n} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+          <button type="button" onClick={() => openDocPreview(n, "Layout Drawings")} className="inline-flex items-center gap-1 hover:text-brand-700">
+                          <Eye className="h-3 w-3" /> {n.trim()}
+                        </button>
+          <button type="button" aria-label={`Cancel ${n.trim()}`} title="Remove attached drawing" onClick={() => setAddReportForm({ ...addReportForm, layoutDrawings: removeAttachedFile(addReportForm.layoutDrawings, n) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </Field>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -4208,22 +7424,292 @@ export default function CrmPage() {
                 <div className="pt-2 border-t border-slate-100"><div className="font-semibold text-slate-700">Site Photos & Attachments</div><p className="text-slate-600">{reportDocInsp.attachmentNames}</p></div>
               )}
             </div>
+            {canEdit && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <Field label="Upload Report File (PDF / DOC / DOCX)">
+                  <Input
+                    type="file"
+                    accept=".pdf,.doc,.docx"
+                    onChange={(e) => {
+                      const fileName = registerFiles(e.target.files);
+                      if (fileName) setReportDocInsp({ ...reportDocInsp, uploadedReportName: fileName });
+                    }}
+                  />
+                </Field>
+                {(reportDocInsp.uploadedReportName || reportDocInsp.reportPdfName) && (
+                  <div className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px]">
+      <button
+                      type="button"
+                      onClick={() => openDocPreview(reportDocInsp.uploadedReportName || reportDocInsp.reportPdfName, `Site Inspection · ${reportDocInsp.enquiry?.inquiryNo || ""}`, reportDocInsp.findings)}
+                      className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Preview Selected Report: {reportDocInsp.uploadedReportName || reportDocInsp.reportPdfName}
+                    </button>
+      <button
+                      type="button"
+                      aria-label="Cancel attached report"
+                      title="Remove attached report"
+                      onClick={() => setReportDocInsp({ ...reportDocInsp, uploadedReportName: "", reportPdfName: "" })}
+                      className="rounded p-0.5 text-emerald-600 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" type="button" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /> Print / Save PDF</Button>
               {canEdit && (
                 <Button
                   type="button"
                   onClick={async () => {
-                    await patch({ entity: "inspection_report_send", id: reportDocInsp.id, reportPdfName: `${reportDocInsp.enquiry?.inquiryNo || "inspection"}-report.pdf` }, "Report generated & submitted to client");
+                    const fileName =
+                      reportDocInsp.uploadedReportName ||
+                      reportDocInsp.reportPdfName ||
+                      `${reportDocInsp.enquiry?.inquiryNo || "inspection"}-report.pdf`;
+                    await patch(
+                      { entity: "inspection_report_send", id: reportDocInsp.id, reportPdfName: fileName },
+                      `Report (${fileName}) uploaded & sent`,
+                    );
                     setReportDocInsp(null);
                   }}
                 >
-                  <Send className="h-3.5 w-3.5" /> Submit as Report
+                  <Send className="h-3.5 w-3.5" /> Send as Report
                 </Button>
               )}
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* QUOTATION TEMPLATE EDITOR MODAL (SINGLE UNIFIED A4 TEMPLATE) */}
+      <Modal
+        open={quoteTemplatesOpen}
+        onClose={() => { setQuoteTemplatesOpen(false); setEditingTemplate(null); }}
+        title="Edit Quotation Template (A4 Branding & Defaults)"
+        maxWidth="max-w-4xl"
+        zIndexClass="z-[70]"
+      >
+        <div className="space-y-4 text-xs">
+          {editingTemplate && (
+            <form
+              className="space-y-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await patch(
+                  {
+                    entity: "quote_template",
+                    id: editingTemplate.id,
+                    formatType: editingTemplate.formatType || "OVERVIEW",
+                    title: editingTemplate.title,
+                    headerNote: editingTemplate.headerNote,
+                    scopeIncludes: editingTemplate.scopeIncludes,
+                    scopeExcludes: editingTemplate.scopeExcludes,
+                    paymentTerms: editingTemplate.paymentTerms,
+                    deliveryAssumptions: editingTemplate.deliveryAssumptions,
+                    termsConditions: editingTemplate.termsConditions,
+                    headerImageUrl: editingTemplate.headerImageUrl || "",
+                    headerAspectRatio: editingTemplate.headerAspectRatio || "21:4",
+                    footerImageUrl: editingTemplate.footerImageUrl || "",
+                    footerAspectRatio: editingTemplate.footerAspectRatio || "21:2",
+                    watermarkImageUrl: editingTemplate.watermarkImageUrl || "",
+                    watermarkText: editingTemplate.watermarkText || "",
+                    watermarkOpacity: Number(editingTemplate.watermarkOpacity ?? 0.1),
+                    pageTheme: editingTemplate.pageTheme || "LIGHT",
+                  },
+                  "Quotation template updated",
+                );
+                setQuoteTemplatesOpen(false);
+                setEditingTemplate(null);
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Customize the A4 header/footer images, watermark, page color, and default terms applied to all quotations.</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={async () => {
+                    await patch({ entity: "quote_template", id: editingTemplate.id, formatType: editingTemplate.formatType || "OVERVIEW", resetDefault: true }, "Quotation template reset to default");
+                    setQuoteTemplatesOpen(false);
+                    setEditingTemplate(null);
+                  }}
+                >
+                  Reset to Default
+                </Button>
+              </div>
+              <Field label="Template Title" required>
+                <Input required value={editingTemplate.title || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, title: e.target.value })} />
+              </Field>
+              <Field label="Header Note">
+                <Input value={editingTemplate.headerNote || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, headerNote: e.target.value })} />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Default Scope Includes">
+                  <Textarea rows={3} value={editingTemplate.scopeIncludes || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, scopeIncludes: e.target.value })} />
+                </Field>
+                <Field label="Default Scope Excludes">
+                  <Textarea rows={3} value={editingTemplate.scopeExcludes || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, scopeExcludes: e.target.value })} />
+                </Field>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Default Payment Terms">
+                  <Input value={editingTemplate.paymentTerms || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, paymentTerms: e.target.value })} />
+                </Field>
+                <Field label="Default Delivery / Assumptions">
+                  <Input value={editingTemplate.deliveryAssumptions || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, deliveryAssumptions: e.target.value })} />
+                </Field>
+              </div>
+              <Field label="Default Terms & Conditions">
+                <Textarea rows={4} value={editingTemplate.termsConditions || ""} onChange={(e) => setEditingTemplate({ ...editingTemplate, termsConditions: e.target.value })} />
+              </Field>
+
+              {/* A4 Visual Branding: Header/Footer Images, Aspect Ratio, Watermark Transparency, Page Color Light -> Dark */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                <div className="font-semibold uppercase text-slate-600">A4 Print Branding &amp; Layout (210mm × 297mm Fixed · Repeats on Page 2+)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Company Header Image</span>
+                      <Select
+                        className="w-40"
+                        value={editingTemplate.headerAspectRatio || "21:4"}
+                        onChange={(e) => setEditingTemplate({ ...editingTemplate, headerAspectRatio: e.target.value })}
+                      >
+                        <option value="21:4">21:4 (2480×472 px)</option>
+                        <option value="16:3">16:3 (2480×465 px)</option>
+                        <option value="8:1">8:1 (2480×310 px)</option>
+                        <option value="auto">Auto Aspect</option>
+                      </Select>
+                    </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="w-full text-[11px]"
+                      onChange={async (e) => {
+                        const { docs } = await uploadFilesToServer(e.target.files);
+                        if (docs[0]?.url) setEditingTemplate({ ...editingTemplate, headerImageUrl: docs[0].url });
+                      }}
+                    />
+                    {editingTemplate.headerImageUrl && (
+                      <div className="space-y-1">
+                        <img
+                          src={editingTemplate.headerImageUrl}
+                          alt="Header preview"
+                          className="w-full max-h-16 rounded border border-slate-200 object-cover"
+                          onLoad={(e) => {
+                            const img = e.currentTarget;
+                            img.title = `${img.naturalWidth} × ${img.naturalHeight} px`;
+                          }}
+                        />
+                        <div className="flex items-center justify-between text-[10px] text-slate-500">
+                          <span>Ratio: {editingTemplate.headerAspectRatio || "21:4"}</span>
+                          <button type="button" className="text-rose-600 hover:underline" onClick={() => setEditingTemplate({ ...editingTemplate, headerImageUrl: "" })}>Remove</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Company Footer Image</span>
+                      <Select
+                        className="w-40"
+                        value={editingTemplate.footerAspectRatio || "21:2"}
+                        onChange={(e) => setEditingTemplate({ ...editingTemplate, footerAspectRatio: e.target.value })}
+                      >
+                        <option value="21:2">21:2 (2480×236 px)</option>
+                        <option value="16:2">16:2 (2480×310 px)</option>
+                        <option value="auto">Auto Aspect</option>
+                      </Select>
+                    </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="w-full text-[11px]"
+                      onChange={async (e) => {
+                        const { docs } = await uploadFilesToServer(e.target.files);
+                        if (docs[0]?.url) setEditingTemplate({ ...editingTemplate, footerImageUrl: docs[0].url });
+                      }}
+                    />
+                    {editingTemplate.footerImageUrl && (
+                      <div className="space-y-1">
+                        <img
+                          src={editingTemplate.footerImageUrl}
+                          alt="Footer preview"
+                          className="w-full max-h-14 rounded border border-slate-200 object-cover"
+                        />
+                        <div className="flex items-center justify-between text-[10px] text-slate-500">
+                          <span>Ratio: {editingTemplate.footerAspectRatio || "21:2"}</span>
+                          <button type="button" className="text-rose-600 hover:underline" onClick={() => setEditingTemplate({ ...editingTemplate, footerImageUrl: "" })}>Remove</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                    <span className="font-semibold text-slate-700 block">Background Watermark &amp; Transparency ({Math.round(Number(editingTemplate.watermarkOpacity ?? 0.1) * 100)}%)</span>
+                    <Input
+                      placeholder="Watermark text (e.g. CONFIDENTIAL) or upload image below"
+                      value={editingTemplate.watermarkText || ""}
+                      onChange={(e) => setEditingTemplate({ ...editingTemplate, watermarkText: e.target.value })}
+                    />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="w-full text-[11px]"
+                      onChange={async (e) => {
+                        const { docs } = await uploadFilesToServer(e.target.files);
+                        if (docs[0]?.url) setEditingTemplate({ ...editingTemplate, watermarkImageUrl: docs[0].url });
+                      }}
+                    />
+                    <input
+                      type="range"
+                      min="0.03"
+                      max="0.5"
+                      step="0.01"
+                      value={editingTemplate.watermarkOpacity ?? 0.1}
+                      onChange={(e) => setEditingTemplate({ ...editingTemplate, watermarkOpacity: Number(e.target.value) })}
+                      className="w-full accent-brand-600"
+                    />
+                    {editingTemplate.watermarkImageUrl && (
+                      <button type="button" className="text-[10px] text-rose-600 hover:underline" onClick={() => setEditingTemplate({ ...editingTemplate, watermarkImageUrl: "" })}>
+                        Remove Watermark Image
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                    <span className="font-semibold text-slate-700 block">Page Color (Light → Dark)</span>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      {[
+                        { id: "LIGHT", label: "White (Light)", swatch: "bg-white border-slate-300 text-slate-900" },
+                        { id: "WARM", label: "Warm Ivory", swatch: "bg-[#FAF8F5] border-amber-200 text-slate-900" },
+                        { id: "SLATE", label: "Cool Slate", swatch: "bg-slate-100 border-slate-300 text-slate-900" },
+                        { id: "DARK", label: "Executive Dark", swatch: "bg-slate-900 border-slate-700 text-white" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setEditingTemplate({ ...editingTemplate, pageTheme: opt.id })}
+                          className={`rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition ${opt.swatch} ${(editingTemplate.pageTheme || "LIGHT") === opt.id ? "ring-2 ring-brand-600" : ""}`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="secondary" onClick={() => setEditingTemplate(null)}>Cancel</Button>
+                <Button type="submit">Save Template</Button>
+              </div>
+            </form>
+          )}
+        </div>
       </Modal>
 
       {/* RENUMBER ESTIMATION MODAL */}
@@ -4245,6 +7731,242 @@ export default function CrmPage() {
             <Button type="submit">Save Number</Button>
           </div>
         </form>
+      </Modal>
+
+      {/* DOCUMENT PREVIEW MODAL */}
+      <Modal
+        open={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        title={`Document Preview — ${previewDoc?.name || ""}`}
+        maxWidth="max-w-4xl"
+        zIndexClass="z-[80]"
+      >
+        {previewDoc && (() => {
+          const lower = previewDoc.name.toLowerCase();
+          const isImg = previewDoc.mime?.startsWith("image/") || /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(lower);
+          const isPdf = previewDoc.mime === "application/pdf" || /\.pdf$/i.test(lower);
+          return (
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <div>
+                  <span className="font-semibold text-slate-800">{previewDoc.name}</span>
+                  <span className="ml-2 text-slate-500">· Source: {previewDoc.source}</span>
+                </div>
+                {previewDoc.url && (
+                  <a
+                    href={previewDoc.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-brand-700 hover:bg-brand-50"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Open / Download
+                  </a>
+                )}
+              </div>
+              {previewDoc.url ? (
+                isImg ? (
+                  <div className="flex justify-center rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <img src={previewDoc.url} alt={previewDoc.name} className="max-h-[65vh] w-auto rounded-lg object-contain" />
+                  </div>
+                ) : isPdf ? (
+                  <iframe src={previewDoc.url} title={previewDoc.name} className="h-[68vh] w-full rounded-xl border border-slate-200 bg-white" />
+                ) : (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center space-y-2">
+                    <FileText className="mx-auto h-10 w-10 text-brand-600" />
+                    <p className="font-semibold text-slate-800">{previewDoc.name}</p>
+                    <p className="text-slate-500">Browser inline preview is not available for this file format. Use Open / Download above.</p>
+                  </div>
+                )
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-3">
+                  <FileText className="mx-auto h-10 w-10 text-slate-400" />
+                  <div>
+                    <p className="font-semibold text-slate-800">{previewDoc.name}</p>
+                    <p className="mt-1 text-slate-500">
+                      This record stores the file reference name. Select the local file below to preview it immediately:
+                    </p>
+                    {previewDoc.details && (
+                      <p className="mt-2 rounded bg-white border border-slate-200 p-2 text-left text-[11px] text-slate-600">
+                        <strong className="text-slate-700">Record Context:</strong> {previewDoc.details}
+                      </p>
+                    )}
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100">
+                    <Upload className="h-3.5 w-3.5" /> Load File to Preview
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const url = URL.createObjectURL(f);
+                        setFileObjectUrls((prev) => ({ ...prev, [previewDoc.name]: { url, mime: f.type || "" } }));
+                        setPreviewDoc({ ...previewDoc, url, mime: f.type || "" });
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* VERIFY ESTIMATION & AUTO-GENERATED QUOTATION PREVIEW MODAL */}
+      <Modal
+        open={Boolean(verifyEstPreview)}
+        onClose={() => setVerifyEstPreview(null)}
+        title={`Verify Estimation & Quotation Preview — ${verifyEstPreview?.estNo || ""}`}
+        maxWidth="max-w-5xl"
+      >
+        {verifyEstPreview && (() => {
+          const est = verifyEstPreview;
+          const sels = parseEstSelections(est);
+          const estLines: any[] = Array.isArray(est.lines) ? est.lines : [];
+
+          const overallItems = estLines.map((ln: any, idx: number) => {
+            const sel = sels[String(idx)];
+            const qty = Number(ln.qty || 1) || 1;
+            const unitRate = sel?.unitRate && Number(sel.unitRate) > 0 ? Math.round(Number(sel.unitRate) * 100) / 100 : Math.round(Number(ln.unitCost || 0) * 100) / 100;
+            const total = Math.round(qty * unitRate * 100) / 100;
+            return {
+              idx,
+              description: ln.description,
+              vendorName: sel?.vendorName ? String(sel.vendorName).trim() : "",
+              duration: ln.duration || "—",
+              unit: ln.unit || "LOT",
+              qty,
+              unitRate,
+              total,
+            };
+          });
+
+          const vendorGroupMap = new Map<string, typeof overallItems>();
+          overallItems.forEach((it) => {
+            if (!it.vendorName) return;
+            if (!vendorGroupMap.has(it.vendorName)) vendorGroupMap.set(it.vendorName, []);
+            vendorGroupMap.get(it.vendorName)!.push(it);
+          });
+          const vendorGroups = Array.from(vendorGroupMap.entries());
+
+          const overallSubtotal = overallItems.length > 0
+            ? Math.round(overallItems.reduce((s, it) => s + it.total, 0) * 100) / 100
+            : Number(est.proposedQuoteValue || est.grandTotal || 0);
+          const overallVat = Math.round(overallSubtotal * 0.05 * 100) / 100;
+          const overallGrand = Math.round((overallSubtotal + overallVat) * 100) / 100;
+
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+                <div>
+                  <div className="font-mono font-bold text-brand-700">{est.estNo} · {est.companyName}</div>
+                  <div className="text-slate-600">{est.scopeSummary || "Commercial Proposal"}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full border border-brand-200 bg-brand-50 px-2.5 py-1 font-semibold text-brand-800">
+                    1 Overall + {vendorGroups.length} Vendor Quotation(s) will be created
+                  </span>
+                </div>
+              </div>
+
+              {/* 1. Overall Quotation Preview */}
+              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3.5 py-2.5">
+                  <span className="font-bold text-slate-900">Overall Quotation Preview ({overallItems.length} Items)</span>
+                  <span className="font-mono font-bold text-brand-700">
+                    Subtotal: {formatMoney(overallSubtotal, est.currency || "AED")} · VAT 5%: {formatMoney(overallVat, "")} · Grand Total: {formatMoney(overallGrand, est.currency || "AED")}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                        <th className="py-1.5 px-3">#</th>
+                        <th className="py-1.5 px-3">Item Description</th>
+                        <th className="py-1.5 px-3">Chosen Vendor</th>
+                        <th className="py-1.5 px-3">Duration</th>
+                        <th className="py-1.5 px-3">Qty · Unit</th>
+                        <th className="py-1.5 px-3 text-right">Unit Rate</th>
+                        <th className="py-1.5 px-3 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {overallItems.map((it) => (
+                        <tr key={it.idx}>
+                          <td className="py-1.5 px-3 text-slate-400">{it.idx + 1}</td>
+                          <td className="py-1.5 px-3 font-semibold text-slate-900">{it.description}</td>
+                          <td className="py-1.5 px-3">
+                            {it.vendorName ? (
+                              <span className="inline-block rounded bg-brand-50 border border-brand-200 px-2 py-0.5 text-[10px] font-semibold text-brand-800">{it.vendorName}</span>
+                            ) : (
+                              <span className="text-slate-400">Manual / Estimation Rate</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-3 text-slate-600">{it.duration}</td>
+                          <td className="py-1.5 px-3 text-slate-600">{it.qty} {it.unit}</td>
+                          <td className="py-1.5 px-3 text-right font-mono">{formatMoney(it.unitRate, "")}</td>
+                          <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-900">{formatMoney(it.total, "")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 2. Separate Vendor Quotation Previews */}
+              {vendorGroups.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="font-semibold uppercase text-slate-500">Vendor-Separated Quotations Preview ({vendorGroups.length})</div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {vendorGroups.map(([vName, vItems]) => {
+                      const vSub = Math.round(vItems.reduce((s, it) => s + it.total, 0) * 100) / 100;
+                      const vVat = Math.round(vSub * 0.05 * 100) / 100;
+                      const vGrand = Math.round((vSub + vVat) * 100) / 100;
+                      return (
+                        <div key={vName} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                          <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                            <span className="font-bold text-slate-900">{vName}</span>
+                            <span className="font-mono font-bold text-brand-700">{formatMoney(vGrand, est.currency || "AED")}</span>
+                          </div>
+                          <div className="space-y-1">
+                            {vItems.map((it) => (
+                              <div key={it.idx} className="flex items-center justify-between text-[11px] text-slate-700">
+                                <span className="truncate pr-2">{it.description} ({it.qty} {it.unit})</span>
+                                <span className="font-mono font-semibold whitespace-nowrap">{formatMoney(it.total, "")}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="border-t border-slate-100 pt-1 text-[10px] text-slate-500 flex justify-between">
+                            <span>Subtotal: {formatMoney(vSub, "")}</span>
+                            <span>VAT (5%): {formatMoney(vVat, "")}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                <Button type="button" variant="secondary" size="sm" onClick={() => setVerifyEstPreview(null)}>Cancel</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={async () => {
+                    const res = await patch({ entity: "estimation", id: est.id, action: "FINALIZE" }, `${est.estNo} verified — quotations generated`);
+                    if (res) {
+                      setVerifyEstPreview(null);
+                      setTab("quotations");
+                    }
+                  }}
+                >
+                  <Check className="h-3.5 w-3.5" /> Confirm Verify &amp; Generate Quotations
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       <ConfirmDialog

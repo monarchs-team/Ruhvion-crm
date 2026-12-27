@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { Eye, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 type TabId = "projects" | "work_orders" | "drawings" | "tasks";
@@ -83,7 +83,7 @@ export default function ProjectsPage() {
     }
   }
 
-  if (!data) return <div className="p-8 text-center text-sm text-slate-500">Loading Projects & Operations...</div>;
+  if (!data) return <PageRecordsSkeleton kpiCount={4} tabsCount={4} rows={7} columns={6} />;
 
   return (
     <div className="space-y-5">

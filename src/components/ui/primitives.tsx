@@ -168,12 +168,14 @@ export function Modal({
   title,
   children,
   maxWidth = "max-w-2xl",
+  zIndexClass = "z-50",
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
   maxWidth?: string;
+  zIndexClass?: string;
 }) {
   React.useEffect(() => {
     if (!open) return;
@@ -187,7 +189,7 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm"
+      className={`fixed inset-0 ${zIndexClass} !m-0 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm`}
       onClick={onClose}
     >
       <div
@@ -344,6 +346,136 @@ export function AlertBanner({
       <button type="button" aria-label="Dismiss message" onClick={onClose} className="rounded-full p-1 hover:bg-black/5">
         <X className="h-3.5 w-3.5" />
       </button>
+    </div>
+  );
+}
+
+export function Skeleton({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "animate-pulse rounded-xl bg-stone-200/75 dark:bg-zinc-800/80",
+        className,
+      )}
+    />
+  );
+}
+
+export function TableRecordsSkeleton({
+  rows = 7,
+  columns = 6,
+}: {
+  rows?: number;
+  columns?: number;
+}) {
+  return (
+    <Card className="p-4 overflow-hidden">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Skeleton className="h-4 w-48" />
+        <Skeleton className="h-8 w-36 rounded-xl" />
+      </div>
+      <div className="space-y-2.5">
+        <div
+          className="grid gap-3 border-b border-stone-200/80 pb-2.5 dark:border-zinc-800"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {Array.from({ length: columns }).map((_, c) => (
+            <Skeleton key={c} className="h-3 w-3/4" />
+          ))}
+        </div>
+        {Array.from({ length: rows }).map((_, r) => (
+          <div
+            key={r}
+            className="grid items-center gap-3 border-b border-stone-100 py-2.5 last:border-none dark:border-zinc-800/60"
+            style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: columns }).map((_, c) => (
+              <Skeleton
+                key={c}
+                className={cn(
+                  "h-3.5",
+                  c === 0 ? "w-20" : c === columns - 1 ? "w-16 justify-self-end" : "w-full",
+                )}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function PageRecordsSkeleton({
+  kpiCount = 4,
+  pipelineSteps = 0,
+  tabsCount = 0,
+  rows = 7,
+  columns = 6,
+}: {
+  kpiCount?: number;
+  pipelineSteps?: number;
+  tabsCount?: number;
+  rows?: number;
+  columns?: number;
+}) {
+  return (
+    <div className="space-y-5" aria-busy="true" aria-label="Loading section">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-52" />
+          <Skeleton className="h-3.5 w-80 max-w-full" />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Skeleton className="h-8 w-24 rounded-full" />
+          <Skeleton className="h-8 w-24 rounded-full" />
+          <Skeleton className="h-8 w-28 rounded-full" />
+        </div>
+      </div>
+
+      {pipelineSteps > 0 && (
+        <Card className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-3.5 w-36" />
+            <Skeleton className="h-3 w-28" />
+          </div>
+          <div
+            className="grid gap-2"
+            style={{ gridTemplateColumns: `repeat(${Math.min(pipelineSteps, 7)}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: pipelineSteps }).map((_, i) => (
+              <div key={i} className="rounded-xl border border-stone-200/80 p-3 space-y-2 dark:border-zinc-800">
+                <Skeleton className="h-3 w-16" />
+                <Skeleton className="h-6 w-10" />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {kpiCount > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: kpiCount }).map((_, i) => (
+            <Card key={i} className="p-4 space-y-2.5">
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-7 w-28" />
+              <Skeleton className="h-3 w-20" />
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {(tabsCount > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5 rounded-2xl border border-stone-200/80 bg-white/70 p-1 dark:border-zinc-800 dark:bg-zinc-900/70">
+            {Array.from({ length: tabsCount }).map((_, i) => (
+              <Skeleton key={i} className="h-7 w-24 rounded-xl" />
+            ))}
+          </div>
+          <Skeleton className="h-9 w-64 rounded-xl" />
+        </div>
+      )}
+
+      <TableRecordsSkeleton rows={rows} columns={columns} />
     </div>
   );
 }

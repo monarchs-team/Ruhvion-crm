@@ -2,6 +2,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "@/lib/prisma";
 import { nextDocNumber } from "@/lib/auth";
+import { buildSafeObjectKey, getHybridStorage, validateUploadFile } from "@/lib/hybrid/storage";
 
 export interface EnquiryFieldCheck {
   companyName?: string | null;
@@ -200,7 +201,60 @@ export async function syncLeadsFromImap(companyId: string): Promise<{ imported: 
         }
 
         const subject = parsed.subject || "(No subject)";
-        const attachmentNames = parsed.attachments?.map((a) => a.filename).filter(Boolean).join(", ") || null;
+        const storage = getHybridStorage();
+        const storedDocs: { name: string; url: string; mimeType: string; size: number; kind: string }[] = [];
+
+        // 1. Store each valid email attachment into hybrid storage
+        for (const att of parsed.attachments || []) {
+          try {
+            const fname = att.filename || `attachment-${storedDocs.length + 1}.bin`;
+            const buf = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content);
+            const mime = validateUploadFile(fname, att.contentType || "application/octet-stream", buf);
+            const key = buildSafeObjectKey(companyId, fname);
+            const saved = await storage.putObject(key, buf, mime);
+            storedDocs.push({
+              name: fname,
+              url: `/api/v1/files?key=${encodeURIComponent(saved.key)}`,
+              mimeType: saved.contentType,
+              size: saved.size,
+              kind: "EMAIL_ATTACHMENT",
+            });
+          } catch {
+            // Skip unsupported or oversized attachments safely without failing the lead sync
+          }
+        }
+
+        // 2. Store the email itself as a readable document ("Mail as Doc")
+        try {
+          const emailDocBody = [
+            `Subject: ${subject}`,
+            `From: ${senderName ? `${senderName} <${senderEmail || ""}>` : senderEmail || "Unknown"}`,
+            `Date: ${(parsed.date || new Date()).toISOString()}`,
+            `Attachments: ${parsed.attachments?.map((a) => a.filename).filter(Boolean).join(", ") || "None"}`,
+            "",
+            "--- Email Body ---",
+            rawText || "(Empty body)",
+          ].join("\n");
+          const emailBuf = Buffer.from(emailDocBody, "utf8");
+          const mailDocName = `${subject.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 32) || "email"}-mail.txt`;
+          const mailKey = buildSafeObjectKey(companyId, mailDocName);
+          const savedMail = await storage.putObject(mailKey, emailBuf, "text/plain");
+          storedDocs.push({
+            name: mailDocName,
+            url: `/api/v1/files?key=${encodeURIComponent(savedMail.key)}`,
+            mimeType: "text/plain",
+            size: savedMail.size,
+            kind: "EMAIL_DOC",
+          });
+        } catch {
+          // ignore if email snapshot fails
+        }
+
+        const attachmentNames =
+          storedDocs.map((d) => d.name).join(", ") ||
+          parsed.attachments?.map((a) => a.filename).filter(Boolean).join(", ") ||
+          null;
+        const attachmentDocs = storedDocs.length > 0 ? JSON.stringify(storedDocs) : null;
         const extracted = extractEnquiryFieldsFromEmail({
           subject,
           rawText,
@@ -235,6 +289,7 @@ export async function syncLeadsFromImap(companyId: string): Promise<{ imported: 
             location: extracted.location,
             scopeOfWorks: extracted.scopeOfWorks,
             attachmentNames,
+            attachmentDocs,
             missingFields,
             status: "NEW",
             receivedAt: parsed.date || new Date(),

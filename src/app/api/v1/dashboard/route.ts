@@ -129,6 +129,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({
       company: { ...company, defaultTaxRate: num(company?.defaultTaxRate) },
+      currentUser: { id: ctx.userId, fullName: ctx.userName },
       kpis: {
         openEnquiries: openEnquiries.length,
         totalEnquiries: enquiries.length,

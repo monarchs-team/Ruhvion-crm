@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { createSession, logAudit, setSessionCookie, verifyPassword } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
-import { checkRateLimit, verifySameOrigin } from "@/lib/security";
+import { checkRateLimitHybrid, verifySameOrigin } from "@/lib/security";
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -15,7 +15,7 @@ const loginSchema = z.object({
 export async function POST(req: Request) {
   const csrf = verifySameOrigin(req);
   if (csrf) return csrf;
-  const limited = checkRateLimit(req, "auth_login", 10, 15 * 60 * 1000);
+  const limited = await checkRateLimitHybrid(req, "auth_login", 10, 15 * 60 * 1000);
   if (limited) return limited;
   try {
     const data = loginSchema.parse(await req.json());

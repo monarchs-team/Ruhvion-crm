@@ -2,7 +2,7 @@ import { MarketingFooter, MarketingHeader } from "@/components/marketing/Marketi
 
 export default function MarketingLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen flex-col bg-white">
+    <div id="top" className="norvik-shell flex min-h-screen flex-col transition-colors duration-300" data-nv-theme="dark">
       <MarketingHeader />
       <main className="flex-1">{children}</main>
       <MarketingFooter />
