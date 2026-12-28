@@ -5,16 +5,18 @@ import { useParams } from "next/navigation";
 import { Eye, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
+import { EngineerFields, PoHandover } from "@/components/app/PoHandover";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "projects" | "work_orders" | "drawings" | "tasks" | "variance";
+type TabId = "handover" | "site_visits" | "projects" | "work_orders" | "drawings" | "tasks" | "variance";
 
 export default function ProjectsPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const { apiFetch } = useTenantApi(companySlug);
   const { can } = usePermissions();
-  const [tab, setTab] = useState<TabId>("projects");
+  const [tab, setTab] = useState<TabId | null>(null);
+  const [focusPo, setFocusPo] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [modal, setModal] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -31,6 +33,11 @@ export default function ProjectsPage() {
   const load = useCallback(async () => {
     const json = await apiFetch("/api/v1/projects");
     setData(json);
+    // Open on received POs when any are waiting, or when CRM sent the person here for one.
+    const po = new URLSearchParams(window.location.search).get("po");
+    setFocusPo(po);
+    setTab((t) => t ?? (po || json.handover.length > 0 ? "handover" : "projects"));
+    return json;
   }, [apiFetch]);
 
   useEffect(() => {
@@ -83,7 +90,7 @@ export default function ProjectsPage() {
     }
   }
 
-  if (!data) return <PageRecordsSkeleton kpiCount={4} tabsCount={4} rows={7} columns={6} />;
+  if (!data || !tab) return <PageRecordsSkeleton kpiCount={4} tabsCount={4} rows={7} columns={6} />;
 
   return (
     <div className="space-y-5">
@@ -91,7 +98,7 @@ export default function ProjectsPage() {
         title="Projects & Operations"
         subtitle="Projects, jobcards, schedules, work orders, drawings, tasks & live cost analysis"
         actions={
-          canCreate && (
+          canCreate && tab !== "handover" && tab !== "site_visits" && (
             <Button size="sm" onClick={() => { setEditingId(null); setForm({ jobType: "PROJECT", priority: "MEDIUM" }); setModal(tab === "work_orders" ? "work_order" : tab === "drawings" ? "drawing" : tab === "tasks" ? "task" : "project"); }}>
               <Plus className="h-3.5 w-3.5" /> New {tab === "work_orders" ? "Work Order" : tab === "drawings" ? "Drawing" : tab === "tasks" ? "Task" : "Project / Jobcard"}
             </Button>
@@ -105,25 +112,74 @@ export default function ProjectsPage() {
         active={tab}
         onChange={(id) => setTab(id as TabId)}
         tabs={[
-          { id: "projects", label: "Projects & Jobcards", count: data.projects.length },
+          { id: "handover", label: "Received POs", count: data.handover.length },
           { id: "work_orders", label: "Work Orders (IWO)", count: data.workOrders.length },
+          { id: "site_visits", label: "Site Visits", count: data.siteVisits.length },
+          { id: "projects", label: "Projects & Jobcards", count: data.projects.length },
           { id: "drawings", label: "Drawings", count: data.drawings.length },
           { id: "tasks", label: "Tasks", count: data.tasks.length },
           { id: "variance", label: "Cost Variance", count: data.projects.length },
         ]}
       />
 
+      {tab === "handover" && (
+        <PoHandover
+          items={data.handover}
+          employees={data.employees}
+          canCreate={canCreate}
+          canEdit={canEdit}
+          canCreateProject={data.canCreateFromPo}
+          base={`/app/${companySlug}`}
+          focusId={focusPo}
+          apiFetch={apiFetch}
+          reload={load}
+          onDone={(text) => { setFeedback({ type: "success", text }); setTab("projects"); }}
+        />
+      )}
+
+      {tab === "site_visits" && (
+        <Card className="p-4 overflow-x-auto">
+          {data.siteVisits.length === 0 ? <EmptyState title="No site visits yet" description="Schedule the first one from Received POs, after its work order is created." /> : (
+            <table className="w-full text-left text-xs">
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Visit No</th><th className="py-2 pr-3">Work order</th><th className="py-2 pr-3">Client / Site</th><th className="py-2 pr-3">Visitor</th><th className="py-2 pr-3">Date</th><th className="py-2 pr-3">Findings</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.siteVisits.map((v: any) => (
+                  <tr key={v.id}>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{v.visitNo}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono">{v.workOrder.iwoNo}</td>
+                    <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{v.workOrder.clientName || "—"}</p><p className="text-[10px] text-slate-500">{v.workOrder.siteLocation}</p></td>
+                    <td className="py-2.5 pr-3">{v.visitorName}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.visitedAt || v.scheduledAt)}</td>
+                    <td className="py-2.5 pr-3 max-w-xs">{v.findings || v.notes || "—"}</td>
+                    <td className="py-2.5 pr-3"><Badge status={v.status} label={v.status === "COMPLETED" ? (v.readyToStart ? "Ready to start" : "Site not ready") : undefined} /></td>
+                    <td className="py-2.5 whitespace-nowrap">
+                      {canEdit && v.status === "SCHEDULED" && <Button size="sm" variant="ghost" onClick={() => patch({ entity: "site_visit", id: v.id, status: "CANCELLED" }, `${v.visitNo} cancelled`)}>Cancel visit</Button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      )}
+
       {tab === "projects" && (
         <Card className="p-4 overflow-x-auto">
           {data.projects.length === 0 ? <EmptyState title="No projects yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name / Client</th><th className="py-2 pr-3 whitespace-nowrap">Quoted</th><th className="py-2 pr-3 whitespace-nowrap">Budget</th><th className="py-2 pr-3 whitespace-nowrap">Actual</th><th className="py-2 pr-3">Progress</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name / Client</th><th className="py-2 pr-3">Engineers</th><th className="py-2 pr-3 whitespace-nowrap">Quoted</th><th className="py-2 pr-3 whitespace-nowrap">Budget</th><th className="py-2 pr-3 whitespace-nowrap">Actual</th><th className="py-2 pr-3">Progress</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.projects.map((p: any) => (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{p.projectCode}</td>
                     <td className="py-2.5 pr-3"><Badge label={p.jobType} /></td>
                     <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{p.name}</p><p className="text-[10px] text-slate-500">{p.clientName}</p></td>
+                    <td className="py-2.5 pr-3 text-[11px]">
+                      {([["Project", p.projectEngineer], ["Site", p.siteEngineer], ["Technical", p.technicalEngineer]] as const).map(([role, person]) => person && (
+                        <p key={role} className="whitespace-nowrap"><span className="text-slate-500">{role}:</span> {person.fullName}</p>
+                      ))}
+                      {!p.projectEngineer && !p.siteEngineer && !p.technicalEngineer && <span className="text-slate-500">Not assigned</span>}
+                    </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-semibold">{formatMoney(p.quotedValue, "")}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(p.boqBudget, "")}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(p.actualSpent, "")}</td>
@@ -165,13 +221,13 @@ export default function ProjectsPage() {
                 {data.workOrders.map((w: any) => (
                   <tr key={w.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{w.iwoNo}</td>
-                    <td className="py-2.5 pr-3 font-semibold">{w.project?.projectCode} — {w.project?.clientName}</td>
+                    <td className="py-2.5 pr-3 font-semibold">{w.project ? `${w.project.projectCode} — ${w.project.clientName}` : `${w.clientName || "—"} (project not created yet)`}</td>
                     <td className="py-2.5 pr-3">{w.clientPoNumber || "—"}</td>
                     <td className="py-2.5 pr-3">{w.assignedTo || "—"}</td>
                     <td className="py-2.5 pr-3">
                       {canEdit ? (
                         <select className="rounded border border-slate-200 px-1.5 py-1 text-[11px]" value={w.status} onChange={(e) => patch({ entity: "work_order_status", id: w.id, status: e.target.value }, `Work order set to ${e.target.value}`)}>
-                          {["DRAFT", "PREPARED", "VERIFIED", "ISSUED", "IN_PROGRESS", "COMPLETED", "CANCELLED"].map((s) => (
+                          {["OPEN", "DRAFT", "PREPARED", "VERIFIED", "ISSUED", "IN_PROGRESS", "COMPLETED", "CANCELLED"].map((s) => (
                             <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
                           ))}
                         </select>
@@ -334,6 +390,7 @@ export default function ProjectsPage() {
             <Field label="BOQ Budget"><Input type="number" value={form.boqBudget ?? 0} onChange={(e) => setForm({ ...form, boqBudget: e.target.value })} /></Field>
           </div>
           <Field label="Site Location"><Input value={form.siteLocation || ""} onChange={(e) => setForm({ ...form, siteLocation: e.target.value })} /></Field>
+          {editingId && <EngineerFields form={form} employees={data.employees} onChange={(key, value) => setForm({ ...form, [key]: value })} />}
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Create"}</Button></div>
         </form>
       </Modal>

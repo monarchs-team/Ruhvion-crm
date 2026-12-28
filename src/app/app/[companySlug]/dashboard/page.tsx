@@ -20,7 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
-import { Badge, Button, Card, EmptyState, KpiTile, PageRecordsSkeleton } from "@/components/ui/primitives";
+import { Badge, Button, Card, EmptyState, KpiTile, PageRecordsSkeleton, Tabs } from "@/components/ui/primitives";
+import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 interface DashboardData {
@@ -58,8 +59,39 @@ interface DashboardData {
   onboardingSteps: { key: string; label: string; done: boolean }[];
 }
 
-export default function DashboardPage() {
+/** Overview has two views. The address decides: #portfolio, or #portfolio/7F3A-91C2 for one deal. */
+export default function OverviewPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
+  const [hash, setHash] = useState<string | null>(null);
+
+  useEffect(() => {
+    const read = () => setHash(window.location.hash);
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
+
+  if (hash === null) return <PageRecordsSkeleton kpiCount={4} rows={6} columns={5} />;
+  const inPortfolio = hash === "#portfolio" || hash.startsWith("#portfolio/");
+
+  return (
+    <div className="space-y-4">
+      <Tabs
+        active={inPortfolio ? "portfolio" : "today"}
+        onChange={(id) => {
+          window.location.hash = id === "portfolio" ? "portfolio" : "";
+        }}
+        tabs={[
+          { id: "today", label: "Today" },
+          { id: "portfolio", label: "#portfolio" },
+        ]}
+      />
+      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.split("/")[1] ?? "") || null} /> : <TodayView companySlug={companySlug} />}
+    </div>
+  );
+}
+
+function TodayView({ companySlug }: { companySlug: string }) {
   const { apiFetch } = useTenantApi(companySlug);
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");

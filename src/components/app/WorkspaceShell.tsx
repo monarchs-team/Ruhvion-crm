@@ -13,6 +13,7 @@ import {
   KeyRound,
   Landmark,
   Layers,
+  Link2,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -78,6 +79,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
 
   const allDestinations = [
     ...nav,
+    { href: `${base}/dashboard#portfolio`, label: "#portfolio", fullLabel: "Find any deal by hash, client or document number", icon: Link2 },
     { href: `${base}/settings`, label: "Settings", fullLabel: "Company Settings, Users & Masters", icon: Settings },
   ];
   const filteredDestinations = allDestinations.filter(

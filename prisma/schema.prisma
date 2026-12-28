@@ -106,6 +106,9 @@ model Company {
   workflowTransitions   WorkflowTransitionLog[]
   designations          Designation[]
   poApprovalLevels      PoApprovalLevel[]
+  siteVisits            SiteVisit[]
+  dealPortfolios        DealPortfolio[]
+  portfolioSync         PortfolioSyncState?
 }
 
 model Branch {
@@ -131,6 +134,8 @@ model Branch {
   projects              Project[]
   approvalHistories     ApprovalHistory[]
   workflowTransitions   WorkflowTransitionLog[]
+  workOrders            WorkOrder[]
+  siteVisits            SiteVisit[]
 
   @@unique([companyId, code])
   @@index([companyId])
@@ -900,6 +905,7 @@ model Quotation {
   lines      QuotationLine[]
   boqs       Boq[]
   projects   Project[]
+  workOrders WorkOrder[]
   activities Activity[]
 
   @@unique([companyId, quoteNo])
@@ -967,6 +973,72 @@ model QuotationLine {
 }
 
 // ============================================================================
+// 3b. HASH PORTFOLIO (one append-only hash chain per deal, lead to project)
+// ============================================================================
+
+/// leadId, enquiryId and quotationId are plain ids, not relations: the chain must outlive a deleted record.
+model DealPortfolio {
+  id            String   @id @default(cuid())
+  companyId     String
+  branchId      String?
+  leadId        String?
+  enquiryId     String?
+  quotationId   String? // only for a quotation that has no enquiry
+  companyName   String
+  title         String?
+  contactName   String?
+  contactPhone  String?
+  contactDigits String?
+  stage         String   @default("LEAD")
+  stagesReached String[] @default([])
+  statusText    String   @default("")
+  outcome       String   @default("ACTIVE") // ACTIVE | WON | CLOSED
+  genesisHash   String
+  headHash      String
+  blockCount    Int      @default(0)
+  syncedAt      DateTime
+  lastChangeAt  DateTime
+  createdAt     DateTime @default(now())
+
+  company Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  blocks  PortfolioBlock[]
+
+  @@unique([companyId, leadId])
+  @@unique([companyId, enquiryId])
+  @@unique([companyId, quotationId])
+  @@index([companyId, lastChangeAt])
+}
+
+model PortfolioBlock {
+  id          String   @id @default(cuid())
+  portfolioId String
+  blockIndex  Int
+  stage       String
+  event       String
+  entityType  String
+  entityId    String
+  entityRef   String?
+  actorName   String
+  snapshot    Json
+  contentHash String
+  prevHash    String
+  hash        String   @unique
+  recordedAt  DateTime
+
+  portfolio DealPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, blockIndex])
+  @@index([entityId])
+}
+
+model PortfolioSyncState {
+  companyId String   @id
+  syncedAt  DateTime
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================================
 // 4. PROJECTS & OPERATIONS
 // ============================================================================
 
@@ -987,9 +1059,15 @@ model Project {
   boqBudget   Decimal   @default(0) @db.Decimal(14, 2)
   progressPct Int       @default(0)
   status      String    @default("OPEN") // OPEN | IN_PROGRESS | ON_HOLD | COMPLETED | CANCELLED
+  projectEngineerId   String?
+  siteEngineerId      String?
+  technicalEngineerId String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  projectEngineer   Employee? @relation("ProjectEngineer", fields: [projectEngineerId], references: [id], onDelete: SetNull)
+  siteEngineer      Employee? @relation("SiteEngineer", fields: [siteEngineerId], references: [id], onDelete: SetNull)
+  technicalEngineer Employee? @relation("TechnicalEngineer", fields: [technicalEngineerId], references: [id], onDelete: SetNull)
   company        Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   branch         Branch?               @relation(fields: [branchId], references: [id], onDelete: SetNull)
   client         Client?               @relation(fields: [clientId], references: [id], onDelete: SetNull)
@@ -1030,8 +1108,11 @@ model ProjectScheduleItem {
 model WorkOrder {
   id             String    @id @default(cuid())
   companyId      String
+  branchId       String?
   iwoNo          String
-  projectId      String
+  projectId      String? // empty until the project is created from this work order
+  quotationId    String? // the received client PO this work order started from
+  clientName     String?
   assignedTo     String?
   clientPoNumber String?
   poDate         DateTime?
@@ -1047,10 +1128,42 @@ model WorkOrder {
   updatedAt      DateTime  @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  branch     Branch?     @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  project    Project?    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  quotation  Quotation?  @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  siteVisits SiteVisit[]
 
   @@unique([companyId, iwoNo])
   @@index([companyId, status])
+  @@index([quotationId])
+}
+
+model SiteVisit {
+  id             String    @id @default(cuid())
+  companyId      String
+  branchId       String?
+  visitNo        String
+  workOrderId    String
+  visitorName    String
+  scheduledAt    DateTime
+  visitedAt      DateTime?
+  siteConditions String?
+  measurements   String?
+  findings       String?
+  readyToStart   Boolean?
+  notes          String?
+  recordedBy     String?
+  status         String    @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch    Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  workOrder WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, visitNo])
+  @@index([companyId, status])
+  @@index([workOrderId])
 }
 
 model Drawing {
@@ -1451,6 +1564,9 @@ model Employee {
   payrollLines      PayrollLine[]
   assignments       ProjectAssignment[]
   driverAssignments DriverAssignment[]
+  projectEngineerOn   Project[] @relation("ProjectEngineer")
+  siteEngineerOn      Project[] @relation("SiteEngineer")
+  technicalEngineerOn Project[] @relation("TechnicalEngineer")
 
   @@unique([companyId, empCode])
   @@index([companyId, isActive])

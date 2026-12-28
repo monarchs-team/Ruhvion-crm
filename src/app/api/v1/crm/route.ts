@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { canApproveEstimationStage, canApproveQuotation } from "@/lib/permissions";
 import { handleApiError, num, round2 } from "@/lib/api";
+import { withPortfolio } from "@/lib/portfolio/record";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
 
 async function saveRankedVendorQuotes(
@@ -626,7 +627,9 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+export const POST = withPortfolio(postHandler);
+
+async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "create" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -1720,106 +1723,15 @@ export async function POST(req: Request) {
       return NextResponse.json(rev, { status: 201 });
     }
 
-    if (entity === "convert_quote_to_project") {
-      const appCheck = await requireTenant(req, undefined, { module: "crm", action: "approve" });
-      if ("error" in appCheck) return appCheck.error;
-
-      const data = z.object({
-        quotationId: z.string().min(1),
-        clientPoNumber: z.string().optional(),
-      }).parse(body);
-
-      const quote = await prisma.quotation.findFirst({
-        where: { id: data.quotationId, companyId: ctx.companyId },
-        include: { enquiry: true, estimation: true },
-      });
-      if (!quote) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
-      if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-
-      let clientId = quote.clientId;
-      if (!clientId) {
-        const existingClient = await prisma.client.findFirst({
-          where: { companyId: ctx.companyId, name: quote.companyName },
-        });
-        if (existingClient) {
-          clientId = existingClient.id;
-        } else {
-          const newClient = await prisma.client.create({
-            data: {
-              companyId: ctx.companyId,
-              name: quote.companyName,
-              phone: quote.enquiry?.pocMobile || "N/A",
-              email: quote.enquiry?.pocEmail || null,
-              location: quote.enquiry?.location || null,
-              address: quote.enquiry?.address || null,
-              createdByName: ctx.userName,
-            },
-          });
-          clientId = newClient.id;
-        }
-      }
-
-      const projectCode = await nextDocNumber(ctx.companyId, "PROJECT", "PRJ-");
-      const iwoNo = await nextDocNumber(ctx.companyId, "WORK_ORDER", "IWO-");
-
-      const project = await prisma.project.create({
-        data: {
-          companyId: ctx.companyId,
-          branchId: quote.branchId,
-          projectCode,
-          name: `${quote.companyName} — ${quote.quoteNo}`,
-          jobType: "PROJECT",
-          clientId,
-          quotationId: quote.id,
-          clientName: quote.companyName,
-          siteLocation: quote.enquiry?.location || null,
-          startDate: new Date(),
-          quotedValue: quote.grandTotal,
-          boqBudget: quote.estimation?.grandTotal ?? quote.subtotal,
-          status: "OPEN",
-        },
-      });
-
-      const workOrder = await prisma.workOrder.create({
-        data: {
-          companyId: ctx.companyId,
-          iwoNo,
-          projectId: project.id,
-          clientPoNumber: data.clientPoNumber || quote.clientPoNumber || null,
-          poDate: new Date(),
-          commenceDate: new Date(),
-          siteLocation: quote.enquiry?.location || null,
-          paymentTerm: quote.paymentTerms || null,
-          scopeOfWorks: quote.scopeIncludes || quote.enquiry?.scopeOfWorks || null,
-          exclusions: quote.scopeExcludes || null,
-          status: "OPEN",
-        },
-      });
-
-      await prisma.quotation.update({
-        where: { id: quote.id },
-        data: {
-          clientId,
-          approvalStatus: "APPROVED",
-          clientStage: "CONFIRMED",
-          clientPoNumber: data.clientPoNumber || quote.clientPoNumber || null,
-          confirmedAt: new Date(),
-        },
-      });
-      if (quote.enquiryId) {
-        await prisma.enquiry.updateMany({ where: { id: quote.enquiryId, companyId: ctx.companyId }, data: { status: "CONVERTED", clientId } });
-      }
-      await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Project", project.id, `Converted ${quote.quoteNo} → ${project.projectCode} & ${workOrder.iwoNo}`);
-      return NextResponse.json({ project, workOrder }, { status: 201 });
-    }
-
     return NextResponse.json({ error: "Unsupported entity" }, { status: 400 });
   } catch (err) {
     return handleApiError(err);
   }
 }
 
-export async function PATCH(req: Request) {
+export const PATCH = withPortfolio(patchHandler);
+
+async function patchHandler(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
   const id = String(body.id || "");
@@ -3579,7 +3491,9 @@ export async function PATCH(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const DELETE = withPortfolio(deleteHandler);
+
+async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "delete" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;

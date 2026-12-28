@@ -3,7 +3,16 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
-import { canViewSalaries } from "@/lib/permissions";
+import { canPerform, canViewSalaries } from "@/lib/permissions";
+import { shortHash } from "@/lib/portfolio/chain";
+import { withPortfolio } from "@/lib/portfolio/record";
+import { isPoReceived, PO_RECEIVED_WHERE } from "@/lib/portfolio/sync";
+
+const engineerNames = {
+  projectEngineer: { select: { fullName: true } },
+  siteEngineer: { select: { fullName: true } },
+  technicalEngineer: { select: { fullName: true } },
+} as const;
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "view" });
@@ -15,7 +24,7 @@ export async function GET(req: Request) {
   if ("error" in bf) return bf.error;
 
   try {
-    const [projects, workOrders, drawings, tasks, clients, employees] = await Promise.all([
+    const [projects, workOrders, siteVisits, handoverQuotes, drawings, tasks, clients, employees] = await Promise.all([
       prisma.project.findMany({
         where: { companyId, ...bf.where },
         include: {
@@ -25,11 +34,23 @@ export async function GET(req: Request) {
           attendances: { select: { labourCost: true, hoursWorked: true } },
           stockMovements: { where: { movementType: "ISSUE_TO_PROJECT" }, select: { qty: true, unitCost: true } },
           invoices: { select: { grandTotal: true, paidAmount: true, status: true } },
+          ...engineerNames,
           assignments: { include: { employee: { select: { fullName: true, designation: true } } } },
         },
         orderBy: { createdAt: "desc" },
       }),
-      prisma.workOrder.findMany({ where: { companyId }, include: { project: { select: { projectCode: true, name: true, clientName: true } } }, orderBy: { createdAt: "desc" } }),
+      // Work orders made before branches were stored on them have no branch and stay visible, as they were.
+      prisma.workOrder.findMany({ where: { companyId, OR: [{ branchId: null }, bf.where] }, include: { project: { select: { projectCode: true, name: true, clientName: true } } }, orderBy: { createdAt: "desc" } }),
+      prisma.siteVisit.findMany({ where: { companyId, ...bf.where }, include: { workOrder: { select: { iwoNo: true, clientName: true, siteLocation: true, projectId: true } } }, orderBy: { scheduledAt: "desc" } }),
+      prisma.quotation.findMany({
+        where: { companyId, ...bf.where, ...PO_RECEIVED_WHERE, projects: { none: {} } },
+        select: {
+          id: true, quoteNo: true, companyName: true, projectName: true, subject: true, enquiryId: true, clientPoNumber: true, clientPoDate: true, confirmedAt: true, scopeIncludes: true, scopeExcludes: true, paymentTerms: true,
+          enquiry: { select: { location: true, address: true, scopeOfWorks: true, projectTitle: true } },
+          workOrders: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "asc" }, take: 1, include: { siteVisits: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" } } } },
+        },
+        orderBy: { updatedAt: "desc" },
+      }),
       prisma.drawing.findMany({ where: { companyId }, include: { project: { select: { projectCode: true, name: true } }, enquiry: { select: { inquiryNo: true } } }, orderBy: { createdAt: "desc" } }),
       prisma.task.findMany({ where: { companyId }, include: { project: { select: { projectCode: true, name: true } } }, orderBy: { createdAt: "desc" } }),
       prisma.client.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
@@ -57,13 +78,30 @@ export async function GET(req: Request) {
       };
     });
 
-    return NextResponse.json({ projects: enrichedProjects, workOrders, drawings, tasks, clients, employees });
+    const portfolios = await prisma.dealPortfolio.findMany({
+      where: {
+        companyId,
+        OR: [
+          { enquiryId: { in: handoverQuotes.map((q) => q.enquiryId).filter((x): x is string => Boolean(x)) } },
+          { quotationId: { in: handoverQuotes.map((q) => q.id) } },
+        ],
+      },
+      select: { enquiryId: true, quotationId: true, genesisHash: true },
+    });
+    const handover = handoverQuotes.map(({ workOrders: orders, enquiryId, ...q }) => {
+      const portfolio = portfolios.find((p) => (enquiryId ? p.enquiryId === enquiryId : p.quotationId === q.id));
+      return { ...q, workOrder: orders[0] ?? null, portfolioHash: portfolio ? shortHash(portfolio.genesisHash) : null };
+    });
+
+    return NextResponse.json({ projects: enrichedProjects, handover, canCreateFromPo: canPerform(ctx.role, "projects", "approve"), workOrders, siteVisits, drawings, tasks, clients, employees });
   } catch (err) {
     return handleApiError(err);
   }
 }
 
-export async function POST(req: Request) {
+export const POST = withPortfolio(postHandler);
+
+async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "create" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -171,6 +209,180 @@ export async function POST(req: Request) {
       return NextResponse.json(wo, { status: 201 });
     }
 
+    // First work order for a received client PO. The project does not exist yet.
+    if (entity === "po_work_order") {
+      const data = z.object({
+        quotationId: z.string().min(1),
+        assignedTo: z.string().optional(),
+        commenceDate: z.string().optional(),
+        completionDate: z.string().optional(),
+        siteLocation: z.string().optional(),
+        paymentTerm: z.string().optional(),
+        scopeOfWorks: z.string().trim().min(2, "Scope of works is required"),
+        exclusions: z.string().optional(),
+      }).parse(body);
+
+      const quote = await prisma.quotation.findFirst({ where: { id: data.quotationId, companyId: ctx.companyId } });
+      if (!quote) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!isPoReceived(quote)) return NextResponse.json({ error: "Record the client's purchase order before creating a work order" }, { status: 409 });
+
+      const iwoNo = await nextDocNumber(ctx.companyId, "WORK_ORDER", "IWO-");
+      const wo = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`handover:${quote.id}`}))`;
+        const already = await tx.workOrder.findFirst({ where: { quotationId: quote.id, status: { not: "CANCELLED" } } });
+        const project = await tx.project.findFirst({ where: { quotationId: quote.id } });
+        if (already || project) return null;
+        return tx.workOrder.create({
+          data: {
+            companyId: ctx.companyId,
+            branchId: quote.branchId,
+            iwoNo,
+            quotationId: quote.id,
+            clientName: quote.companyName,
+            clientPoNumber: quote.clientPoNumber,
+            poDate: quote.clientPoDate,
+            assignedTo: data.assignedTo || null,
+            commenceDate: data.commenceDate ? new Date(data.commenceDate) : null,
+            completionDate: data.completionDate ? new Date(data.completionDate) : null,
+            siteLocation: data.siteLocation || null,
+            paymentTerm: data.paymentTerm || null,
+            scopeOfWorks: data.scopeOfWorks,
+            exclusions: data.exclusions || null,
+            status: "ISSUED",
+          },
+        });
+      });
+      if (!wo) return NextResponse.json({ error: "This purchase order already has its first work order" }, { status: 409 });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "WorkOrder", wo.id, `Issued first work order ${wo.iwoNo} for ${quote.quoteNo}`);
+      return NextResponse.json(wo, { status: 201 });
+    }
+
+    if (entity === "site_visit") {
+      const data = z.object({
+        workOrderId: z.string().min(1),
+        visitorName: z.string().trim().min(2, "Choose who will visit the site"),
+        scheduledAt: z.string().min(4, "Choose a visit date"),
+        notes: z.string().optional(),
+      }).parse(body);
+
+      const wo = await prisma.workOrder.findFirst({ where: { id: data.workOrderId, companyId: ctx.companyId } });
+      if (!wo) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
+      if (wo.branchId && !canAccessBranchRecord(ctx, wo.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      const open = await prisma.siteVisit.findFirst({ where: { workOrderId: wo.id, status: "SCHEDULED" } });
+      if (open) return NextResponse.json({ error: `Site visit ${open.visitNo} is already scheduled for this work order` }, { status: 409 });
+
+      const visitNo = await nextDocNumber(ctx.companyId, "SITE_VISIT", "SV-");
+      const visit = await prisma.siteVisit.create({
+        data: {
+          companyId: ctx.companyId,
+          branchId: wo.branchId,
+          visitNo,
+          workOrderId: wo.id,
+          visitorName: data.visitorName,
+          scheduledAt: new Date(data.scheduledAt),
+          notes: data.notes || null,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "SiteVisit", visit.id, `Scheduled site visit ${visit.visitNo} for ${wo.iwoNo}`);
+      return NextResponse.json(visit, { status: 201 });
+    }
+
+    if (entity === "project_from_work_order") {
+      if (!canPerform(ctx.role, "projects", "approve")) {
+        return NextResponse.json({ error: `Your role (${ctx.role}) cannot create a project from a purchase order` }, { status: 403 });
+      }
+      const data = z.object({
+        workOrderId: z.string().min(1),
+        name: z.string().trim().min(2, "Project name is required"),
+        jobType: z.enum(["PROJECT", "JOBCARD", "AMC"]).default("PROJECT"),
+        siteLocation: z.string().optional(),
+        startDate: z.string().optional(),
+        dueDate: z.string().optional(),
+        projectEngineerId: z.string().min(1, "Choose a project engineer"),
+        siteEngineerId: z.string().min(1, "Choose a site engineer"),
+        technicalEngineerId: z.string().min(1, "Choose a technical engineer"),
+      }).parse(body);
+
+      const wo = await prisma.workOrder.findFirst({
+        where: { id: data.workOrderId, companyId: ctx.companyId },
+        include: { quotation: { include: { enquiry: true, estimation: { select: { grandTotal: true } } } }, siteVisits: { where: { status: "COMPLETED" }, orderBy: [{ visitedAt: "desc" }, { updatedAt: "desc" }], take: 1 } },
+      });
+      const quote = wo?.quotation;
+      if (!wo || !quote) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!isPoReceived(quote)) return NextResponse.json({ error: "The client's purchase order is no longer marked as received" }, { status: 409 });
+      if (!wo.siteVisits[0]?.readyToStart) {
+        return NextResponse.json({ error: "Complete a site visit that confirms the site is ready before creating the project" }, { status: 409 });
+      }
+
+      const roles = [
+        [data.projectEngineerId, "Project Engineer"],
+        [data.siteEngineerId, "Site Engineer"],
+        [data.technicalEngineerId, "Technical Engineer"],
+      ] as const;
+      const engineerIds = [...new Set(roles.map(([id]) => id))];
+      const found = await prisma.employee.count({ where: { companyId: ctx.companyId, isActive: true, id: { in: engineerIds } } });
+      if (found !== engineerIds.length) return NextResponse.json({ error: "One of the chosen engineers is not an active employee" }, { status: 400 });
+
+      const projectCode = await nextDocNumber(ctx.companyId, "PROJECT", "PRJ-");
+      const project = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`handover:${quote.id}`}))`;
+        if (await tx.project.findFirst({ where: { quotationId: quote.id } })) return null;
+
+        const client =
+          (quote.clientId && { id: quote.clientId }) ||
+          (await tx.client.findFirst({ where: { companyId: ctx.companyId, name: quote.companyName }, select: { id: true } })) ||
+          (await tx.client.create({
+            data: {
+              companyId: ctx.companyId,
+              name: quote.companyName,
+              phone: quote.enquiry?.pocMobile || "N/A",
+              email: quote.enquiry?.pocEmail || null,
+              location: quote.enquiry?.location || null,
+              address: quote.enquiry?.address || null,
+              createdByName: ctx.userName,
+            },
+            select: { id: true },
+          }));
+
+        const created = await tx.project.create({
+          data: {
+            companyId: ctx.companyId,
+            branchId: quote.branchId,
+            projectCode,
+            name: data.name,
+            jobType: data.jobType,
+            clientId: client.id,
+            quotationId: quote.id,
+            clientName: quote.companyName,
+            siteLocation: data.siteLocation || wo.siteLocation,
+            startDate: data.startDate ? new Date(data.startDate) : wo.commenceDate,
+            dueDate: data.dueDate ? new Date(data.dueDate) : wo.completionDate,
+            quotedValue: quote.grandTotal,
+            boqBudget: quote.estimation?.grandTotal ?? quote.subtotal,
+            projectEngineerId: data.projectEngineerId,
+            siteEngineerId: data.siteEngineerId,
+            technicalEngineerId: data.technicalEngineerId,
+            assignments: {
+              create: engineerIds.map((employeeId) => ({
+                companyId: ctx.companyId,
+                employeeId,
+                roleOnJob: roles.filter(([id]) => id === employeeId).map(([, role]) => role).join(", "),
+              })),
+            },
+          },
+        });
+        await tx.workOrder.update({ where: { id: wo.id }, data: { projectId: created.id } });
+        await tx.quotation.update({ where: { id: quote.id }, data: { clientId: client.id, clientStage: "CONFIRMED", confirmedAt: quote.confirmedAt ?? new Date() } });
+        if (quote.enquiryId) await tx.enquiry.update({ where: { id: quote.enquiryId }, data: { status: "CONVERTED", clientId: client.id } });
+        return created;
+      });
+      if (!project) return NextResponse.json({ error: "A project already exists for this purchase order" }, { status: 409 });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Project", project.id, `Created ${project.projectCode} from ${quote.quoteNo} and ${wo.iwoNo}`);
+      return NextResponse.json(project, { status: 201 });
+    }
+
     if (entity === "drawing") {
       const data = z.object({
         projectId: z.string().optional().or(z.literal("")),
@@ -243,7 +455,9 @@ export async function POST(req: Request) {
   }
 }
 
-export async function PATCH(req: Request) {
+export const PATCH = withPortfolio(patchHandler);
+
+async function patchHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "edit" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -264,6 +478,14 @@ export async function PATCH(req: Request) {
       if (body.siteLocation !== undefined) data.siteLocation = String(body.siteLocation || "");
       if (body.quotedValue !== undefined) data.quotedValue = num(body.quotedValue);
       if (body.boqBudget !== undefined) data.boqBudget = num(body.boqBudget);
+      for (const key of ["projectEngineerId", "siteEngineerId", "technicalEngineerId"] as const) {
+        if (body[key] === undefined) continue;
+        const employeeId = String(body[key] || "");
+        if (employeeId && !(await prisma.employee.count({ where: { id: employeeId, companyId: ctx.companyId } }))) {
+          return NextResponse.json({ error: "Engineer not found" }, { status: 400 });
+        }
+        data[key] = employeeId || null;
+      }
       if (body.status) data.status = String(body.status);
       if (body.progressPct !== undefined) data.progressPct = Math.min(100, Math.max(0, Number(body.progressPct)));
       await prisma.project.update({ where: { id: existing.id }, data });
@@ -283,7 +505,59 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    if (entity === "site_visit" || entity === "site_visit_complete") {
+      const existing = await prisma.siteVisit.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Site visit not found" }, { status: 404 });
+      if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (existing.status !== "SCHEDULED") return NextResponse.json({ error: "This site visit is already closed" }, { status: 409 });
+
+      if (entity === "site_visit_complete") {
+        const data = z.object({
+          visitedAt: z.string().min(4, "Visit date is required"),
+          siteConditions: z.string().optional(),
+          measurements: z.string().optional(),
+          findings: z.string().trim().min(2, "Write what was found on site"),
+          readyToStart: z.boolean(),
+        }).parse(body);
+        await prisma.siteVisit.update({
+          where: { id: existing.id },
+          data: {
+            visitedAt: new Date(data.visitedAt),
+            siteConditions: data.siteConditions || null,
+            measurements: data.measurements || null,
+            findings: data.findings,
+            readyToStart: data.readyToStart,
+            recordedBy: ctx.userName,
+            status: "COMPLETED",
+          },
+        });
+        await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteVisit", existing.id, `Completed site visit ${existing.visitNo}: ${data.readyToStart ? "ready to start" : "not ready"}`);
+        return NextResponse.json({ ok: true });
+      }
+
+      const data = z.object({
+        visitorName: z.string().trim().min(2).optional(),
+        scheduledAt: z.string().min(4).optional(),
+        notes: z.string().optional(),
+        status: z.literal("CANCELLED").optional(),
+      }).parse(body);
+      await prisma.siteVisit.update({
+        where: { id: existing.id },
+        data: {
+          visitorName: data.visitorName,
+          scheduledAt: data.scheduledAt ? new Date(data.scheduledAt) : undefined,
+          notes: data.notes,
+          status: data.status,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteVisit", existing.id, `${data.status ? "Cancelled" : "Updated"} site visit ${existing.visitNo}`);
+      return NextResponse.json({ ok: true });
+    }
+
     if (entity === "work_order" || entity === "work_order_status") {
+      const existing = await prisma.workOrder.findFirst({ where: { id, companyId: ctx.companyId }, select: { branchId: true } });
+      if (!existing) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
+      if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const data: Record<string, unknown> = {};
       if (body.clientPoNumber !== undefined) data.clientPoNumber = String(body.clientPoNumber || "");
       if (body.assignedTo !== undefined) data.assignedTo = String(body.assignedTo || "");
@@ -313,7 +587,9 @@ export async function PATCH(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const DELETE = withPortfolio(deleteHandler);
+
+async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "delete" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -332,8 +608,10 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true });
     }
     if (entity === "work_order") {
-      const del = await prisma.workOrder.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
+      const existing = await prisma.workOrder.findFirst({ where: { id, companyId: ctx.companyId }, select: { branchId: true } });
+      if (!existing) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
+      if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await prisma.workOrder.delete({ where: { id } });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "WorkOrder", id, `Deleted work order ${id}`);
       return NextResponse.json({ ok: true });
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRightCircle, Check, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Languages, Link2, Lock, Mail, MapPin, MessageSquare, Mic, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Square, Trash2, Upload, User, X, XCircle } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
@@ -104,6 +104,7 @@ function amountToWords(amount: number, currencyLabel = "DIRHAMS"): string {
 
 export default function CrmPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
+  const router = useRouter();
   const { apiFetch } = useTenantApi(companySlug);
   const { can, canSeeCrmPanel, allowedPanels } = usePermissions();
   const [tab, setTab] = useState<TabId>("leads");
@@ -359,6 +360,7 @@ export default function CrmPage() {
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canApprove = can("crm", "approve");
+  const canStartWorkOrder = can("projects", "create");
   const canDelete = can("crm", "delete");
 
   const loadPortfolio = useCallback(async (enqId: string) => {
@@ -979,15 +981,8 @@ export default function CrmPage() {
     }
   }
 
-  async function convertQuote(quotationId: string) {
-    setFeedback(null);
-    try {
-      await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "convert_quote_to_project", quotationId }) });
-      await load();
-      setFeedback({ type: "success", text: "Quotation converted into Project & Work Order!" });
-    } catch (e) {
-      setFeedback({ type: "error", text: e instanceof Error ? e.message : "Conversion failed" });
-    }
+  function openWorkOrder(quotationId: string) {
+    router.push(`/app/${companySlug}/projects?po=${encodeURIComponent(quotationId)}`);
   }
 
   async function confirmDelete() {
@@ -3885,7 +3880,7 @@ export default function CrmPage() {
                 {canEdit && qt.approvalStatus === "APPROVED" && (
                   <Button size="sm" variant="secondary" onClick={() => { setEmailModalQuote(qt); setEmailForm({ to: "", cc: "", subject: `${qt.quoteNo} — ${qt.subject || qt.companyName}`, message: `Please find attached our commercial quotation ${qt.quoteNo}.` }); }}><Send className="h-3.5 w-3.5" /> Send by Email</Button>
                 )}
-                {canApprove && qt.approvalStatus === "APPROVED" && qt.clientStage !== "CONFIRMED" && <Button size="sm" onClick={() => convertQuote(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Convert → Project</Button>}
+                {canStartWorkOrder && qt.poStatus === "RECEIVED" && <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Work Order</Button>}
                 {canDelete && (
                   <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" onClick={() => { setViewQuotationId(null); setConfirm({ entity: "quotation", id: qt.id, label: qt.quoteNo }); }}><Trash2 className="h-3.5 w-3.5" /></Button>
                 )}
@@ -4455,9 +4450,9 @@ export default function CrmPage() {
                               <RefreshCcw className="h-3 w-3" /> Revise → Est
                             </Button>
                           )}
-                          {canApprove && qt.poStatus === "RECEIVED" && (
-                            <Button size="sm" variant="secondary" onClick={() => convertQuote(qt.id)}>
-                              <ArrowRightCircle className="h-3 w-3" /> Convert → Project
+                          {canStartWorkOrder && qt.poStatus === "RECEIVED" && (
+                            <Button size="sm" onClick={() => openWorkOrder(qt.id)}>
+                              <ArrowRightCircle className="h-3 w-3" /> Work Order
                             </Button>
                           )}
                         </div>
@@ -7589,8 +7584,9 @@ export default function CrmPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!poModalQuote) return;
-            await patch({ entity: "po_receive", id: poModalQuote.id, ...poForm }, `PO Received for ${poModalQuote.quoteNo}`);
+            const saved = await patch({ entity: "po_receive", id: poModalQuote.id, ...poForm }, `PO Received for ${poModalQuote.quoteNo}`);
             setPoModalQuote(null);
+            if (saved && canStartWorkOrder) openWorkOrder(poModalQuote.id);
           }}
         >
           <Field label="PO Number" required><Input required value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
