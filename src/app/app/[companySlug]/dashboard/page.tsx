@@ -31,6 +31,9 @@ interface DashboardData {
     totalEnquiries: number;
     pipelineValue: number;
     pendingApprovals: number;
+    pendingQuotesCount?: number;
+    oldestQuoteDays?: number;
+    pendingQuotesValue?: number;
     activeProjects: number;
     totalProjects: number;
     totalRevenueBilled: number;
@@ -41,6 +44,8 @@ interface DashboardData {
     totalPayables: number;
     cashAndBankBalance: number;
   };
+  monthlyEnquiriesAndWins?: { month: string; enquiries: number; wins: number }[];
+  expiringDocuments?: { type: string; label: string; expiresAt: string; daysLeft: number }[];
   pipelineStages: { stage: string; count: number }[];
   projectSummaries: { id: string; projectCode: string; name: string; jobType: string; clientName: string; status: string; progressPct: number; quotedValue: number; boqBudget: number; actualCost: number }[];
   accounts: { id: string; name: string; accountType: string; currentBalance: number; currency: string }[];
@@ -325,10 +330,10 @@ export default function DashboardPage() {
             <Link href={`${base}/crm`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
-                tone={data.kpis.pendingApprovals > 0 ? "amber" : "frost"}
-                label="Approvals"
-                value={String(data.kpis.pendingApprovals)}
-                sub="Quotes, est. & leave"
+                tone={data.kpis.pendingApprovals > 0 || (data.kpis.pendingQuotesCount || 0) > 0 ? "amber" : "frost"}
+                label="Pending Quotes"
+                value={String(data.kpis.pendingQuotesCount ?? data.kpis.pendingApprovals)}
+                sub={`${data.kpis.oldestQuoteDays || 0}d oldest · ${formatMoney(data.kpis.pendingQuotesValue || 0, cur)}`}
                 icon={ClipboardCheck}
               />
             </Link>
@@ -345,6 +350,57 @@ export default function DashboardPage() {
           </div>
 
           {/* 3-Card Sunrow Analytics Row */}
+          {((data.expiringDocuments?.length ?? 0) > 0 || (data.monthlyEnquiriesAndWins?.length ?? 0) > 0) && (
+            <div className="grid gap-4 md:grid-cols-12">
+              {(data.monthlyEnquiriesAndWins?.length ?? 0) > 0 && (
+                <Card className="p-4 md:col-span-7 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Enquiries vs Wins (6 Months)</h2>
+                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-brand-600" /> Enquiries</span>
+                      <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Won</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-6 gap-2 items-end h-28 pt-2">
+                    {(() => {
+                      const rows = data.monthlyEnquiriesAndWins || [];
+                      const maxVal = Math.max(1, ...rows.map((m) => Math.max(m.enquiries, m.wins)));
+                      return rows.map((m) => (
+                        <div key={m.month} className="flex flex-col items-center gap-1 h-full justify-end">
+                          <div className="flex items-end gap-1 h-20 w-full justify-center">
+                            <div className="w-3 rounded-t bg-brand-500/80" style={{ height: `${Math.max(8, (m.enquiries / maxVal) * 100)}%` }} title={`${m.enquiries} enquiries`} />
+                            <div className="w-3 rounded-t bg-emerald-500" style={{ height: `${Math.max(4, (m.wins / maxVal) * 100)}%` }} title={`${m.wins} won`} />
+                          </div>
+                          <span className="text-[10px] font-medium text-slate-500">{m.month}</span>
+                        </div>
+                      ));
+                    })()}
+                  </div>
+                </Card>
+              )}
+              <Card className="p-4 md:col-span-5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Documents About to Expire (30d)</h2>
+                  <Badge status={(data.expiringDocuments?.length ?? 0) > 0 ? "PENDING" : "ACTIVE"} />
+                </div>
+                {(data.expiringDocuments?.length ?? 0) === 0 ? (
+                  <p className="text-xs text-slate-500 py-4">No employee visas or vehicle Mulkiya/Insurance expiring in the next 30 days.</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto text-xs">
+                    {(data.expiringDocuments || []).slice(0, 5).map((doc, idx) => (
+                      <div key={idx} className="flex items-center justify-between rounded-lg border border-amber-200/80 bg-amber-50/60 px-2.5 py-1.5">
+                        <span className="font-medium text-slate-800 truncate pr-2">{doc.type}: {doc.label}</span>
+                        <span className={`shrink-0 font-bold ${doc.daysLeft <= 0 ? "text-rose-600" : "text-amber-700"}`}>
+                          {doc.daysLeft <= 0 ? "Expired" : `${doc.daysLeft}d`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
           <div className="grid gap-4 md:grid-cols-3 flex-1 items-stretch">
             {/* Collection & Spend Donut */}
             <Card className="p-5 flex flex-col justify-between h-full">

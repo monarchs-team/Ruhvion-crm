@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2, Download } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "vendors" | "pos" | "bills" | "inventory" | "movements";
+type TabId = "vendors" | "pos" | "bills" | "inventory" | "movements" | "approval_levels" | "vendor_soa";
 
 export default function ProcurementPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
@@ -21,6 +21,7 @@ export default function ProcurementPage() {
   const [form, setForm] = useState<Record<string, any>>({});
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "delete" | "patch"; entity: string; id: string; title: string; desc: string; label: string } | null>(null);
+  const [soaVendorId, setSoaVendorId] = useState("");
   const [busy, setBusy] = useState(false);
 
   const canCreate = can("procurement", "create");
@@ -85,8 +86,8 @@ export default function ProcurementPage() {
         subtitle="Suppliers, subcontractors, purchase orders, vendor bills & live stock movements"
         actions={
           canCreate && (
-            <Button size="sm" onClick={() => { setEditingId(null); setForm({ vendorType: "SUPPLIER", poType: "MATERIAL", sourceType: "PROJECT", hasVat: true, movementType: "GRN" }); setModal(tab === "pos" ? "purchase_order" : tab === "bills" ? "purchase_bill" : tab === "inventory" ? "item" : tab === "movements" ? "stock_movement" : "vendor"); }}>
-              <Plus className="h-3.5 w-3.5" /> New {tab === "pos" ? "PO" : tab === "bills" ? "Bill" : tab === "inventory" ? "Item" : tab === "movements" ? "Stock Move" : "Vendor"}
+            <Button size="sm" onClick={() => { setEditingId(null); setForm({ vendorType: "SUPPLIER", poType: "MATERIAL", sourceType: "PROJECT", hasVat: true, movementType: "GRN", levelNumber: (data.poApprovalLevels?.length || 0) + 1, requiredApprovers: 1 }); setModal(tab === "pos" ? "purchase_order" : tab === "bills" ? "purchase_bill" : tab === "inventory" ? "item" : tab === "movements" ? "stock_movement" : tab === "approval_levels" ? "po_approval_level" : "vendor"); }}>
+              <Plus className="h-3.5 w-3.5" /> New {tab === "pos" ? "PO" : tab === "bills" ? "Bill" : tab === "inventory" ? "Item" : tab === "movements" ? "Stock Move" : tab === "approval_levels" ? "Approval Level" : "Vendor"}
             </Button>
           )
         }
@@ -103,6 +104,8 @@ export default function ProcurementPage() {
           { id: "bills", label: "Vendor Bills", count: data.purchaseBills.length },
           { id: "inventory", label: "Inventory Items", count: data.items.length },
           { id: "movements", label: "Stock Movements", count: data.movements.length },
+          { id: "approval_levels", label: "PO Approval Levels", count: (data.poApprovalLevels || []).length },
+          { id: "vendor_soa", label: "Vendor SOA & VAT", count: data.vendors.length },
         ]}
       />
 
@@ -148,9 +151,44 @@ export default function ProcurementPage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{p.project?.projectCode || "General"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(p.grandTotal, "")}</td>
                     <td className="py-2.5 pr-3">{p.retentionPercent > 0 ? `${p.retentionPercent}%` : "—"}</td>
-                    <td className="py-2.5 pr-3"><Badge status={p.status} /></td>
+                    <td className="py-2.5 pr-3">
+                      {canEdit ? (
+                        <select
+                          className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
+                          value={p.status}
+                          onChange={async (e) => {
+                            await apiFetch("/api/v1/procurement", {
+                              method: "PATCH",
+                              body: JSON.stringify({ entity: "po_status", id: p.id, status: e.target.value }),
+                            });
+                            await load();
+                            setFeedback({ type: "success", text: `${p.poNo} status updated to ${e.target.value}` });
+                          }}
+                        >
+                          {["DRAFT", "APPROVED", "SENT", "CONFIRMED", "PARTIAL", "ISSUED", "RECEIVED", "INVOICED", "REJECTED", "CANCELLED"].map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      ) : <Badge status={p.status} />}
+                    </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
+                        {canEdit && p.status !== "RECEIVED" && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              await apiFetch("/api/v1/procurement", {
+                                method: "PATCH",
+                                body: JSON.stringify({ entity: "po_status", id: p.id, status: "RECEIVED" }),
+                              });
+                              await load();
+                              setFeedback({ type: "success", text: `${p.poNo} marked as Received` });
+                            }}
+                          >
+                            Receive Goods
+                          </Button>
+                        )}
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit PO" onClick={() => { setEditingId(p.id); setForm(p); setModal("purchase_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete PO" onClick={() => setConfirm({ kind: "delete", entity: "purchase_order", id: p.id, title: "Delete Purchase Order?", desc: `Delete ${p.poNo}?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
@@ -247,7 +285,100 @@ export default function ProcurementPage() {
         </Card>
       )}
 
+      {tab === "approval_levels" && (
+        <Card className="p-4 overflow-x-auto">
+          {!(data.poApprovalLevels || []).length ? <EmptyState title="No PO approval levels configured" /> : (
+            <table className="w-full text-left text-xs">
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Level #</th><th className="py-2 pr-3">Level Name</th><th className="py-2 pr-3">Amount Limit</th><th className="py-2 pr-3">Required Designations</th><th className="py-2 pr-3">Approvers</th><th className="py-2">Actions</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {(data.poApprovalLevels || []).map((lv: any) => (
+                  <tr key={lv.id}>
+                    <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">L{lv.levelNumber}</td>
+                    <td className="py-2.5 pr-3 font-semibold">{lv.levelName}</td>
+                    <td className="py-2.5 pr-3">{lv.amountLimit !== null ? formatMoney(lv.amountLimit, "") : "Unlimited"}</td>
+                    <td className="py-2.5 pr-3 text-slate-600">{lv.requiredDesignations || "Any"}</td>
+                    <td className="py-2.5 pr-3">{lv.requiredApprovers}</td>
+                    <td className="py-2.5">
+                      {canDelete && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setConfirm({ kind: "delete", entity: "po_approval_level", id: lv.id, title: "Delete Approval Level?", desc: `Remove ${lv.levelName}?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      )}
+
+      {tab === "vendor_soa" && (() => {
+        const vPos = soaVendorId ? (data.purchaseOrders || []).filter((p: any) => p.vendorId === soaVendorId) : [];
+        const vBills = soaVendorId ? (data.purchaseBills || []).filter((b: any) => b.vendorId === soaVendorId) : [];
+        const totalVat = (data.purchaseBills || []).reduce((s: number, b: any) => s + Number(b.taxAmount || 0), 0);
+        return (
+          <div className="space-y-4">
+            <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Vendor Statement of Account (SOA) &amp; Purchase VAT</h3>
+                <p className="text-xs text-slate-500">Total Purchase VAT across bills: <strong>{formatMoney(totalVat, "")}</strong></p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select className="w-60" value={soaVendorId} onChange={(e) => setSoaVendorId(e.target.value)}>
+                  <option value="">— Select Vendor for SOA —</option>
+                  {data.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name} ({v.vendorType})</option>)}
+                </Select>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const rows = (data.purchaseBills || []).map((b: any) => [b.billNo, b.vendor?.name || "", b.sourceType, b.baseAmount, b.taxAmount, b.totalAmount, b.paidAmount, b.status]);
+                    const csv = ["Bill No,Vendor,Source,Base,VAT,Total,Paid,Status", ...rows.map((r: any[]) => r.join(","))].join("\n");
+                    const blob = new Blob([csv], { type: "text/csv" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "purchase-vat-report.csv";
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" /> Export Purchase VAT CSV
+                </Button>
+              </div>
+            </Card>
+            {soaVendorId && (
+              <Card className="p-4 overflow-x-auto space-y-3">
+                <div className="text-xs font-semibold uppercase text-slate-500">POs ({vPos.length}) &amp; Bills ({vBills.length})</div>
+                <table className="w-full text-left text-xs">
+                  <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Doc No</th><th className="py-2 pr-3">Kind</th><th className="py-2 pr-3">Date</th><th className="py-2 pr-3">Amount</th><th className="py-2 pr-3">VAT</th><th className="py-2">Status</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {vPos.map((p: any) => (
+                      <tr key={p.id}><td className="py-2 pr-3 font-mono font-bold text-brand-700">{p.poNo}</td><td className="py-2 pr-3">PO</td><td className="py-2 pr-3">{formatDate(p.poDate)}</td><td className="py-2 pr-3 font-semibold">{formatMoney(p.grandTotal, "")}</td><td className="py-2 pr-3">{formatMoney(p.taxAmount, "")}</td><td className="py-2"><Badge status={p.status} /></td></tr>
+                    ))}
+                    {vBills.map((b: any) => (
+                      <tr key={b.id}><td className="py-2 pr-3 font-mono font-bold">{b.billNo}</td><td className="py-2 pr-3">Bill</td><td className="py-2 pr-3">{formatDate(b.billDate)}</td><td className="py-2 pr-3 font-semibold">{formatMoney(b.totalAmount, "")}</td><td className="py-2 pr-3">{formatMoney(b.taxAmount, "")}</td><td className="py-2"><Badge status={b.status} /></td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </Card>
+            )}
+          </div>
+        );
+      })()}
+
       {/* MODALS */}
+      <Modal open={modal === "po_approval_level"} onClose={() => setModal(null)} title="Add / Update PO Approval Level">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("po_approval_level", form); }}>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Level Number" required><Input type="number" min={1} required value={form.levelNumber ?? 1} onChange={(e) => setForm({ ...form, levelNumber: e.target.value })} /></Field>
+            <Field label="Level Name" required><Input required value={form.levelName || ""} onChange={(e) => setForm({ ...form, levelName: e.target.value })} placeholder="e.g. Manager Approval" /></Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Amount Limit"><Input type="number" step="0.01" value={form.amountLimit ?? ""} onChange={(e) => setForm({ ...form, amountLimit: e.target.value || null })} placeholder="Leave blank for unlimited" /></Field>
+            <Field label="Required Approvers" required><Input type="number" min={1} required value={form.requiredApprovers ?? 1} onChange={(e) => setForm({ ...form, requiredApprovers: e.target.value })} /></Field>
+          </div>
+          <Field label="Required Designations"><Input value={form.requiredDesignations || ""} onChange={(e) => setForm({ ...form, requiredDesignations: e.target.value })} placeholder="e.g. Manager, Finance Director" /></Field>
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Level</Button></div>
+        </form>
+      </Modal>
       <Modal open={modal === "vendor"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Vendor / Subcontractor" : "Add Vendor / Subcontractor"}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("vendor", form); }}>
           <Field label="Type"><Select value={form.vendorType || "SUPPLIER"} onChange={(e) => setForm({ ...form, vendorType: e.target.value })}><option value="SUPPLIER">Supplier</option><option value="SUBCONTRACTOR">Subcontractor</option></Select></Field>
@@ -318,7 +449,7 @@ export default function ProcurementPage() {
       <Modal open={modal === "stock_movement"} onClose={() => setModal(null)} title="Log Stock Movement">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("stock_movement", form); }}>
           <Field label="Item" required><Select required value={form.itemId || ""} onChange={(e) => setForm({ ...form, itemId: e.target.value })}><option value="">Select item</option>{data.items.map((i: any) => <option key={i.id} value={i.id}>{i.name} ({i.stockQty} {i.unit})</option>)}</Select></Field>
-          <Field label="Movement Type"><Select value={form.movementType || "GRN"} onChange={(e) => setForm({ ...form, movementType: e.target.value })}><option value="GRN">GRN (Stock In)</option><option value="ISSUE_TO_PROJECT">Issue to Project (Out)</option><option value="RETURN">Return (In)</option><option value="ADJUSTMENT">Adjustment</option></Select></Field>
+          <Field label="Movement Type"><Select value={form.movementType || "GRN"} onChange={(e) => setForm({ ...form, movementType: e.target.value })}><option value="GRN">GRN (Stock In)</option><option value="ISSUE_TO_PROJECT">Issue to Project (Out)</option><option value="RETURN">Return (In)</option><option value="TRANSFER">Stock Transfer</option><option value="ADJUSTMENT">Stock Adjustment</option></Select></Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Qty" required><Input type="number" required value={form.qty || ""} onChange={(e) => setForm({ ...form, qty: e.target.value })} /></Field>
             <Field label="Project"><Select value={form.projectId || ""} onChange={(e) => setForm({ ...form, projectId: e.target.value })}><option value="">Store</option>{data.projects.map((p: any) => <option key={p.id} value={p.id}>{p.projectCode}</option>)}</Select></Field>

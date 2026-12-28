@@ -16,9 +16,110 @@ export type RoleTier =
   | "BRANCH_ADMIN"
   | "GENERAL_MANAGER"
   | "MANAGER"
+  | "SALES"
+  | "ENGINEER"
+  | "ACCOUNTANT"
+  | "PROJECT_MANAGER"
+  | "ESTIMATOR"
   | "SITE_INSPECTOR"
   | "STAFF"
   | "VIEWER";
+
+export type CrmPanelId =
+  | "leads"
+  | "enquiries"
+  | "inspections"
+  | "report_creation"
+  | "bor"
+  | "estimations"
+  | "quotations"
+  | "purchase_orders"
+  | "activities";
+
+export const ALL_CRM_PANELS: { id: CrmPanelId; label: string }[] = [
+  { id: "leads", label: "1. Leads" },
+  { id: "enquiries", label: "2. Enquiries" },
+  { id: "inspections", label: "3. Site Inspections" },
+  { id: "report_creation", label: "4. Report Creation" },
+  { id: "bor", label: "5. BOR" },
+  { id: "estimations", label: "6. Estimations" },
+  { id: "quotations", label: "7. Quotations" },
+  { id: "purchase_orders", label: "8. Purchase Orders (PO)" },
+  { id: "activities", label: "9. Follow-ups" },
+];
+
+export type ExtraViewKey = "VIEW_ESTIMATION" | "VIEW_QUOTATION" | "VIEW_BOR";
+
+export interface UserExtraAccess {
+  panels?: CrmPanelId[];
+  extraViews?: ExtraViewKey[];
+  linkedEmployeeId?: string | null;
+}
+
+export const ROLE_LABELS: Record<string, string> = {
+  BRANCH_ADMIN: "Branch Admin (Full Branch Access)",
+  MANAGER: "Manager (Full Operations)",
+  SALES: "Sales (Leads, Enquiries, Inspections, Follow-ups)",
+  ENGINEER: "Engineer (Report, BOR, Estimation, Quotation)",
+  ACCOUNTANT: "Accountant (View Est, BOR, Quote, PO + Finance)",
+  PROJECT_MANAGER: "Project Manager (Projects, Work Orders, PO, Follow-ups)",
+  ESTIMATOR: "Estimator (BOR & Estimations)",
+  SITE_INSPECTOR: "Site Inspector (Inspections & Reports)",
+  VIEWER: "Viewer (Read-Only)",
+  ADMIN: "Company Admin (Full Access)",
+  GENERAL_MANAGER: "General Manager (Company-Wide)",
+  STAFF: "Staff (General Operations)",
+  SYSTEM_ADMIN: "System Admin",
+};
+
+export const DEFAULT_CRM_PANELS_BY_ROLE: Record<string, CrmPanelId[]> = {
+  SYSTEM_ADMIN: ALL_CRM_PANELS.map((p) => p.id),
+  ADMIN: ALL_CRM_PANELS.map((p) => p.id),
+  BRANCH_ADMIN: ALL_CRM_PANELS.map((p) => p.id),
+  GENERAL_MANAGER: ALL_CRM_PANELS.map((p) => p.id),
+  MANAGER: ALL_CRM_PANELS.map((p) => p.id),
+  SALES: ["leads", "enquiries", "inspections", "activities"],
+  ENGINEER: ["report_creation", "bor", "estimations", "quotations", "activities"],
+  ACCOUNTANT: ["bor", "estimations", "quotations", "purchase_orders"],
+  PROJECT_MANAGER: ["enquiries", "report_creation", "bor", "quotations", "purchase_orders", "activities"],
+  ESTIMATOR: ["bor", "estimations"],
+  SITE_INSPECTOR: ["enquiries", "inspections", "report_creation"],
+  STAFF: ["leads", "enquiries", "inspections", "activities"],
+  VIEWER: ALL_CRM_PANELS.map((p) => p.id),
+};
+
+export function normalizeExtraAccess(raw: unknown): UserExtraAccess {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const validPanelIds = new Set<string>(ALL_CRM_PANELS.map((p) => p.id));
+  const panels = Array.isArray(obj.panels)
+    ? obj.panels.filter((p): p is CrmPanelId => typeof p === "string" && validPanelIds.has(p))
+    : undefined;
+  const extraViews = Array.isArray(obj.extraViews)
+    ? obj.extraViews.filter(
+        (v): v is ExtraViewKey => v === "VIEW_ESTIMATION" || v === "VIEW_QUOTATION" || v === "VIEW_BOR",
+      )
+    : undefined;
+  const linkedEmployeeId = typeof obj.linkedEmployeeId === "string" ? obj.linkedEmployeeId : null;
+  return { panels, extraViews, linkedEmployeeId };
+}
+
+export function getAllowedCrmPanels(role: string, extraAccess?: UserExtraAccess | null): CrmPanelId[] {
+  if (role === "SYSTEM_ADMIN" || role === "ADMIN") {
+    return ALL_CRM_PANELS.map((p) => p.id);
+  }
+  const base =
+    extraAccess?.panels && extraAccess.panels.length > 0
+      ? [...extraAccess.panels]
+      : [...(DEFAULT_CRM_PANELS_BY_ROLE[role] || DEFAULT_CRM_PANELS_BY_ROLE.VIEWER)];
+  const set = new Set<CrmPanelId>(base);
+  for (const ev of extraAccess?.extraViews || []) {
+    if (ev === "VIEW_ESTIMATION") set.add("estimations");
+    if (ev === "VIEW_QUOTATION") set.add("quotations");
+    if (ev === "VIEW_BOR") set.add("bor");
+  }
+  return ALL_CRM_PANELS.map((p) => p.id).filter((id) => set.has(id));
+}
 
 export function getRoleTier(role: string): RoleTier {
   if (role === "SYSTEM_ADMIN") return "SYSTEM_ADMIN";
@@ -26,9 +127,13 @@ export function getRoleTier(role: string): RoleTier {
   if (role === "BRANCH_ADMIN") return "BRANCH_ADMIN";
   if (role === "GENERAL_MANAGER") return "GENERAL_MANAGER";
   if (role === "MANAGER") return "MANAGER";
+  if (role === "SALES") return "SALES";
+  if (role === "ENGINEER") return "ENGINEER";
+  if (role === "ACCOUNTANT") return "ACCOUNTANT";
+  if (role === "PROJECT_MANAGER") return "PROJECT_MANAGER";
+  if (role === "ESTIMATOR") return "ESTIMATOR";
   if (role === "SITE_INSPECTOR") return "SITE_INSPECTOR";
   if (role === "VIEWER") return "VIEWER";
-  // STAFF + specialized staff roles (SALES, ENGINEER, ESTIMATOR, PROJECT_MANAGER, ACCOUNTANT)
   return "STAFF";
 }
 
@@ -67,8 +172,37 @@ export function getPermissionsForRole(role: string, module: AppModule): ModulePe
 
   if (tier === "BRANCH_ADMIN") {
     if (module === "settings") return BRANCH_ADM_SETTINGS;
+    return FULL;
+  }
+
+  if (tier === "SALES") {
+    if (module === "crm") return STAFF_OPS;
+    if (module === "dashboard" || module === "projects" || module === "reports") return READ_ONLY;
+    if (module === "settings") return STAFF_READ;
+    return NO_ACCESS;
+  }
+
+  if (tier === "ENGINEER" || tier === "ESTIMATOR") {
+    if (module === "crm" || module === "projects") return STAFF_OPS;
     if (module === "dashboard" || module === "reports") return READ_ONLY;
-    return BRANCH_ADM_OPS;
+    if (module === "settings") return STAFF_READ;
+    return NO_ACCESS;
+  }
+
+  if (tier === "ACCOUNTANT") {
+    if (module === "finance") return MGR;
+    if (module === "procurement" || module === "workforce") return STAFF_OPS;
+    if (module === "crm" || module === "projects" || module === "dashboard" || module === "reports") return READ_ONLY;
+    if (module === "settings") return STAFF_READ;
+    return READ_ONLY;
+  }
+
+  if (tier === "PROJECT_MANAGER") {
+    if (module === "projects") return MGR;
+    if (module === "crm" || module === "procurement" || module === "workforce") return STAFF_OPS;
+    if (module === "dashboard" || module === "reports") return READ_ONLY;
+    if (module === "settings") return STAFF_READ;
+    return READ_ONLY;
   }
 
   if (tier === "SITE_INSPECTOR") {

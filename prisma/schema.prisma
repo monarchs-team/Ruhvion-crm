@@ -104,6 +104,8 @@ model Company {
   driverAssignments     DriverAssignment[]
   approvalHistories     ApprovalHistory[]
   workflowTransitions   WorkflowTransitionLog[]
+  designations          Designation[]
+  poApprovalLevels      PoApprovalLevel[]
 }
 
 model Branch {
@@ -305,6 +307,7 @@ model ServiceItem {
   parentName   String?
   unit         String   @default("LOT")
   defaultRate  Decimal  @default(0) @db.Decimal(14, 2)
+  reminderDays Int?
   smsTemplate  String?
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
@@ -437,7 +440,10 @@ model Client {
   oldBalance       Decimal        @default(0) @db.Decimal(14, 2)
   registrationDate DateTime?
   createdByName    String?
-  isActive        Boolean        @default(true)
+  concernPerson    String?
+  callStatus       String?
+  callNotes        String?
+  isActive         Boolean        @default(true)
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
@@ -481,6 +487,7 @@ model Enquiry {
   deferredReason     String?
   leadSource         String?
   attachmentNames    String?
+  leadAttachments    String?   // JSON array of { name, url, mimeType, size, kind } copied from Lead when "With attachments" is chosen
   remarks            String?
   loggedByName       String?
   status             String    @default("RECEIVED")
@@ -532,24 +539,48 @@ model EnquiryClarification {
 }
 
 model Activity {
-  id          String    @id @default(cuid())
-  companyId   String
-  clientId    String?
-  enquiryId   String?
-  kind        String    @default("FOLLOW_UP") // FOLLOW_UP | REMINDER | CALLBACK | AMC
-  title       String
-  notes       String?
-  dueDate     DateTime
-  assignedTo  String?
-  status      String    @default("OPEN") // OPEN | DONE | CANCELLED
-  completedAt DateTime?
-  createdAt   DateTime  @default(now())
+  id             String    @id @default(cuid())
+  companyId      String
+  clientId       String?
+  enquiryId      String?
+  quotationId    String?
+  stage          String    @default("ENQUIRY") // ENQUIRY | INSPECTION | REPORT_CREATION | BOR | ESTIMATION | QUOTATION | PO
+  kind           String    @default("FOLLOW_UP") // FOLLOW_UP | REMINDER | CALLBACK | AMC
+  title          String
+  notes          String?
+  dueDate        DateTime
+  assignedTo     String?
+  assignedUserId String?
+  status         String    @default("OPEN") // OPEN | DONE | CANCELLED
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
 
-  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  client  Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  enquiry Enquiry? @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  client    Client?       @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  enquiry   Enquiry?      @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  quotation Quotation?    @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  logs      FollowUpLog[]
 
   @@index([companyId, status, dueDate])
+  @@index([companyId, stage])
+}
+
+model FollowUpLog {
+  id               String    @id @default(cuid())
+  companyId        String
+  activityId       String
+  stage            String    @default("ENQUIRY")
+  logDate          DateTime  @default(now())
+  loggedByUserId   String?
+  loggedByName     String?
+  remarks          String
+  nextFollowUpDate DateTime?
+  createdAt        DateTime  @default(now())
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, logDate])
+  @@index([activityId, logDate])
 }
 
 model SiteInspection {
@@ -844,6 +875,8 @@ model Quotation {
   approvedAt      DateTime?
   rejectionReason String?
   clientStage     String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
+  poStatus        String    @default("NONE")  // NONE | AWAITING_PO | RECEIVED | REVISED
+  poRemarks       String?
   clientPoNumber      String?
   clientPoDate        DateTime?
   clientPoUrl         String?
@@ -854,6 +887,8 @@ model Quotation {
   refDrawings         String?
   paymentTerms        String?
   termsConditions     String?
+  optionalOfferHeading String?
+  optionalOfferLines   String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -865,6 +900,7 @@ model Quotation {
   lines      QuotationLine[]
   boqs       Boq[]
   projects   Project[]
+  activities Activity[]
 
   @@unique([companyId, quoteNo])
   @@index([companyId, approvalStatus, clientStage])
@@ -1151,7 +1187,10 @@ model PurchaseOrder {
   taxAmount        Decimal  @default(0) @db.Decimal(14, 2)
   grandTotal       Decimal  @default(0) @db.Decimal(14, 2)
   retentionPercent Decimal  @default(0) @db.Decimal(5, 2) // Optional, configurable later
-  status           String   @default("DRAFT") // DRAFT | APPROVED | ISSUED | RECEIVED | CLOSED | CANCELLED
+  warehouse        String?
+  approvalStatus   String   @default("DRAFT") // DRAFT | PENDING_APPROVAL | APPROVED | REJECTED
+  approvalComments String?
+  status           String   @default("DRAFT") // DRAFT | APPROVED | SENT | CONFIRMED | PARTIAL | ISSUED | RECEIVED | INVOICED | REJECTED | CLOSED | CANCELLED
   notes            String?
   createdAt        DateTime @default(now())
 
@@ -1425,7 +1464,11 @@ model Attendance {
   workDate      DateTime
   status        String   @default("PRESENT") // PRESENT | ABSENT | LEAVE | HALF_DAY
   hoursWorked   Decimal  @default(8) @db.Decimal(6, 2)
+  breakHours    Decimal  @default(0) @db.Decimal(6, 2)
   overtimeHours Decimal  @default(0) @db.Decimal(6, 2)
+  timeIn        String?
+  timeOut       String?
+  scopeName     String?
   category      String   @default("Skilled")
   hourlyRate    Decimal  @default(0) @db.Decimal(10, 2)
   labourCost    Decimal  @default(0) @db.Decimal(14, 2)
@@ -1497,10 +1540,16 @@ model Vehicle {
   model           String?
   plateNo         String
   currentHandler  String?
+  licenseNo       String?
+  licenseExpiry   DateTime?
+  licenseFile     String?
   mulkiyaNo       String?
   mulkiyaExpiry   DateTime?
+  mulkiyaFile     String?
   insurancePolicy String?
   insuranceExpiry DateTime?
+  insuranceFile   String?
+  extraDocs       String?
   isActive        Boolean   @default(true)
   createdAt       DateTime  @default(now())
 
@@ -1526,5 +1575,35 @@ model DriverAssignment {
   vehicle  Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   employee Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
 
+  @@index([companyId])
+}
+
+model Designation {
+  id         String   @id @default(cuid())
+  companyId  String
+  name       String
+  department String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, name])
+  @@index([companyId])
+}
+
+model PoApprovalLevel {
+  id                   String   @id @default(cuid())
+  companyId            String
+  levelNumber          Int
+  levelName            String
+  amountLimit          Decimal? @db.Decimal(14, 2)
+  requiredDesignations String?
+  requiredApprovers    Int      @default(1)
+  createdAt            DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, levelNumber])
   @@index([companyId])
 }

@@ -52,6 +52,8 @@ export default function ClientsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [gradeFilter, setGradeFilter] = useState("ALL");
+  const [callStatusFilter, setCallStatusFilter] = useState("ALL");
+  const [oldBalModal, setOldBalModal] = useState<{ client: any; mode: "ADD" | "PAY"; amount: string } | null>(null);
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -137,12 +139,14 @@ export default function ClientsPage() {
   const q = search.trim().toLowerCase();
   const filteredClients = allClients.filter((c) => {
     if (gradeFilter !== "ALL" && c.gradeCategoryId !== gradeFilter) return false;
+    if (callStatusFilter !== "ALL" && (c.callStatus || "") !== callStatusFilter) return false;
     if (!q) return true;
     return (
       (c.name || "").toLowerCase().includes(q) ||
       (c.trnNumber || "").toLowerCase().includes(q) ||
       (c.phone || "").toLowerCase().includes(q) ||
       (c.email || "").toLowerCase().includes(q) ||
+      (c.concernPerson || "").toLowerCase().includes(q) ||
       (c.location || "").toLowerCase().includes(q)
     );
   });
@@ -184,6 +188,9 @@ export default function ClientsPage() {
       creditLimit: Number(c.creditLimit || 0),
       creditDays: Number(c.creditDays || 30),
       oldBalance: Number(c.oldBalance || 0),
+      concernPerson: c.concernPerson || "",
+      callStatus: c.callStatus || "",
+      callNotes: c.callNotes || "",
       notes: c.notes || "",
     });
     setModalOpen(true);
@@ -306,6 +313,12 @@ export default function ClientsPage() {
             <option value="ALL">All Categories</option>
             {grades.map((g: any) => (
               <option key={g.id} value={g.id}>{g.name}</option>
+            ))}
+          </Select>
+          <Select className="w-44" value={callStatusFilter} onChange={(e) => setCallStatusFilter(e.target.value)}>
+            <option value="ALL">All Call Statuses</option>
+            {["HOT_ENQ", "COOL_ENQ", "WARM_ENQ", "DONT_CALL", "APPOINTMENT_DONE", "DEMO_DONE", "SALE_DONE"].map((cs) => (
+              <option key={cs} value={cs}>{cs.replace(/_/g, " ")}</option>
             ))}
           </Select>
         </div>
@@ -597,9 +610,50 @@ export default function ClientsPage() {
                   )}
                 </Card>
               </div>
+              {canEdit && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs">
+                    <span className="font-semibold text-slate-700">Old Balance:</span>{" "}
+                    <span className="font-mono font-bold text-slate-900">{formatMoney(c.oldBalance || 0, "")}</span>
+                    {c.callStatus && <span className="ml-2 rounded-full bg-brand-50 px-2 py-0.5 text-[10px] font-semibold text-brand-700">{c.callStatus.replace(/_/g, " ")}</span>}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => setOldBalModal({ client: c, mode: "ADD", amount: "" })}>+ Add Balance</Button>
+                    <Button size="sm" onClick={() => setOldBalModal({ client: c, mode: "PAY", amount: "" })}>Pay Old Balance</Button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })()}
+      </Modal>
+
+      {/* OLD BALANCE ADD / PAY MODAL */}
+      <Modal open={Boolean(oldBalModal)} onClose={() => setOldBalModal(null)} title={`${oldBalModal?.mode === "PAY" ? "Pay" : "Add"} Old Balance — ${oldBalModal?.client?.name || ""}`}>
+        {oldBalModal && (
+          <form
+            className="space-y-3 text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await apiFetch("/api/v1/crm", {
+                method: "PATCH",
+                body: JSON.stringify({ entity: "client_old_balance_adjust", id: oldBalModal.client.id, mode: oldBalModal.mode, amount: Number(oldBalModal.amount) }),
+              });
+              setOldBalModal(null);
+              await load();
+              setFeedback({ type: "success", text: `Updated old balance for ${oldBalModal.client.name}` });
+            }}
+          >
+            <div className="rounded-lg bg-slate-50 p-2.5">Current Old Balance: <strong>{formatMoney(oldBalModal.client.oldBalance || 0, "")}</strong></div>
+            <Field label="Amount" required>
+              <Input type="number" step="0.01" min="0.01" required value={oldBalModal.amount} onChange={(e) => setOldBalModal({ ...oldBalModal, amount: e.target.value })} />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setOldBalModal(null)}>Cancel</Button>
+              <Button type="submit">{oldBalModal.mode === "PAY" ? "Record Payment" : "Add Balance"}</Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* NEW / EDIT CLIENT MODAL */}
@@ -611,6 +665,22 @@ export default function ClientsPage() {
             </Field>
             <Field label="TRN / Tax ID">
               <Input value={form.trnNumber || ""} onChange={(e) => setForm({ ...form, trnNumber: e.target.value })} />
+            </Field>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Concern Person">
+              <Input value={form.concernPerson || ""} onChange={(e) => setForm({ ...form, concernPerson: e.target.value })} placeholder="PRO / Contact" />
+            </Field>
+            <Field label="Call Status">
+              <Select value={form.callStatus || ""} onChange={(e) => setForm({ ...form, callStatus: e.target.value })}>
+                <option value="">— Select —</option>
+                {["HOT_ENQ", "COOL_ENQ", "WARM_ENQ", "DONT_CALL", "APPOINTMENT_DONE", "DEMO_DONE", "SALE_DONE"].map((cs) => (
+                  <option key={cs} value={cs}>{cs.replace(/_/g, " ")}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Call Notes">
+              <Input value={form.callNotes || ""} onChange={(e) => setForm({ ...form, callNotes: e.target.value })} />
             </Field>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

@@ -226,7 +226,7 @@ export function Tabs({
   onChange: (id: string) => void;
 }) {
   return (
-    <div className="no-print inline-flex flex-wrap items-center gap-1 rounded-2xl border border-stone-200/80 bg-white/70 p-1 backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/70">
+    <div className="no-print inline-flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-stone-200/80 bg-white/70 p-1 backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/70">
       {tabs.map((t) => {
         const isActive = t.id === active;
         return (
@@ -235,7 +235,7 @@ export function Tabs({
             type="button"
             onClick={() => onChange(t.id)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap",
               isActive
                 ? "bg-[#181b1a] text-white shadow-sm dark:bg-white dark:text-zinc-900"
                 : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",

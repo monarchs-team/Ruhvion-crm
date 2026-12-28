@@ -5,7 +5,17 @@ import { useParams, useRouter } from "next/navigation";
 import { Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { canManageWorkspaceUsers, isCompanyWideRole } from "@/lib/permissions";
+import {
+  ALL_CRM_PANELS,
+  canAssignRole,
+  canManageWorkspaceUsers,
+  CrmPanelId,
+  DEFAULT_CRM_PANELS_BY_ROLE,
+  ExtraViewKey,
+  getAllowedCrmPanels,
+  isCompanyWideRole,
+  ROLE_LABELS,
+} from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
@@ -26,6 +36,13 @@ export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, any>>({});
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ entity: string; id: string; label: string } | null>(null);
+  const [accessModalUser, setAccessModalUser] = useState<any>(null);
+  const [accessForm, setAccessForm] = useState<{ role: string; panels: CrmPanelId[]; extraViews: ExtraViewKey[]; linkedEmployeeId: string }>({
+    role: "SALES",
+    panels: [],
+    extraViews: [],
+    linkedEmployeeId: "",
+  });
   const [busy, setBusy] = useState(false);
 
   const canEdit = can("settings", "edit");
@@ -312,10 +329,10 @@ export default function SettingsPage() {
 
       {tab === "users" && (
         <Card className="p-4 overflow-x-auto">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Workspace Users & Role Permissions</h3>
-              <p className="text-[11px] text-slate-500">ADMIN: full access + delete · MANAGER: edit + approve (no delete) · STAFF: daily create/edit (no approve/delete/settings)</p>
+              <h3 className="text-sm font-bold text-slate-900">Workspace Users &amp; Role-Based Panel Control</h3>
+              <p className="text-[11px] text-slate-500">Branch Admin &amp; Admin can assign roles (Branch Admin, Manager, Sales, Engineer, Accountant, Project Manager) and control each user&apos;s CRM panels &amp; extra view access.</p>
             </div>
             {canManageUsers && (
               <Button
@@ -323,7 +340,11 @@ export default function SettingsPage() {
                 onClick={() => {
                   const defaultBranch = data.branches.find((b: any) => b.isDefault) || data.branches[0];
                   setEditingId(null);
-                  setForm({ role: "STAFF", branchIds: defaultBranch ? [defaultBranch.id] : [] });
+                  setForm({
+                    role: "SALES",
+                    branchIds: defaultBranch ? [defaultBranch.id] : [],
+                    extraAccess: { panels: DEFAULT_CRM_PANELS_BY_ROLE.SALES, extraViews: [], linkedEmployeeId: null },
+                  });
                   setModal("user");
                 }}
               >
@@ -332,26 +353,63 @@ export default function SettingsPage() {
             )}
           </div>
           <table className="w-full text-left text-xs">
-            <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Email</th><th className="py-2 pr-3">Role</th><th className="py-2 pr-3 whitespace-nowrap">Last Login</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
+            <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Email</th><th className="py-2 pr-3">Role</th><th className="py-2 pr-3">Assigned Panels</th><th className="py-2 pr-3 whitespace-nowrap">Last Login</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {data.users.map((u: any) => (
+              {data.users.map((u: any) => {
+                const userPanels = getAllowedCrmPanels(u.role, u.extraAccess);
+                const assignableRoles = ["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "STAFF", "VIEWER", "GENERAL_MANAGER", "ADMIN", "SYSTEM_ADMIN"].filter(
+                  (r) => r === u.role || canAssignRole(role, false, r),
+                );
+                return (
                 <tr key={u.membershipId}>
                   <td className="py-2.5 pr-3 font-semibold text-slate-900">{u.fullName}</td>
                   <td className="py-2.5 pr-3 text-slate-600">{u.email}</td>
                   <td className="py-2.5 pr-3">
-                    {isAdmin ? (
+                    {canManageUsers && canAssignRole(role, false, u.role) ? (
                       <select className="rounded border border-slate-200 px-2 py-1 text-[11px]" value={u.role} onChange={(e) => updateUserRole(u.membershipId, e.target.value)}>
-                        {["SYSTEM_ADMIN", "ADMIN", "BRANCH_ADMIN", "GENERAL_MANAGER", "MANAGER", "SITE_INSPECTOR", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => <option key={r} value={r}>{r}</option>)}
+                        {assignableRoles.map((r) => <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>)}
                       </select>
                     ) : <Badge label={u.role} />}
                   </td>
+                  <td className="py-2.5 pr-3">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {userPanels.length}/{ALL_CRM_PANELS.length} panels
+                      </span>
+                      {(u.extraAccess?.extraViews || []).map((ev: string) => (
+                        <span key={ev} className="rounded-full bg-brand-50 px-1.5 py-0.5 text-[10px] font-medium text-brand-700">
+                          +{ev.replace("VIEW_", "")}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
                   <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(u.lastLoginAt)}</td>
                   <td className="py-2.5 pr-3"><Badge status={u.isActive ? "ACTIVE" : "INACTIVE"} /></td>
-                  <td className="py-2.5">
-                    {canDelete && u.isActive && <Button size="sm" variant="ghost" className="text-rose-600" aria-label="Deactivate user" onClick={() => setConfirm({ entity: "user", id: u.membershipId, label: u.email })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                  <td className="py-2.5 whitespace-nowrap">
+                    <div className="flex items-center gap-1">
+                      {canManageUsers && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setAccessModalUser(u);
+                            setAccessForm({
+                              role: u.role,
+                              panels: getAllowedCrmPanels(u.role, u.extraAccess),
+                              extraViews: u.extraAccess?.extraViews || [],
+                              linkedEmployeeId: u.extraAccess?.linkedEmployeeId || "",
+                            });
+                          }}
+                        >
+                          Panels &amp; Access
+                        </Button>
+                      )}
+                      {canDelete && u.isActive && <Button size="sm" variant="ghost" className="text-rose-600" aria-label="Deactivate user" onClick={() => setConfirm({ entity: "user", id: u.membershipId, label: u.email })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                    </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </Card>
@@ -461,23 +519,117 @@ export default function SettingsPage() {
               </div>
             </Card>
           </div>
+          <Card className="p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Designations Master</h3>
+              {canCreate && <Button size="sm" variant="secondary" onClick={() => { setEditingId(null); setForm({}); setModal("designation"); }}><Plus className="h-3 w-3" /> Add Designation</Button>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(data.designations || []).map((d: any) => (
+                <div key={d.id} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+                  <span className="font-semibold text-slate-800">{d.name}</span>
+                  {d.department && <span className="text-[10px] text-slate-500">({d.department})</span>}
+                  {canDelete && (
+                    <button type="button" onClick={() => setConfirm({ entity: "designation", id: d.id, label: d.name })} className="text-rose-500 hover:text-rose-700">
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {!(data.designations || []).length && <p className="text-xs text-slate-500">No designations added yet.</p>}
+            </div>
+          </Card>
         </div>
       )}
 
       {/* MODALS */}
-      <Modal open={modal === "user"} onClose={() => setModal(null)} title="Add User to Workspace">
+      <Modal open={modal === "user"} onClose={() => setModal(null)} title="Add User to Workspace" maxWidth="max-w-2xl">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("user", form); }}>
-          <Field label="Full Name" required><Input required value={form.fullName || ""} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></Field>
-          <Field label="Email" required><Input type="email" required value={form.email || ""} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
-          <Field label="Temporary Password (min 8 chars)" required><Input type="password" minLength={8} required value={form.password || ""} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field>
-          <Field label="Role">
-            <Select value={form.role || "STAFF"} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-              {["BRANCH_ADMIN", "SITE_INSPECTOR", "MANAGER", "GENERAL_MANAGER", "ADMIN", "STAFF", "SALES", "ENGINEER", "ESTIMATOR", "PROJECT_MANAGER", "ACCOUNTANT", "VIEWER"].map((r) => (
-                <option key={r} value={r}>{r}</option>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Full Name" required><Input required value={form.fullName || ""} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></Field>
+            <Field label="Email" required><Input type="email" required value={form.email || ""} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
+            <Field label="Temporary Password (min 8 chars)" required><Input type="password" minLength={8} required value={form.password || ""} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field>
+            <Field label="Role">
+              <Select
+                value={form.role || "SALES"}
+                onChange={(e) => {
+                  const nextRole = e.target.value;
+                  setForm({
+                    ...form,
+                    role: nextRole,
+                    extraAccess: {
+                      ...(form.extraAccess || {}),
+                      panels: DEFAULT_CRM_PANELS_BY_ROLE[nextRole] || DEFAULT_CRM_PANELS_BY_ROLE.VIEWER,
+                    },
+                  });
+                }}
+              >
+                {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
+                  .filter((r) => canAssignRole(role, false, r))
+                  .map((r) => (
+                    <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>
+                  ))}
+              </Select>
+            </Field>
+          </div>
+          <Field label="Linked Employee (Optional)">
+            <Select
+              value={form.extraAccess?.linkedEmployeeId || ""}
+              onChange={(e) => setForm({ ...form, extraAccess: { ...(form.extraAccess || {}), linkedEmployeeId: e.target.value || null } })}
+            >
+              <option value="">— None —</option>
+              {(data.employees || []).map((emp: any) => (
+                <option key={emp.id} value={emp.id}>{emp.fullName} ({emp.empCode}{emp.designation ? ` · ${emp.designation}` : ""})</option>
               ))}
             </Select>
           </Field>
-          {!isCompanyWideRole(form.role || "STAFF") && (
+          <Field label="Assigned CRM Panels (Role Defaults — Customize Anytime)">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 p-2.5">
+              {ALL_CRM_PANELS.map((p) => {
+                const panels: CrmPanelId[] = form.extraAccess?.panels || DEFAULT_CRM_PANELS_BY_ROLE[form.role || "SALES"] || [];
+                const checked = panels.includes(p.id);
+                return (
+                  <label key={p.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...panels, p.id] : panels.filter((id) => id !== p.id);
+                        setForm({ ...form, extraAccess: { ...(form.extraAccess || {}), panels: next } });
+                      }}
+                    />
+                    <span>{p.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
+          <Field label="Extra View Access">
+            <div className="flex flex-wrap gap-4 rounded-lg border border-slate-200 p-2.5">
+              {([
+                { key: "VIEW_ESTIMATION", label: "View Estimation" },
+                { key: "VIEW_QUOTATION", label: "View Quotation" },
+                { key: "VIEW_BOR", label: "View BOR" },
+              ] as const).map((ev) => {
+                const list: ExtraViewKey[] = form.extraAccess?.extraViews || [];
+                const checked = list.includes(ev.key);
+                return (
+                  <label key={ev.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...list, ev.key] : list.filter((x) => x !== ev.key);
+                        setForm({ ...form, extraAccess: { ...(form.extraAccess || {}), extraViews: next } });
+                      }}
+                    />
+                    <span>{ev.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
+          {!isCompanyWideRole(form.role || "SALES") && (
             <Field label="Assigned Branches" required>
               <div className="max-h-32 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2.5">
                 {data.branches.map((b: any) => {
@@ -505,6 +657,139 @@ export default function SettingsPage() {
           )}
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Add User</Button></div>
         </form>
+      </Modal>
+
+      <Modal open={Boolean(accessModalUser)} onClose={() => setAccessModalUser(null)} title={`Panels & Role Access — ${accessModalUser?.fullName || ""}`} maxWidth="max-w-2xl">
+        {accessModalUser && (
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setFeedback(null);
+              try {
+                if (accessForm.role !== accessModalUser.role && canAssignRole(role, false, accessForm.role)) {
+                  await apiFetch("/api/v1/settings", {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                      entity: "user_role",
+                      id: accessModalUser.membershipId,
+                      role: accessForm.role,
+                      extraAccess: {
+                        panels: accessForm.panels,
+                        extraViews: accessForm.extraViews,
+                        linkedEmployeeId: accessForm.linkedEmployeeId || null,
+                      },
+                    }),
+                  });
+                } else {
+                  await apiFetch("/api/v1/settings", {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                      entity: "user_access",
+                      id: accessModalUser.membershipId,
+                      extraAccess: {
+                        panels: accessForm.panels,
+                        extraViews: accessForm.extraViews,
+                        linkedEmployeeId: accessForm.linkedEmployeeId || null,
+                      },
+                    }),
+                  });
+                }
+                setAccessModalUser(null);
+                await load();
+                setFeedback({ type: "success", text: `Updated panels & access for ${accessModalUser.fullName}` });
+              } catch (err) {
+                setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to update access" });
+              }
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Role">
+                <Select
+                  value={accessForm.role}
+                  disabled={!canAssignRole(role, false, accessModalUser.role)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value;
+                    setAccessForm({
+                      ...accessForm,
+                      role: nextRole,
+                      panels: DEFAULT_CRM_PANELS_BY_ROLE[nextRole] || DEFAULT_CRM_PANELS_BY_ROLE.VIEWER,
+                    });
+                  }}
+                >
+                  {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
+                    .filter((r) => r === accessModalUser.role || canAssignRole(role, false, r))
+                    .map((r) => (
+                      <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>
+                    ))}
+                </Select>
+              </Field>
+              <Field label="Linked Employee">
+                <Select
+                  value={accessForm.linkedEmployeeId}
+                  onChange={(e) => setAccessForm({ ...accessForm, linkedEmployeeId: e.target.value })}
+                >
+                  <option value="">— None —</option>
+                  {(data.employees || []).map((emp: any) => (
+                    <option key={emp.id} value={emp.id}>{emp.fullName} ({emp.empCode})</option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+            <Field label="CRM Panels Allowed (Branch Admin Control)">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 p-3">
+                {ALL_CRM_PANELS.map((p) => {
+                  const checked = accessForm.panels.includes(p.id);
+                  return (
+                    <label key={p.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...accessForm.panels, p.id]
+                            : accessForm.panels.filter((id) => id !== p.id);
+                          setAccessForm({ ...accessForm, panels: next });
+                        }}
+                      />
+                      <span>{p.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </Field>
+            <Field label="Extra View Access">
+              <div className="flex flex-wrap gap-4 rounded-lg border border-slate-200 p-2.5">
+                {([
+                  { key: "VIEW_ESTIMATION", label: "View Estimation" },
+                  { key: "VIEW_QUOTATION", label: "View Quotation" },
+                  { key: "VIEW_BOR", label: "View BOR" },
+                ] as const).map((ev) => {
+                  const checked = accessForm.extraViews.includes(ev.key);
+                  return (
+                    <label key={ev.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...accessForm.extraViews, ev.key]
+                            : accessForm.extraViews.filter((x) => x !== ev.key);
+                          setAccessForm({ ...accessForm, extraViews: next });
+                        }}
+                      />
+                      <span>{ev.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" type="button" onClick={() => setAccessModalUser(null)}>Cancel</Button>
+              <Button type="submit">Save Panels &amp; Access</Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       <Modal open={modal === "branch"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Branch" : "Add Branch"}>
@@ -542,7 +827,20 @@ export default function SettingsPage() {
             <Field label="Unit"><Input value={form.unit || "LOT"} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></Field>
             <Field label="Default Rate"><Input type="number" value={form.defaultRate ?? 0} onChange={(e) => setForm({ ...form, defaultRate: e.target.value })} /></Field>
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Parent Service (Optional)"><Input value={form.parentName || ""} onChange={(e) => setForm({ ...form, parentName: e.target.value })} placeholder="For sub-services" /></Field>
+            <Field label="Reminder Days"><Input type="number" min={0} value={form.reminderDays ?? ""} onChange={(e) => setForm({ ...form, reminderDays: e.target.value || null })} placeholder="e.g. 30" /></Field>
+          </div>
+          <Field label="SMS Template (Optional)"><Input value={form.smsTemplate || ""} onChange={(e) => setForm({ ...form, smsTemplate: e.target.value })} placeholder="Auto-reminder SMS text..." /></Field>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Service</Button></div>
+        </form>
+      </Modal>
+
+      <Modal open={modal === "designation"} onClose={() => setModal(null)} title="Add Designation">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("designation", form); }}>
+          <Field label="Designation Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Site Engineer" /></Field>
+          <Field label="Department (Optional)"><Input value={form.department || ""} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="e.g. Operations" /></Field>
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Designation</Button></div>
         </form>
       </Modal>
 

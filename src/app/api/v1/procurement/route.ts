@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   const { companyId } = auth.ctx;
 
   try {
-    const [vendors, items, movements, purchaseOrders, purchaseBills, projects, boqs] = await Promise.all([
+    const [vendors, items, movements, purchaseOrders, purchaseBills, projects, boqs, poApprovalLevels] = await Promise.all([
       prisma.vendor.findMany({ where: { companyId, isActive: true }, orderBy: { createdAt: "desc" } }),
       prisma.inventoryItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
       prisma.stockMovement.findMany({ where: { companyId }, include: { item: { select: { sku: true, name: true, unit: true } }, project: { select: { projectCode: true } } }, orderBy: { movedAt: "desc" }, take: 100 }),
@@ -18,6 +18,7 @@ export async function GET(req: Request) {
       prisma.purchaseBill.findMany({ where: { companyId }, include: { vendor: { select: { name: true } }, project: { select: { projectCode: true } }, purchaseOrder: { select: { poNo: true } } }, orderBy: { createdAt: "desc" } }),
       prisma.project.findMany({ where: { companyId }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
       prisma.boq.findMany({ where: { companyId }, select: { id: true, boqNo: true, docType: true, companyName: true, grandTotal: true, status: true }, orderBy: { createdAt: "desc" } }),
+      prisma.poApprovalLevel.findMany({ where: { companyId }, orderBy: { levelNumber: "asc" } }),
     ]);
 
     return NextResponse.json({
@@ -28,6 +29,7 @@ export async function GET(req: Request) {
       purchaseBills: purchaseBills.map((b) => ({ ...b, baseAmount: num(b.baseAmount), taxAmount: num(b.taxAmount), totalAmount: num(b.totalAmount), paidAmount: num(b.paidAmount) })),
       projects,
       boqs: boqs.map((b) => ({ ...b, grandTotal: num(b.grandTotal) })),
+      poApprovalLevels: poApprovalLevels.map((l) => ({ ...l, amountLimit: l.amountLimit !== null ? num(l.amountLimit) : null })),
     });
   } catch (err) {
     return handleApiError(err);
@@ -107,7 +109,7 @@ export async function POST(req: Request) {
       const data = z.object({
         itemId: z.string().min(1),
         projectId: z.string().optional().or(z.literal("")),
-        movementType: z.enum(["GRN", "ISSUE_TO_PROJECT", "RETURN", "ADJUSTMENT"]),
+        movementType: z.enum(["GRN", "ISSUE_TO_PROJECT", "RETURN", "TRANSFER", "ADJUSTMENT"]),
         qty: z.coerce.number().min(0.01),
         unitCost: z.coerce.number().min(0).optional(),
         referenceNo: z.string().optional(),
@@ -221,6 +223,35 @@ export async function POST(req: Request) {
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "PurchaseBill", bill.id, `Recorded bill ${bill.billNo} (${ctx.currency} ${totalAmount})`);
       return NextResponse.json(bill, { status: 201 });
+    }
+
+    if (entity === "po_approval_level") {
+      const data = z.object({
+        levelNumber: z.coerce.number().int().min(1),
+        levelName: z.string().min(2),
+        amountLimit: z.coerce.number().min(0).optional().nullable(),
+        requiredDesignations: z.string().optional(),
+        requiredApprovers: z.coerce.number().int().min(1).default(1),
+      }).parse(body);
+      const lvl = await prisma.poApprovalLevel.upsert({
+        where: { companyId_levelNumber: { companyId: ctx.companyId, levelNumber: data.levelNumber } },
+        create: {
+          companyId: ctx.companyId,
+          levelNumber: data.levelNumber,
+          levelName: data.levelName.trim(),
+          amountLimit: data.amountLimit ?? null,
+          requiredDesignations: data.requiredDesignations || null,
+          requiredApprovers: data.requiredApprovers,
+        },
+        update: {
+          levelName: data.levelName.trim(),
+          amountLimit: data.amountLimit ?? null,
+          requiredDesignations: data.requiredDesignations || null,
+          requiredApprovers: data.requiredApprovers,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "PoApprovalLevel", lvl.id, `Saved PO approval level ${lvl.levelNumber}: ${lvl.levelName}`);
+      return NextResponse.json(lvl, { status: 201 });
     }
 
     return NextResponse.json({ error: "Unsupported entity" }, { status: 400 });
@@ -365,6 +396,11 @@ export async function DELETE(req: Request) {
       const del = await prisma.purchaseOrder.deleteMany({ where: { id, companyId: ctx.companyId } });
       if (del.count === 0) return NextResponse.json({ error: "PO not found" }, { status: 404 });
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "PurchaseOrder", id, `Deleted PO ${id}`);
+      return NextResponse.json({ ok: true });
+    }
+    if (entity === "po_approval_level") {
+      const del = await prisma.poApprovalLevel.deleteMany({ where: { id, companyId: ctx.companyId } });
+      if (del.count === 0) return NextResponse.json({ error: "Approval level not found" }, { status: 404 });
       return NextResponse.json({ ok: true });
     }
     return NextResponse.json({ error: "Unsupported delete entity" }, { status: 400 });

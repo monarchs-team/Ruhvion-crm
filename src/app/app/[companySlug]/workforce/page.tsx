@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
@@ -91,18 +91,56 @@ export default function WorkforcePage() {
         title="Workforce Management"
         subtitle="Employees, project labour attendance, leave approvals, payroll & vehicle fleet"
         actions={
-          (tab === "payroll" ? canApprove : canCreate) && (
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingId(null);
-                setForm({ status: "PRESENT", hoursWorked: 8, overtimeHours: 0, leaveType: "ANNUAL", month: new Date().getMonth() + 1, year: new Date().getFullYear(), workDate: new Date().toISOString().slice(0, 10) });
-                setModal(tab === "attendance" ? "attendance" : tab === "leaves" ? "leave" : tab === "payroll" ? "payroll" : tab === "fleet" ? "vehicle" : "employee");
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" /> {tab === "payroll" ? "Generate Payroll" : tab === "attendance" ? "Log Attendance" : tab === "leaves" ? "Request Leave" : tab === "fleet" ? "Add Vehicle" : "Add Employee"}
-            </Button>
-          )
+          <div className="flex flex-wrap gap-2">
+            {tab === "attendance" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const csv = [
+                    "Date,Employee,Project,Time In,Time Out,Hours,Overtime,Labour Cost,Status",
+                    ...data.attendances.map((a: any) => [
+                      formatDate(a.workDate),
+                      a.employee?.fullName || "",
+                      a.project?.projectCode || "General",
+                      a.timeIn || "",
+                      a.timeOut || "",
+                      a.hoursWorked,
+                      a.overtimeHours,
+                      a.labourCost,
+                      a.status,
+                    ].join(",")),
+                  ].join("\n");
+                  const blob = new Blob([csv], { type: "text/csv" });
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = "labour-attendance-report.csv";
+                  link.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                <Download className="h-3.5 w-3.5" /> Export Labour CSV
+              </Button>
+            )}
+            {tab === "attendance" && canCreate && (
+              <Button size="sm" variant="secondary" onClick={() => { setForm({ workDate: new Date().toISOString().slice(0, 10), projectId: "", entries: data.employees.map((e: any) => ({ employeeId: e.id, fullName: e.fullName, status: "PRESENT", timeIn: "08:00", timeOut: "17:00", hoursWorked: 8, overtimeHours: 0 })) }); setModal("bulk_attendance"); }}>
+                Bulk Attendance
+              </Button>
+            )}
+            {(tab === "payroll" ? canApprove : canCreate) && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setEditingId(null);
+                  setForm({ status: "PRESENT", hoursWorked: 8, overtimeHours: 0, timeIn: "08:00", timeOut: "17:00", leaveType: "ANNUAL", month: new Date().getMonth() + 1, year: new Date().getFullYear(), workDate: new Date().toISOString().slice(0, 10) });
+                  setModal(tab === "attendance" ? "attendance" : tab === "leaves" ? "leave" : tab === "payroll" ? "payroll" : tab === "fleet" ? "vehicle" : "employee");
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> {tab === "payroll" ? "Generate Payroll" : tab === "attendance" ? "Log Attendance" : tab === "leaves" ? "Request Leave" : tab === "fleet" ? "Add Vehicle" : "Add Employee"}
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -246,31 +284,55 @@ export default function WorkforcePage() {
       )}
 
       {tab === "fleet" && (
-        <Card className="p-4 overflow-x-auto">
-          <h3 className="mb-3 text-sm font-bold text-slate-900">Vehicles</h3>
-          {data.vehicles.length === 0 ? <EmptyState title="No vehicles registered" /> : (
-            <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Plate No</th><th className="py-2 pr-3">Vehicle</th><th className="py-2 pr-3">Handler</th><th className="py-2 pr-3 whitespace-nowrap">Mulkiya Exp</th><th className="py-2 pr-3 whitespace-nowrap">Insurance Exp</th><th className="py-2">Actions</th></tr></thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.vehicles.map((v: any) => (
-                  <tr key={v.id}>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{v.plateNo}</td>
-                    <td className="py-2.5 pr-3 font-semibold">{v.brand} {v.model || ""}</td>
-                    <td className="py-2.5 pr-3">{v.currentHandler || "—"}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.mulkiyaExpiry)}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.insuranceExpiry)}</td>
-                    <td className="py-2.5 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
-                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit vehicle" onClick={() => { setEditingId(v.id); setForm({ ...v, mulkiyaExpiry: v.mulkiyaExpiry ? formatDate(v.mulkiyaExpiry) : "", insuranceExpiry: v.insuranceExpiry ? formatDate(v.insuranceExpiry) : "" }); setModal("vehicle"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
-                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Archive vehicle" onClick={() => setConfirm({ entity: "vehicle", id: v.id, title: "Archive Vehicle?", desc: `Archive vehicle ${v.plateNo}?`, label: "Archive" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
+        <div className="space-y-4">
+          <Card className="p-4 overflow-x-auto">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Vehicles</h3>
+              {canCreate && <Button size="sm" variant="secondary" onClick={() => { setForm({ dateOut: new Date().toISOString().slice(0, 10) }); setModal("driver_assign"); }}><Plus className="h-3.5 w-3.5" /> Assign Driver</Button>}
+            </div>
+            {data.vehicles.length === 0 ? <EmptyState title="No vehicles registered" /> : (
+              <table className="w-full text-left text-xs">
+                <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Plate No</th><th className="py-2 pr-3">Vehicle</th><th className="py-2 pr-3">Handler</th><th className="py-2 pr-3 whitespace-nowrap">Mulkiya Exp</th><th className="py-2 pr-3 whitespace-nowrap">Insurance Exp</th><th className="py-2">Actions</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.vehicles.map((v: any) => (
+                    <tr key={v.id}>
+                      <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{v.plateNo}</td>
+                      <td className="py-2.5 pr-3 font-semibold">{v.brand} {v.model || ""}</td>
+                      <td className="py-2.5 pr-3">{v.currentHandler || "—"}</td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.mulkiyaExpiry)}</td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.insuranceExpiry)}</td>
+                      <td className="py-2.5 whitespace-nowrap">
+                        <div className="flex items-center gap-1">
+                          {canEdit && <Button size="sm" variant="ghost" aria-label="Edit vehicle" onClick={() => { setEditingId(v.id); setForm({ ...v, mulkiyaExpiry: v.mulkiyaExpiry ? formatDate(v.mulkiyaExpiry) : "", insuranceExpiry: v.insuranceExpiry ? formatDate(v.insuranceExpiry) : "" }); setModal("vehicle"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
+                          {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Archive vehicle" onClick={() => setConfirm({ entity: "vehicle", id: v.id, title: "Archive Vehicle?", desc: `Archive vehicle ${v.plateNo}?`, label: "Archive" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+          <Card className="p-4 overflow-x-auto">
+            <h3 className="mb-3 text-sm font-bold text-slate-900">Driver Usage Log</h3>
+            {!(data.driverAssignments || []).length ? <EmptyState title="No driver assignments logged" /> : (
+              <table className="w-full text-left text-xs">
+                <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Vehicle</th><th className="py-2 pr-3">Driver</th><th className="py-2 pr-3">Date Out</th><th className="py-2 pr-3">Returned</th><th className="py-2">Notes</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(data.driverAssignments || []).map((da: any) => (
+                    <tr key={da.id}>
+                      <td className="py-2 pr-3 font-mono font-bold text-brand-700">{da.vehicle?.plateNo} ({da.vehicle?.brand})</td>
+                      <td className="py-2 pr-3 font-semibold">{da.employee?.fullName || da.externalDriverName || "—"}</td>
+                      <td className="py-2 pr-3">{formatDate(da.dateOut)}</td>
+                      <td className="py-2 pr-3">{da.dateReturn ? formatDate(da.dateReturn) : <Badge status="ACTIVE" />}</td>
+                      <td className="py-2 text-slate-600">{da.notes || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* MODALS */}
@@ -285,6 +347,15 @@ export default function WorkforcePage() {
             <Field label="Basic Salary"><Input type="number" value={form.basicSalary ?? 0} onChange={(e) => setForm({ ...form, basicSalary: e.target.value })} /></Field>
             <Field label="Housing Allow"><Input type="number" value={form.housingAllowance ?? 0} onChange={(e) => setForm({ ...form, housingAllowance: e.target.value })} /></Field>
             <Field label="Hourly Rate"><Input type="number" value={form.hourlyRate ?? 0} onChange={(e) => setForm({ ...form, hourlyRate: e.target.value })} /></Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Emirates ID"><Input value={form.emiratesId || ""} onChange={(e) => setForm({ ...form, emiratesId: e.target.value })} placeholder="784-..." /></Field>
+            <Field label="Visa Expiry"><Input type="date" value={form.visaExpiry ? String(form.visaExpiry).slice(0, 10) : ""} onChange={(e) => setForm({ ...form, visaExpiry: e.target.value })} /></Field>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Contract Start"><Input type="date" value={form.contractStartDate ? String(form.contractStartDate).slice(0, 10) : ""} onChange={(e) => setForm({ ...form, contractStartDate: e.target.value })} /></Field>
+            <Field label="Probation (Days)"><Input type="number" value={form.probationDays ?? 180} onChange={(e) => setForm({ ...form, probationDays: e.target.value })} /></Field>
+            <Field label="Notice (Days)"><Input type="number" value={form.noticeDays ?? 30} onChange={(e) => setForm({ ...form, noticeDays: e.target.value })} /></Field>
           </div>
           <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(form.isSupervisor)} onChange={(e) => setForm({ ...form, isSupervisor: e.target.checked })} /> Mark as Supervisor</label>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Employee</Button></div>
@@ -303,10 +374,37 @@ export default function WorkforcePage() {
             </>
           )}
           <div className="grid grid-cols-2 gap-3">
+            <Field label="Time In"><Input type="time" value={form.timeIn || "08:00"} onChange={(e) => setForm({ ...form, timeIn: e.target.value })} /></Field>
+            <Field label="Time Out"><Input type="time" value={form.timeOut || "17:00"} onChange={(e) => setForm({ ...form, timeOut: e.target.value })} /></Field>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
             <Field label="Hours Worked"><Input type="number" step="0.5" value={form.hoursWorked ?? 8} onChange={(e) => setForm({ ...form, hoursWorked: e.target.value })} /></Field>
+            <Field label="Break (Hrs)"><Input type="number" step="0.5" value={form.breakHours ?? 0} onChange={(e) => setForm({ ...form, breakHours: e.target.value })} /></Field>
             <Field label="Overtime Hours"><Input type="number" step="0.5" value={form.overtimeHours ?? 0} onChange={(e) => setForm({ ...form, overtimeHours: e.target.value })} /></Field>
           </div>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Log</Button></div>
+        </form>
+      </Modal>
+
+      <Modal open={modal === "bulk_attendance"} onClose={() => setModal(null)} title="Bulk Labour Attendance" maxWidth="max-w-3xl">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("bulk_attendance", form); }}>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Work Date" required><Input type="date" required value={form.workDate || ""} onChange={(e) => setForm({ ...form, workDate: e.target.value })} /></Field>
+            <Field label="Project (Optional)"><Select value={form.projectId || ""} onChange={(e) => setForm({ ...form, projectId: e.target.value })}><option value="">General</option>{data.projects.map((p: any) => <option key={p.id} value={p.id}>{p.projectCode}</option>)}</Select></Field>
+          </div>
+          <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 text-xs">
+            {(form.entries || []).map((entry: any, idx: number) => (
+              <div key={entry.employeeId} className="grid grid-cols-12 items-center gap-2 p-2">
+                <span className="col-span-4 font-semibold truncate">{entry.fullName}</span>
+                <Select className="col-span-3" value={entry.status} onChange={(e) => { const next = [...form.entries]; next[idx] = { ...entry, status: e.target.value }; setForm({ ...form, entries: next }); }}>
+                  <option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="LEAVE">Leave</option><option value="HALF_DAY">Half Day</option>
+                </Select>
+                <Input className="col-span-2" type="number" step="0.5" value={entry.hoursWorked} onChange={(e) => { const next = [...form.entries]; next[idx] = { ...entry, hoursWorked: e.target.value }; setForm({ ...form, entries: next }); }} placeholder="Hrs" />
+                <Input className="col-span-3" type="number" step="0.5" value={entry.overtimeHours} onChange={(e) => { const next = [...form.entries]; next[idx] = { ...entry, overtimeHours: e.target.value }; setForm({ ...form, entries: next }); }} placeholder="OT Hrs" />
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save All Attendance</Button></div>
         </form>
       </Modal>
 
@@ -344,10 +442,39 @@ export default function WorkforcePage() {
             <Field label="Handler"><Input value={form.currentHandler || ""} onChange={(e) => setForm({ ...form, currentHandler: e.target.value })} /></Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
+            <Field label="License No"><Input value={form.licenseNo || ""} onChange={(e) => setForm({ ...form, licenseNo: e.target.value })} /></Field>
+            <Field label="License Expiry"><Input type="date" value={form.licenseExpiry || ""} onChange={(e) => setForm({ ...form, licenseExpiry: e.target.value })} /></Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
             <Field label="Mulkiya Expiry"><Input type="date" value={form.mulkiyaExpiry || ""} onChange={(e) => setForm({ ...form, mulkiyaExpiry: e.target.value })} /></Field>
             <Field label="Insurance Expiry"><Input type="date" value={form.insuranceExpiry || ""} onChange={(e) => setForm({ ...form, insuranceExpiry: e.target.value })} /></Field>
           </div>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Vehicle</Button></div>
+        </form>
+      </Modal>
+
+      <Modal open={modal === "driver_assign"} onClose={() => setModal(null)} title="Assign Vehicle to Driver">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("driver_assignment", form); }}>
+          <Field label="Vehicle" required>
+            <Select required value={form.vehicleId || ""} onChange={(e) => setForm({ ...form, vehicleId: e.target.value })}>
+              <option value="">Select vehicle</option>
+              {data.vehicles.map((v: any) => <option key={v.id} value={v.id}>{v.plateNo} — {v.brand} {v.model || ""}</option>)}
+            </Select>
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Internal Employee">
+              <Select value={form.employeeId || ""} onChange={(e) => setForm({ ...form, employeeId: e.target.value })}>
+                <option value="">— External Driver —</option>
+                {data.employees.map((e: any) => <option key={e.id} value={e.id}>{e.fullName}</option>)}
+              </Select>
+            </Field>
+            <Field label="External Driver Name">
+              <Input value={form.externalDriverName || ""} onChange={(e) => setForm({ ...form, externalDriverName: e.target.value })} placeholder="If not an employee" />
+            </Field>
+          </div>
+          <Field label="Date Out" required><Input type="date" required value={form.dateOut || ""} onChange={(e) => setForm({ ...form, dateOut: e.target.value })} /></Field>
+          <Field label="Notes"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Assign Driver</Button></div>
         </form>
       </Modal>
 

@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { ArrowLeftRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeftRight, Download, Pencil, Plus, Printer, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "invoices" | "payments" | "receivables" | "expenses" | "cheques" | "accounts";
+type TabId = "invoices" | "payments" | "receivables" | "expenses" | "cheques" | "accounts" | "daybook";
 
 export default function FinancePage() {
   const { companySlug } = useParams<{ companySlug: string }>();
@@ -21,6 +21,7 @@ export default function FinancePage() {
   const [form, setForm] = useState<Record<string, any>>({});
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "delete" | "patch"; title: string; desc: string; label: string; entity: string; id: string; status?: string } | null>(null);
+  const [soaClientId, setSoaClientId] = useState<string>("");
   const [busy, setBusy] = useState(false);
 
   const canCreate = can("finance", "create");
@@ -85,6 +86,27 @@ export default function FinancePage() {
         subtitle="Billing, receipts, credit settlements, old balances, PDC cheques, expenses & banking"
         actions={
           <>
+            {tab === "invoices" && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const csv = [
+                    "Invoice No,Type,Client,Date,Subtotal,VAT,Grand Total,Paid,Status",
+                    ...data.invoices.map((i: any) => [i.invoiceNo, i.invoiceType, i.client?.name || "", formatDate(i.invoiceDate), i.subtotal || 0, i.taxAmount || 0, i.grandTotal, i.paidAmount, i.status].join(",")),
+                  ].join("\n");
+                  const blob = new Blob([csv], { type: "text/csv" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "sales-vat-report.csv";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                <Download className="h-3.5 w-3.5" /> Sales VAT CSV
+              </Button>
+            )}
             {tab === "accounts" && canCreate && (
               <Button variant="secondary" size="sm" onClick={() => { setEditingId(null); setForm({}); setModal("transfer"); }}>
                 <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer
@@ -111,6 +133,7 @@ export default function FinancePage() {
           { id: "expenses", label: "Expenses", count: data.expenses.length },
           { id: "cheques", label: "Cheques (PDC)", count: data.cheques.length },
           { id: "accounts", label: "Accounts & Banking", count: data.accounts.length },
+          { id: "daybook", label: "Daybook & SOA", count: (data.payments?.length || 0) + (data.expenses?.length || 0) },
         ]}
       />
 
@@ -212,6 +235,7 @@ export default function FinancePage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(e.totalAmount, "")}</td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
+                        <Button size="sm" variant="ghost" title="Print Expense Voucher" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /></Button>
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit expense" onClick={() => { setEditingId(e.id); setForm(e); setModal("expense"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete expense" onClick={() => setConfirm({ kind: "delete", entity: "expense", id: e.id, title: "Delete Expense?", desc: `Delete ${e.expenseNo} and refund ${formatMoney(e.totalAmount, "")} back to the account?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
@@ -258,6 +282,47 @@ export default function FinancePage() {
           )}
         </Card>
       )}
+
+      {tab === "daybook" && (() => {
+        const cashAndBankTotal = (data.accounts || []).reduce((s: number, a: any) => s + Number(a.currentBalance || 0), 0);
+        const totalCredits = (data.payments || []).filter((p: any) => ["RECEIPT", "ADVANCE", "CREDIT_SETTLEMENT"].includes(p.paymentType)).reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+        const totalDebits = (data.expenses || []).reduce((s: number, e: any) => s + Number(e.totalAmount || 0), 0) + (data.payments || []).filter((p: any) => p.paymentType === "VENDOR_PAYMENT" || p.paymentType === "REFUND").reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+        const clientInvoices = soaClientId ? (data.invoices || []).filter((i: any) => i.clientId === soaClientId) : [];
+        const clientPayments = soaClientId ? (data.payments || []).filter((p: any) => p.clientId === soaClientId) : [];
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Total Credits (Receipts)</div><div className="text-lg font-bold text-emerald-700">{formatMoney(totalCredits, "")}</div></Card>
+              <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Total Debits (Expenses &amp; Payouts)</div><div className="text-lg font-bold text-rose-600">{formatMoney(totalDebits, "")}</div></Card>
+              <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Closing Cash &amp; Bank</div><div className="text-lg font-bold text-slate-900">{formatMoney(cashAndBankTotal, "")}</div></Card>
+            </div>
+            <Card className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Company Statement of Account (SOA)</h3>
+                <Select className="w-64" value={soaClientId} onChange={(e) => setSoaClientId(e.target.value)}>
+                  <option value="">— Select Client for SOA —</option>
+                  {(data.clients || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </div>
+              {!soaClientId ? (
+                <p className="text-xs text-slate-500">Select a client above to view their billed invoices, receipts, and closing balance.</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Date</th><th className="py-2 pr-3">Ref No</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Debit (Billed)</th><th className="py-2 pr-3">Credit (Paid)</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {clientInvoices.map((inv: any) => (
+                      <tr key={inv.id}><td className="py-2 pr-3">{formatDate(inv.invoiceDate)}</td><td className="py-2 pr-3 font-mono font-bold">{inv.invoiceNo}</td><td className="py-2 pr-3">Invoice</td><td className="py-2 pr-3 font-semibold">{formatMoney(inv.grandTotal, "")}</td><td className="py-2 pr-3">—</td></tr>
+                    ))}
+                    {clientPayments.map((pay: any) => (
+                      <tr key={pay.id}><td className="py-2 pr-3">{formatDate(pay.paymentDate)}</td><td className="py-2 pr-3 font-mono font-bold">{pay.receiptNo}</td><td className="py-2 pr-3">{pay.paymentType}</td><td className="py-2 pr-3">—</td><td className="py-2 pr-3 font-semibold text-emerald-700">{formatMoney(pay.amount, "")}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          </div>
+        );
+      })()}
 
       {tab === "accounts" && (
         <div className="space-y-4">

@@ -65,6 +65,7 @@ export default async function CompanyWorkspaceLayout({
         fullName: ctx.userName,
         email: ctx.userEmail,
         role: ctx.role,
+        extraAccess: ctx.extraAccess,
         avatarUrl: userRec?.avatarUrl || null,
       }}
       companies={memberships.map((m) => ({

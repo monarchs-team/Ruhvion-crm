@@ -3,7 +3,14 @@ import { z } from "zod";
 import { Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, hashPassword, logAudit, requireTenant } from "@/lib/auth";
-import { canAssignRole, canManageWorkspaceUsers, isPlatformAdmin, resolveNewMembershipBranchPolicy, resolveRoleChangePolicy } from "@/lib/permissions";
+import {
+  canAssignRole,
+  canManageWorkspaceUsers,
+  isPlatformAdmin,
+  normalizeExtraAccess,
+  resolveNewMembershipBranchPolicy,
+  resolveRoleChangePolicy,
+} from "@/lib/permissions";
 import { handleApiError, num } from "@/lib/api";
 
 export async function GET(req: Request) {
@@ -13,7 +20,7 @@ export async function GET(req: Request) {
   const { companyId } = ctx;
 
   try {
-    const [myUser, company, branches, memberships, taxCodes, sequences, services, expenseHeaders, gradeCategories, termsTemplates] =
+    const [myUser, company, branches, memberships, employees, taxCodes, sequences, services, expenseHeaders, gradeCategories, termsTemplates, designations] =
       await Promise.all([
         prisma.user.findUnique({
           where: { id: ctx.userId },
@@ -32,12 +39,18 @@ export async function GET(req: Request) {
           },
           orderBy: { createdAt: "asc" },
         }),
+        prisma.employee.findMany({
+          where: { companyId, isActive: true },
+          select: { id: true, fullName: true, empCode: true, designation: true },
+          orderBy: { fullName: "asc" },
+        }),
         prisma.taxCode.findMany({ where: { companyId, isActive: true }, orderBy: { isDefault: "desc" } }),
         prisma.numberSequence.findMany({ where: { companyId }, orderBy: { docType: "asc" } }),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.expenseHeader.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.termsTemplate.findMany({ where: { companyId }, orderBy: { docType: "asc" } }),
+        prisma.designation.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
       ]);
 
     return NextResponse.json({
@@ -48,17 +61,20 @@ export async function GET(req: Request) {
         membershipId: m.id,
         role: m.role,
         allBranchesAccess: m.allBranchesAccess,
+        extraAccess: normalizeExtraAccess(m.extraAccess),
         branchIds: m.branchAssignments.map((b) => b.branchId),
         branches: m.branchAssignments.map((b) => b.branch),
         ...m.user,
         isActive: m.isActive && m.user.isActive,
       })),
+      employees,
       taxCodes: taxCodes.map((t) => ({ ...t, rate: num(t.rate) })),
       sequences,
       services: services.map((s) => ({ ...s, defaultRate: num(s.defaultRate) })),
       expenseHeaders,
       gradeCategories,
       termsTemplates,
+      designations,
     });
   } catch (err) {
     return handleApiError(err);
@@ -94,6 +110,7 @@ export async function POST(req: Request) {
         role: z.nativeEnum(Role).default(Role.STAFF),
         allBranchesAccess: z.boolean().optional(),
         branchIds: z.array(z.string()).optional(),
+        extraAccess: z.any().optional(),
       }).parse(body);
 
       if (!canAssignRole(ctx.role, ctx.isSystemAdmin, data.role)) {
@@ -136,12 +153,14 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Users cannot modify their own role or branch assignments" }, { status: 403 });
       }
 
+      const cleanExtraAccess = data.extraAccess ? normalizeExtraAccess(data.extraAccess) : undefined;
       const membership = existingMembership
         ? await prisma.membership.update({
             where: { id: existingMembership.id },
             data: {
               role: data.role,
               allBranchesAccess: data.allBranchesAccess !== undefined ? policy.allBranchesAccess : existingMembership.allBranchesAccess,
+              ...(cleanExtraAccess ? { extraAccess: cleanExtraAccess as any } : {}),
               isActive: true,
             },
           })
@@ -151,6 +170,7 @@ export async function POST(req: Request) {
               userId: user.id,
               role: data.role,
               allBranchesAccess: policy.allBranchesAccess,
+              ...(cleanExtraAccess ? { extraAccess: cleanExtraAccess as any } : {}),
             },
           });
 
@@ -172,9 +192,23 @@ export async function POST(req: Request) {
     }
 
     if (entity === "service") {
-      const data = z.object({ name: z.string().min(2), category: z.string().default("General"), unit: z.string().default("LOT"), defaultRate: z.coerce.number().min(0).default(0), smsTemplate: z.string().optional() }).parse(body);
+      const data = z.object({
+        name: z.string().min(2),
+        category: z.string().default("General"),
+        parentName: z.string().optional(),
+        unit: z.string().default("LOT"),
+        defaultRate: z.coerce.number().min(0).default(0),
+        reminderDays: z.coerce.number().int().min(0).optional().nullable(),
+        smsTemplate: z.string().optional(),
+      }).parse(body);
       const svc = await prisma.serviceItem.create({ data: { companyId: ctx.companyId, ...data } });
       return NextResponse.json(svc, { status: 201 });
+    }
+
+    if (entity === "designation") {
+      const data = z.object({ name: z.string().min(2), department: z.string().optional() }).parse(body);
+      const d = await prisma.designation.create({ data: { companyId: ctx.companyId, name: data.name.trim(), department: data.department?.trim() || null } });
+      return NextResponse.json(d, { status: 201 });
     }
 
     if (entity === "expense_header") {
@@ -317,6 +351,7 @@ export async function PATCH(req: Request) {
           role: roleVal,
           allBranchesAccess: policy.allBranchesAccess,
           isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
+          ...(body.extraAccess !== undefined ? { extraAccess: normalizeExtraAccess(body.extraAccess) as any } : {}),
         },
       });
 
@@ -331,6 +366,31 @@ export async function PATCH(req: Request) {
 
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Membership", String(body.id), `Changed role to ${roleVal}`);
       return NextResponse.json({ ok: true });
+    }
+
+    if (entity === "user_access") {
+      if (!canManageWorkspaceUsers(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: "Insufficient permissions to modify user panel access" }, { status: 403 });
+      }
+      const targetMembership = await prisma.membership.findFirst({
+        where: { id: String(body.id), companyId: ctx.companyId },
+        include: { branchAssignments: { select: { branchId: true } } },
+      });
+      if (!targetMembership) return NextResponse.json({ error: "User membership not found" }, { status: 404 });
+      if (
+        !ctx.allBranchesAccess &&
+        (targetMembership.allBranchesAccess ||
+          targetMembership.branchAssignments.some((b) => !ctx.allowedBranchIds.includes(b.branchId)))
+      ) {
+        return NextResponse.json({ error: "Branch Admin cannot modify users outside their permitted branches" }, { status: 403 });
+      }
+      const cleanExtra = normalizeExtraAccess(body.extraAccess);
+      await prisma.membership.update({
+        where: { id: targetMembership.id },
+        data: { extraAccess: cleanExtra as any },
+      });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Membership", targetMembership.id, "Updated user panel & extra view permissions");
+      return NextResponse.json({ ok: true, extraAccess: cleanExtra });
     }
 
     if (entity === "tax_code") {
@@ -454,6 +514,11 @@ export async function DELETE(req: Request) {
     if (entity === "grade_category") {
       const updated = await prisma.gradeCategory.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
       if (updated.count === 0) return NextResponse.json({ error: "Category not found" }, { status: 404 });
+      return NextResponse.json({ ok: true, mode: "archived" });
+    }
+    if (entity === "designation") {
+      const updated = await prisma.designation.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
+      if (updated.count === 0) return NextResponse.json({ error: "Designation not found" }, { status: 404 });
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     return NextResponse.json({ error: "Unsupported delete entity" }, { status: 400 });

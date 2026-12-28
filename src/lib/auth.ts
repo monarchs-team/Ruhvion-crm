@@ -5,7 +5,14 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { Role } from "@prisma/client";
 import { prisma } from "./prisma";
-import { AppAction, AppModule, canPerform, hasCompanyWideBranchAccess } from "./permissions";
+import {
+  AppAction,
+  AppModule,
+  canPerform,
+  hasCompanyWideBranchAccess,
+  normalizeExtraAccess,
+  UserExtraAccess,
+} from "./permissions";
 import { verifySameOrigin } from "./security";
 
 import { getEnv } from "./env";
@@ -55,6 +62,7 @@ export interface TenantContext {
   defaultTaxRate: number;
   country: string;
   role: Role;
+  extraAccess: UserExtraAccess;
   allBranchesAccess: boolean;
   allowedBranchIds: string[];
   defaultBranchId: string | null;
@@ -177,6 +185,7 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       defaultTaxRate: Number(session.company.defaultTaxRate),
       country: session.company.country,
       role: membership.role,
+      extraAccess: normalizeExtraAccess(membership.extraAccess),
       allBranchesAccess,
       allowedBranchIds: membership.branchAssignments.map((b) => b.branchId),
       defaultBranchId: defaultBranch?.id ?? null,

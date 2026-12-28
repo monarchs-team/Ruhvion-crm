@@ -104,3 +104,87 @@
 .nv-glass:hover {
   background: var(--nv-glass-hi);
 }
+
+/* Global Dark Theme Readability & Surface Normalization across all CRM/ERP Panels */
+:where(.dark) .text-slate-900 { color: #f5f5f4; }
+:where(.dark) .text-slate-800 { color: #e7e5e4; }
+:where(.dark) .text-slate-700 { color: #d6d3d1; }
+:where(.dark) .text-slate-600 { color: #a8a29e; }
+:where(.dark) .text-slate-500 { color: #a1a1aa; }
+:where(.dark) .text-slate-400 { color: #71717a; }
+:where(.dark) .text-brand-700,
+:where(.dark) .text-brand-800 { color: #2dd4bf; }
+
+:where(.dark) .bg-white { background-color: #18181b; }
+:where(.dark) .bg-white\/95 { background-color: rgba(24, 24, 27, 0.95); }
+:where(.dark) .bg-white\/90 { background-color: rgba(24, 24, 27, 0.9); }
+:where(.dark) .bg-white\/85 { background-color: rgba(24, 24, 27, 0.85); }
+:where(.dark) .bg-white\/80 { background-color: rgba(24, 24, 27, 0.8); }
+:where(.dark) .bg-white\/70 { background-color: rgba(24, 24, 27, 0.72); }
+
+:where(.dark) .bg-slate-50,
+:where(.dark) .bg-slate-50\/80,
+:where(.dark) .bg-slate-50\/70,
+:where(.dark) .bg-slate-50\/60,
+:where(.dark) .bg-slate-50\/50,
+:where(.dark) .bg-slate-50\/40,
+:where(.dark) .bg-slate-100 {
+  background-color: rgba(39, 39, 42, 0.65);
+}
+
+:where(.dark) .hover\:bg-slate-50:hover,
+:where(.dark) .hover\:bg-slate-100:hover {
+  background-color: rgba(39, 39, 42, 0.78);
+}
+
+:where(.dark) .bg-brand-50,
+:where(.dark) .bg-brand-50\/60,
+:where(.dark) .bg-brand-50\/30,
+:where(.dark) .hover\:bg-brand-50:hover,
+:where(.dark) .hover\:bg-brand-50\/50:hover,
+:where(.dark) .hover\:bg-brand-100:hover {
+  background-color: rgba(20, 184, 166, 0.16);
+}
+
+:where(.dark) .border-slate-100,
+:where(.dark) .border-slate-200,
+:where(.dark) .border-slate-200\/80,
+:where(.dark) .border-slate-300 {
+  border-color: rgba(63, 63, 70, 0.85);
+}
+
+:where(.dark) .border-brand-200,
+:where(.dark) .border-brand-200\/80 {
+  border-color: rgba(45, 212, 191, 0.32);
+}
+
+:where(.dark) .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+:where(.dark) .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(63, 63, 70, 0.55);
+}
+
+:where(.dark) .bg-amber-50,
+:where(.dark) .bg-amber-50\/70,
+:where(.dark) .bg-amber-50\/60 { background-color: rgba(245, 158, 11, 0.14); }
+:where(.dark) .text-amber-800,
+:where(.dark) .text-amber-900 { color: #fcd34d; }
+:where(.dark) .border-amber-200,
+:where(.dark) .border-amber-300 { border-color: rgba(245, 158, 11, 0.35); }
+
+:where(.dark) .bg-emerald-50,
+:where(.dark) .bg-emerald-50\/70 { background-color: rgba(16, 185, 129, 0.15); }
+:where(.dark) .text-emerald-700,
+:where(.dark) .text-emerald-800 { color: #6ee7b7; }
+:where(.dark) .border-emerald-200 { border-color: rgba(16, 185, 129, 0.35); }
+
+:where(.dark) .bg-sky-50,
+:where(.dark) .bg-sky-50\/60 { background-color: rgba(14, 165, 233, 0.15); }
+:where(.dark) .text-sky-700,
+:where(.dark) .text-sky-800 { color: #7dd3fc; }
+:where(.dark) .border-sky-200 { border-color: rgba(14, 165, 233, 0.35); }
+
+:where(.dark) .bg-rose-50,
+:where(.dark) .hover\:bg-rose-50:hover { background-color: rgba(244, 63, 94, 0.15); }
+:where(.dark) .text-rose-600,
+:where(.dark) .text-rose-700 { color: #fda4af; }
+:where(.dark) .border-rose-200 { border-color: rgba(244, 63, 94, 0.35); }

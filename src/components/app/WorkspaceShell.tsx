@@ -27,10 +27,11 @@ import {
 import { cn } from "@/lib/utils";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
+import type { UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
   company: { id: string; name: string; slug: string; currency: string; country: string; defaultTaxRate: number; logoUrl?: string | null };
-  user: { id: string; fullName: string; email: string; role: string; avatarUrl?: string | null };
+  user: { id: string; fullName: string; email: string; role: string; extraAccess?: UserExtraAccess; avatarUrl?: string | null };
   companies: { id: string; name: string; slug: string; role: string }[];
   children: React.ReactNode;
 }
@@ -135,7 +136,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   }
 
   return (
-    <RoleProvider role={user.role}>
+    <RoleProvider role={user.role} extraAccess={user.extraAccess || {}}>
       <div className="min-h-screen bg-[#f0eee9] text-slate-900 transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100">
         {/* Sunrow Top Navbar */}
         <header className="no-print sticky top-0 z-30 border-b border-stone-200/70 bg-[#f0eee9]/85 backdrop-blur-xl dark:border-zinc-800/80 dark:bg-[#171615]/85">

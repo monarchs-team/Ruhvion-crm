@@ -8,7 +8,7 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "projects" | "work_orders" | "drawings" | "tasks";
+type TabId = "projects" | "work_orders" | "drawings" | "tasks" | "variance";
 
 export default function ProjectsPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
@@ -109,6 +109,7 @@ export default function ProjectsPage() {
           { id: "work_orders", label: "Work Orders (IWO)", count: data.workOrders.length },
           { id: "drawings", label: "Drawings", count: data.drawings.length },
           { id: "tasks", label: "Tasks", count: data.tasks.length },
+          { id: "variance", label: "Cost Variance", count: data.projects.length },
         ]}
       />
 
@@ -167,7 +168,15 @@ export default function ProjectsPage() {
                     <td className="py-2.5 pr-3 font-semibold">{w.project?.projectCode} — {w.project?.clientName}</td>
                     <td className="py-2.5 pr-3">{w.clientPoNumber || "—"}</td>
                     <td className="py-2.5 pr-3">{w.assignedTo || "—"}</td>
-                    <td className="py-2.5 pr-3"><Badge status={w.status} /></td>
+                    <td className="py-2.5 pr-3">
+                      {canEdit ? (
+                        <select className="rounded border border-slate-200 px-1.5 py-1 text-[11px]" value={w.status} onChange={(e) => patch({ entity: "work_order_status", id: w.id, status: e.target.value }, `Work order set to ${e.target.value}`)}>
+                          {["DRAFT", "PREPARED", "VERIFIED", "ISSUED", "IN_PROGRESS", "COMPLETED", "CANCELLED"].map((s) => (
+                            <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
+                          ))}
+                        </select>
+                      ) : <Badge status={w.status} />}
+                    </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         {canEdit && w.status !== "COMPLETED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "work_order_status", id: w.id, status: "COMPLETED" }, "Work order completed")}>Complete</Button>}
@@ -182,6 +191,46 @@ export default function ProjectsPage() {
           )}
         </Card>
       )}
+
+      {tab === "variance" && (() => {
+        const totalQuoted = data.projects.reduce((s: number, p: any) => s + Number(p.quotedValue || 0), 0);
+        const totalBudget = data.projects.reduce((s: number, p: any) => s + Number(p.boqBudget || 0), 0);
+        const totalActual = data.projects.reduce((s: number, p: any) => s + Number(p.actualSpent || 0), 0);
+        const totalVar = totalBudget - totalActual;
+        const marginPct = totalQuoted > 0 ? Math.round(((totalQuoted - totalActual) / totalQuoted) * 1000) / 10 : 0;
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Card className="p-4"><div className="text-[11px] text-slate-500 uppercase">Portfolio Quote Value</div><div className="text-lg font-bold">{formatMoney(totalQuoted, "")}</div></Card>
+              <Card className="p-4"><div className="text-[11px] text-slate-500 uppercase">Portfolio Budget</div><div className="text-lg font-bold">{formatMoney(totalBudget, "")}</div></Card>
+              <Card className="p-4"><div className="text-[11px] text-slate-500 uppercase">Portfolio Actual</div><div className="text-lg font-bold">{formatMoney(totalActual, "")}</div></Card>
+              <Card className="p-4"><div className="text-[11px] text-slate-500 uppercase">Variance / Margin</div><div className={`text-lg font-bold ${totalVar >= 0 ? "text-emerald-700" : "text-rose-600"}`}>{formatMoney(totalVar, "")} ({marginPct}%)</div></Card>
+            </div>
+            <Card className="p-4 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Code</th><th className="py-2 pr-3">Project / Client</th><th className="py-2 pr-3">Quote</th><th className="py-2 pr-3">Budget</th><th className="py-2 pr-3">Actual</th><th className="py-2 pr-3">Variance</th><th className="py-2 pr-3">Margin %</th><th className="py-2">Status</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.projects.map((p: any) => {
+                    const mPct = p.quotedValue > 0 ? Math.round(((p.quotedValue - p.actualSpent) / p.quotedValue) * 1000) / 10 : 0;
+                    return (
+                      <tr key={p.id}>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">{p.projectCode}</td>
+                        <td className="py-2.5 pr-3"><div className="font-semibold">{p.name}</div><div className="text-[10px] text-slate-500">{p.clientName}</div></td>
+                        <td className="py-2.5 pr-3">{formatMoney(p.quotedValue, "")}</td>
+                        <td className="py-2.5 pr-3">{formatMoney(p.boqBudget, "")}</td>
+                        <td className="py-2.5 pr-3">{formatMoney(p.actualSpent, "")}</td>
+                        <td className={`py-2.5 pr-3 font-bold ${p.variance >= 0 ? "text-emerald-700" : "text-rose-600"}`}>{formatMoney(p.variance, "")}</td>
+                        <td className="py-2.5 pr-3">{mPct}%</td>
+                        <td className="py-2.5"><Badge status={p.status} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </Card>
+          </div>
+        );
+      })()}
 
       {tab === "drawings" && (
         <Card className="p-4 overflow-x-auto">

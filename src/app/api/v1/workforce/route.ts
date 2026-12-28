@@ -73,6 +73,9 @@ export async function POST(req: Request) {
         hourlyRate: z.coerce.number().min(0).default(0),
         isSupervisor: z.boolean().optional().default(false),
         visaExpiry: z.string().optional(),
+        contractStartDate: z.string().optional(),
+        probationDays: z.coerce.number().int().min(0).optional(),
+        noticeDays: z.coerce.number().int().min(0).optional(),
       }).parse(body);
 
       const empCode = await nextDocNumber(ctx.companyId, "EMPLOYEE", "EMP-");
@@ -96,6 +99,9 @@ export async function POST(req: Request) {
           hourlyRate: data.hourlyRate,
           isSupervisor: data.isSupervisor,
           visaExpiry: data.visaExpiry ? new Date(data.visaExpiry) : null,
+          contractStartDate: data.contractStartDate ? new Date(data.contractStartDate) : null,
+          probationDays: data.probationDays ?? 180,
+          noticeDays: data.noticeDays ?? 30,
         },
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Employee", emp.id, `Added employee ${emp.fullName} (${emp.empCode})`);
@@ -109,7 +115,10 @@ export async function POST(req: Request) {
         workDate: z.string().min(4),
         status: z.enum(["PRESENT", "ABSENT", "LEAVE", "HALF_DAY"]).default("PRESENT"),
         hoursWorked: z.coerce.number().min(0).max(24).default(8),
+        breakHours: z.coerce.number().min(0).max(8).default(0),
         overtimeHours: z.coerce.number().min(0).max(16).default(0),
+        timeIn: z.string().optional(),
+        timeOut: z.string().optional(),
         category: z.string().default("Skilled"),
         hourlyRate: z.coerce.number().min(0).optional(),
         description: z.string().optional(),
@@ -131,7 +140,10 @@ export async function POST(req: Request) {
           workDate: new Date(data.workDate),
           status: data.status,
           hoursWorked: data.hoursWorked,
+          breakHours: data.breakHours,
           overtimeHours: data.overtimeHours,
+          timeIn: data.timeIn || null,
+          timeOut: data.timeOut || null,
           category: data.category,
           hourlyRate: rate,
           labourCost,
@@ -139,6 +151,52 @@ export async function POST(req: Request) {
         },
       });
       return NextResponse.json(att, { status: 201 });
+    }
+
+    if (entity === "bulk_attendance") {
+      const data = z.object({
+        workDate: z.string().min(4),
+        projectId: z.string().optional().or(z.literal("")),
+        entries: z.array(z.object({
+          employeeId: z.string().min(1),
+          status: z.enum(["PRESENT", "ABSENT", "LEAVE", "HALF_DAY"]).default("PRESENT"),
+          timeIn: z.string().optional(),
+          timeOut: z.string().optional(),
+          hoursWorked: z.coerce.number().min(0).max(24).default(8),
+          overtimeHours: z.coerce.number().min(0).max(16).default(0),
+        })).min(1),
+      }).parse(body);
+
+      const emps = await prisma.employee.findMany({ where: { companyId: ctx.companyId, id: { in: data.entries.map((e) => e.employeeId) } } });
+      const empMap = new Map(emps.map((e) => [e.id, e]));
+      const created = [];
+      for (const entry of data.entries) {
+        const emp = empMap.get(entry.employeeId);
+        if (!emp) continue;
+        const rate = num(emp.hourlyRate);
+        const labourCost = entry.status === "PRESENT" || entry.status === "HALF_DAY"
+          ? round2((entry.hoursWorked + entry.overtimeHours * 1.25) * rate)
+          : 0;
+        const row = await prisma.attendance.create({
+          data: {
+            companyId: ctx.companyId,
+            employeeId: emp.id,
+            projectId: data.projectId || null,
+            workDate: new Date(data.workDate),
+            status: entry.status,
+            timeIn: entry.timeIn || "08:00",
+            timeOut: entry.timeOut || "17:00",
+            hoursWorked: entry.hoursWorked,
+            overtimeHours: entry.overtimeHours,
+            category: "Skilled",
+            hourlyRate: rate,
+            labourCost,
+          },
+        });
+        created.push(row.id);
+      }
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Attendance", created[0] || "bulk", `Bulk logged ${created.length} attendance entries`);
+      return NextResponse.json({ ok: true, count: created.length }, { status: 201 });
     }
 
     if (entity === "leave") {
@@ -207,6 +265,8 @@ export async function POST(req: Request) {
         model: z.string().optional(),
         plateNo: z.string().min(2),
         currentHandler: z.string().optional(),
+        licenseNo: z.string().optional(),
+        licenseExpiry: z.string().optional(),
         mulkiyaNo: z.string().optional(),
         mulkiyaExpiry: z.string().optional(),
         insurancePolicy: z.string().optional(),
@@ -220,6 +280,8 @@ export async function POST(req: Request) {
           model: data.model || null,
           plateNo: data.plateNo,
           currentHandler: data.currentHandler || null,
+          licenseNo: data.licenseNo || null,
+          licenseExpiry: data.licenseExpiry ? new Date(data.licenseExpiry) : null,
           mulkiyaNo: data.mulkiyaNo || null,
           mulkiyaExpiry: data.mulkiyaExpiry ? new Date(data.mulkiyaExpiry) : null,
           insurancePolicy: data.insurancePolicy || null,
@@ -277,12 +339,17 @@ export async function PATCH(req: Request) {
         where: { id, companyId: ctx.companyId },
         data: {
           fullName: body.fullName ? String(body.fullName) : undefined,
+          emiratesId: body.emiratesId !== undefined ? String(body.emiratesId || "") || null : undefined,
           designation: body.designation ? String(body.designation) : undefined,
           phone: body.phone ? String(body.phone) : undefined,
           basicSalary: body.basicSalary !== undefined ? num(body.basicSalary) : undefined,
           housingAllowance: body.housingAllowance !== undefined ? num(body.housingAllowance) : undefined,
           hourlyRate: body.hourlyRate !== undefined ? num(body.hourlyRate) : undefined,
           isSupervisor: body.isSupervisor !== undefined ? Boolean(body.isSupervisor) : undefined,
+          visaExpiry: body.visaExpiry ? new Date(body.visaExpiry) : body.visaExpiry === "" ? null : undefined,
+          contractStartDate: body.contractStartDate ? new Date(body.contractStartDate) : body.contractStartDate === "" ? null : undefined,
+          probationDays: body.probationDays !== undefined ? Number(body.probationDays) : undefined,
+          noticeDays: body.noticeDays !== undefined ? Number(body.noticeDays) : undefined,
         },
       });
       if (updated.count === 0) return NextResponse.json({ error: "Employee not found" }, { status: 404 });
@@ -297,7 +364,15 @@ export async function PATCH(req: Request) {
       const rate = num(existing.hourlyRate);
       await prisma.attendance.update({
         where: { id: existing.id },
-        data: { hoursWorked: hrs, overtimeHours: ot, status: body.status ? String(body.status) : existing.status, labourCost: round2((hrs + ot * 1.25) * rate) },
+        data: {
+          hoursWorked: hrs,
+          breakHours: body.breakHours !== undefined ? num(body.breakHours) : num(existing.breakHours),
+          overtimeHours: ot,
+          timeIn: body.timeIn !== undefined ? String(body.timeIn || "") || null : existing.timeIn,
+          timeOut: body.timeOut !== undefined ? String(body.timeOut || "") || null : existing.timeOut,
+          status: body.status ? String(body.status) : existing.status,
+          labourCost: round2((hrs + ot * 1.25) * rate),
+        },
       });
       return NextResponse.json({ ok: true });
     }
@@ -310,6 +385,8 @@ export async function PATCH(req: Request) {
           model: body.model !== undefined ? String(body.model || "") : undefined,
           plateNo: body.plateNo ? String(body.plateNo) : undefined,
           currentHandler: body.currentHandler !== undefined ? String(body.currentHandler || "") : undefined,
+          licenseNo: body.licenseNo !== undefined ? String(body.licenseNo || "") || null : undefined,
+          licenseExpiry: body.licenseExpiry ? new Date(body.licenseExpiry) : body.licenseExpiry === "" ? null : undefined,
           mulkiyaExpiry: body.mulkiyaExpiry ? new Date(body.mulkiyaExpiry) : undefined,
           insuranceExpiry: body.insuranceExpiry ? new Date(body.insuranceExpiry) : undefined,
         },

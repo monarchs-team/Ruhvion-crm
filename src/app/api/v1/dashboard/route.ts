@@ -24,6 +24,7 @@ export async function GET(req: Request) {
       purchaseBills,
       accounts,
       employees,
+      vehicles,
       attendances,
       leaveRequests,
       tasks,
@@ -53,7 +54,8 @@ export async function GET(req: Request) {
       prisma.expense.findMany({ where: { companyId }, select: { id: true, totalAmount: true, expenseDate: true } }),
       prisma.purchaseBill.findMany({ where: { companyId, status: { not: "VOID" } }, select: { id: true, totalAmount: true, paidAmount: true, status: true } }),
       prisma.financialAccount.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true, accountType: true, currentBalance: true, currency: true } }),
-      prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, visaExpiry: true } }),
+      prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, fullName: true, visaExpiry: true } }),
+      prisma.vehicle.findMany({ where: { companyId, isActive: true }, select: { id: true, brand: true, plateNo: true, mulkiyaExpiry: true, insuranceExpiry: true, licenseExpiry: true } }),
       prisma.attendance.findMany({ where: { companyId, workDate: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } }, select: { id: true, status: true } }),
       prisma.leaveRequest.findMany({ where: { companyId, status: "PENDING" }, select: { id: true } }),
       prisma.task.findMany({ where: { companyId, status: { not: "DONE" } }, orderBy: { dueDate: "asc" }, take: 8, include: { project: { select: { projectCode: true } } } }),
@@ -114,11 +116,49 @@ export async function GET(req: Request) {
       };
     });
 
-    const expiringDocs30d = employees.filter((e) => {
-      if (!e.visaExpiry) return false;
-      const diff = (e.visaExpiry.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-      return diff >= 0 && diff <= 30;
-    }).length;
+    const nowMs = Date.now();
+    const expiringDocuments: Array<{ type: string; label: string; expiresAt: string; daysLeft: number }> = [];
+    const checkExpiry = (type: string, label: string, dt: Date | null | undefined) => {
+      if (!dt) return;
+      const daysLeft = Math.ceil((dt.getTime() - nowMs) / (1000 * 60 * 60 * 24));
+      if (daysLeft <= 30) {
+        expiringDocuments.push({ type, label, expiresAt: dt.toISOString(), daysLeft });
+      }
+    };
+    for (const emp of employees) {
+      checkExpiry("Employee Visa", emp.fullName, emp.visaExpiry);
+    }
+    for (const v of vehicles) {
+      checkExpiry("Mulkiya", `${v.brand} (${v.plateNo})`, v.mulkiyaExpiry);
+      checkExpiry("Vehicle Insurance", `${v.brand} (${v.plateNo})`, v.insuranceExpiry);
+      checkExpiry("Vehicle License", `${v.brand} (${v.plateNo})`, v.licenseExpiry);
+    }
+    expiringDocuments.sort((a, b) => a.daysLeft - b.daysLeft);
+    const expiringDocs30d = expiringDocuments.length;
+
+    const pendingQuotes = quotations.filter((q) => q.approvalStatus !== "APPROVED" || q.clientStage === "OPEN" || q.clientStage === "SENT");
+    const oldestQuoteDays = pendingQuotes.length > 0
+      ? Math.max(0, ...pendingQuotes.map((q) => Math.floor((nowMs - new Date(q.quoteDate).getTime()) / (1000 * 60 * 60 * 24))))
+      : 0;
+    const pendingQuotesValue = pendingQuotes.reduce((s, q) => s + num(q.grandTotal), 0);
+
+    const monthBuckets: Array<{ month: string; enquiries: number; wins: number }> = [];
+    for (let m = 5; m >= 0; m--) {
+      const d = new Date();
+      d.setMonth(d.getMonth() - m);
+      const yr = d.getFullYear();
+      const mo = d.getMonth();
+      const label = d.toLocaleDateString("en-US", { month: "short" });
+      const enqCount = enquiries.filter((e) => {
+        const dt = new Date(e.enquiryDate);
+        return dt.getFullYear() === yr && dt.getMonth() === mo;
+      }).length;
+      const winCount = quotations.filter((q) => {
+        const dt = new Date(q.quoteDate);
+        return q.clientStage === "CONFIRMED" && dt.getFullYear() === yr && dt.getMonth() === mo;
+      }).length;
+      monthBuckets.push({ month: label, enquiries: enqCount, wins: winCount });
+    }
 
     const onboardingSteps = [
       { key: "trn", label: "Add TRN / Tax Number", done: Boolean(company?.trnNumber && company.trnNumber !== "0") },
@@ -135,6 +175,9 @@ export async function GET(req: Request) {
         totalEnquiries: enquiries.length,
         pipelineValue,
         pendingApprovals,
+        pendingQuotesCount: pendingQuotes.length,
+        oldestQuoteDays,
+        pendingQuotesValue,
         activeProjects: activeProjects.length,
         totalProjects: projects.length,
         totalRevenueBilled,
@@ -145,6 +188,8 @@ export async function GET(req: Request) {
         totalPayables,
         cashAndBankBalance,
       },
+      monthlyEnquiriesAndWins: monthBuckets,
+      expiringDocuments: expiringDocuments.slice(0, 12),
       pipelineStages,
       projectSummaries,
       accounts: accounts.map((a) => ({ ...a, currentBalance: num(a.currentBalance) })),
