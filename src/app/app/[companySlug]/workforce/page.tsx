@@ -153,7 +153,7 @@ export default function WorkforcePage() {
           { id: "employees", label: "Employees", count: data.employees.length },
           { id: "attendance", label: "Attendance & Labour", count: data.attendances.length },
           { id: "leaves", label: "Leave Management", count: data.leaveRequests.length },
-          { id: "payroll", label: "Payroll", count: data.payrollRuns.length },
+          ...(data.canViewSalaries ? [{ id: "payroll", label: "Payroll", count: data.payrollRuns.length }] : []),
           { id: "fleet", label: "Vehicles & Fleet", count: data.vehicles.length },
         ]}
       />
@@ -162,7 +162,7 @@ export default function WorkforcePage() {
         <Card className="p-4 overflow-x-auto">
           {data.employees.length === 0 ? <EmptyState title="No employees yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Designation</th><th className="py-2 pr-3 whitespace-nowrap">Basic</th><th className="py-2 pr-3 whitespace-nowrap">Allowances</th><th className="py-2 pr-3 whitespace-nowrap">Hr Rate</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Designation</th>{data.canViewSalaries && <><th className="py-2 pr-3 whitespace-nowrap">Basic</th><th className="py-2 pr-3 whitespace-nowrap">Allowances</th><th className="py-2 pr-3 whitespace-nowrap">Hr Rate</th></>}<th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.employees.map((e: any) => {
                   const allow = e.housingAllowance + e.transportAllowance + e.foodAllowance + e.commAllowance + e.otherAllowance;
@@ -171,9 +171,11 @@ export default function WorkforcePage() {
                       <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{e.empCode}</td>
                       <td className="py-2.5 pr-3 font-semibold text-slate-900">{e.fullName} {e.isSupervisor && <Badge label="Supervisor" className="ml-1 bg-indigo-50 text-indigo-700 border-indigo-200" />}</td>
                       <td className="py-2.5 pr-3">{e.designation}</td>
+                      {data.canViewSalaries && <>
                       <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(e.basicSalary, "")}</td>
                       <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(allow, "")}</td>
                       <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(e.hourlyRate, "")}</td>
+                      </>}
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1">
                           {canEdit && <Button size="sm" variant="ghost" aria-label="Edit employee" onClick={() => { setEditingId(e.id); setForm(e); setModal("employee"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
@@ -193,7 +195,7 @@ export default function WorkforcePage() {
         <Card className="p-4 overflow-x-auto">
           {data.attendances.length === 0 ? <EmptyState title="No attendance logged yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Date</th><th className="py-2 pr-3">Employee</th><th className="py-2 pr-3 whitespace-nowrap">Project</th><th className="py-2 pr-3">Hrs / OT</th><th className="py-2 pr-3 whitespace-nowrap">Labour Cost</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Date</th><th className="py-2 pr-3">Employee</th><th className="py-2 pr-3 whitespace-nowrap">Project</th><th className="py-2 pr-3">Hrs / OT</th>{data.canViewSalaries && <th className="py-2 pr-3 whitespace-nowrap">Labour Cost</th>}<th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.attendances.map((a: any) => (
                   <tr key={a.id}>
@@ -201,7 +203,7 @@ export default function WorkforcePage() {
                     <td className="py-2.5 pr-3 font-semibold">{a.employee?.fullName}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{a.project?.projectCode || "General"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{a.hoursWorked}h / {a.overtimeHours}h</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(a.labourCost, "")}</td>
+                    {data.canViewSalaries && <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(a.labourCost, "")}</td>}
                     <td className="py-2.5 pr-3"><Badge status={a.status} /></td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
@@ -343,11 +345,11 @@ export default function WorkforcePage() {
             <Field label="Designation" required><Input required value={form.designation || ""} onChange={(e) => setForm({ ...form, designation: e.target.value })} /></Field>
             <Field label="Phone" required><Input required value={form.phone || ""} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          {data.canViewSalaries && <div className="grid grid-cols-3 gap-3">
             <Field label="Basic Salary"><Input type="number" value={form.basicSalary ?? 0} onChange={(e) => setForm({ ...form, basicSalary: e.target.value })} /></Field>
             <Field label="Housing Allow"><Input type="number" value={form.housingAllowance ?? 0} onChange={(e) => setForm({ ...form, housingAllowance: e.target.value })} /></Field>
             <Field label="Hourly Rate"><Input type="number" value={form.hourlyRate ?? 0} onChange={(e) => setForm({ ...form, hourlyRate: e.target.value })} /></Field>
-          </div>
+          </div>}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Emirates ID"><Input value={form.emiratesId || ""} onChange={(e) => setForm({ ...form, emiratesId: e.target.value })} placeholder="784-..." /></Field>
             <Field label="Visa Expiry"><Input type="date" value={form.visaExpiry ? String(form.visaExpiry).slice(0, 10) : ""} onChange={(e) => setForm({ ...form, visaExpiry: e.target.value })} /></Field>

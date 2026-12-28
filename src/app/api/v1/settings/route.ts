@@ -6,6 +6,7 @@ import { canAccessBranchRecord, hashPassword, logAudit, requireTenant } from "@/
 import {
   canAssignRole,
   canManageWorkspaceUsers,
+  canModifyMember,
   isPlatformAdmin,
   normalizeExtraAccess,
   resolveNewMembershipBranchPolicy,
@@ -147,10 +148,25 @@ export async function POST(req: Request) {
 
       const existingMembership = await prisma.membership.findUnique({
         where: { companyId_userId: { companyId: ctx.companyId, userId: user.id } },
+        include: { branchAssignments: { select: { branchId: true } } },
       });
 
       if (user.id === ctx.userId && !isPlatformAdmin(ctx.role, ctx.isSystemAdmin)) {
         return NextResponse.json({ error: "Users cannot modify their own role or branch assignments" }, { status: 403 });
+      }
+
+      // "Add user" must never change someone who already works here; that goes through user_role and its checks
+      if (existingMembership?.isActive) {
+        return NextResponse.json({ error: "This person is already a user in this company. Change their role from the users list." }, { status: 409 });
+      }
+      if (existingMembership) {
+        const outsideScope =
+          !ctx.allBranchesAccess &&
+          (existingMembership.allBranchesAccess ||
+            existingMembership.branchAssignments.some((b) => !ctx.allowedBranchIds.includes(b.branchId)));
+        if (outsideScope || !canModifyMember(ctx.role, ctx.isSystemAdmin, existingMembership.role, user.isSystemAdmin)) {
+          return NextResponse.json({ error: "You do not have permission to reactivate this user" }, { status: 403 });
+        }
       }
 
       const cleanExtraAccess = data.extraAccess ? normalizeExtraAccess(data.extraAccess) : undefined;
@@ -159,7 +175,7 @@ export async function POST(req: Request) {
             where: { id: existingMembership.id },
             data: {
               role: data.role,
-              allBranchesAccess: data.allBranchesAccess !== undefined ? policy.allBranchesAccess : existingMembership.allBranchesAccess,
+              allBranchesAccess: policy.allBranchesAccess,
               ...(cleanExtraAccess ? { extraAccess: cleanExtraAccess as any } : {}),
               isActive: true,
             },
@@ -316,7 +332,7 @@ export async function PATCH(req: Request) {
       const [targetMembership, companyBranches] = await Promise.all([
         prisma.membership.findFirst({
           where: { id: String(body.id), companyId: ctx.companyId },
-          include: { branchAssignments: { select: { branchId: true } } },
+          include: { branchAssignments: { select: { branchId: true } }, user: { select: { isSystemAdmin: true } } },
         }),
         prisma.branch.findMany({
           where: { companyId: ctx.companyId, isActive: true },
@@ -332,6 +348,8 @@ export async function PATCH(req: Request) {
         actorAllBranchesAccess: ctx.allBranchesAccess,
         actorAllowedBranchIds: ctx.allowedBranchIds,
         targetUserId: targetMembership.userId,
+        targetCurrentRole: targetMembership.role,
+        targetIsSystemAdmin: targetMembership.user.isSystemAdmin,
         targetCurrentAllBranchesAccess: targetMembership.allBranchesAccess,
         targetCurrentBranchIds: targetMembership.branchAssignments.map((b) => b.branchId),
         newRole: roleVal,
@@ -374,9 +392,12 @@ export async function PATCH(req: Request) {
       }
       const targetMembership = await prisma.membership.findFirst({
         where: { id: String(body.id), companyId: ctx.companyId },
-        include: { branchAssignments: { select: { branchId: true } } },
+        include: { branchAssignments: { select: { branchId: true } }, user: { select: { isSystemAdmin: true } } },
       });
       if (!targetMembership) return NextResponse.json({ error: "User membership not found" }, { status: 404 });
+      if (!canModifyMember(ctx.role, ctx.isSystemAdmin, targetMembership.role, targetMembership.user.isSystemAdmin)) {
+        return NextResponse.json({ error: `Your role (${ctx.role}) cannot modify a member with role ${targetMembership.role}` }, { status: 403 });
+      }
       if (
         !ctx.allBranchesAccess &&
         (targetMembership.allBranchesAccess ||
@@ -481,10 +502,13 @@ export async function DELETE(req: Request) {
       }
       const m = await prisma.membership.findFirst({
         where: { id, companyId: ctx.companyId },
-        include: { branchAssignments: { select: { branchId: true } } },
+        include: { branchAssignments: { select: { branchId: true } }, user: { select: { isSystemAdmin: true } } },
       });
       if (!m) return NextResponse.json({ error: "User not found" }, { status: 404 });
       if (m.userId === ctx.userId) return NextResponse.json({ error: "You cannot deactivate your own admin account" }, { status: 400 });
+      if (!canModifyMember(ctx.role, ctx.isSystemAdmin, m.role, m.user.isSystemAdmin)) {
+        return NextResponse.json({ error: `Your role (${ctx.role}) cannot deactivate a member with role ${m.role}` }, { status: 403 });
+      }
       if (!ctx.allBranchesAccess) {
         const targetBranches = m.branchAssignments.map((b) => b.branchId);
         if (m.allBranchesAccess || targetBranches.some((bid) => !ctx.allowedBranchIds.includes(bid))) {

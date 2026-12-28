@@ -77,6 +77,7 @@ export default function FinancePage() {
     }
   }
 
+  if (!data && feedback?.type === "error") return <AlertBanner feedback={feedback} onClose={() => setFeedback(null)} />;
   if (!data) return <PageRecordsSkeleton kpiCount={4} tabsCount={6} rows={7} columns={6} />;
 
   return (

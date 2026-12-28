@@ -3,12 +3,14 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
+import { canViewSalaries } from "@/lib/permissions";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "view" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { companyId } = ctx;
+  const showPay = canViewSalaries(ctx.role, ctx.isSystemAdmin);
   const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
   if ("error" in bf) return bf.error;
 
@@ -44,6 +46,7 @@ export async function GET(req: Request) {
       const collected = round2(p.invoices.filter((i) => i.status !== "VOID").reduce((s, i) => s + num(i.paidAmount), 0));
       return {
         ...p,
+        attendances: showPay ? p.attendances : p.attendances.map((a) => ({ hoursWorked: a.hoursWorked })),
         quotedValue: num(p.quotedValue),
         boqBudget: num(p.boqBudget),
         actualSpent,

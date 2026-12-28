@@ -3,11 +3,31 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, nextDocNumber, requireTenant } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
+import { canViewSalaries } from "@/lib/permissions";
+
+const SALARY_FIELDS = [
+  "basicSalary",
+  "housingAllowance",
+  "transportAllowance",
+  "foodAllowance",
+  "commAllowance",
+  "otherAllowance",
+  "hourlyRate",
+] as const;
+
+/** Removes pay details from a record sent to someone without salary access. */
+function withoutPay<T extends object>(record: T): T {
+  const copy = { ...record } as Record<string, unknown>;
+  for (const key of [...SALARY_FIELDS, "labourCost"]) delete copy[key];
+  return copy as T;
+}
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "workforce", action: "view" });
   if ("error" in auth) return auth.error;
   const { companyId } = auth.ctx;
+  const showPay = canViewSalaries(auth.ctx.role, auth.ctx.isSystemAdmin);
+  const pay = <T extends object>(record: T): T => (showPay ? record : withoutPay(record));
 
   try {
     const [employees, attendances, leaveRequests, payrollRuns, vehicles, driverAssignments, projects] = await Promise.all([
@@ -21,7 +41,8 @@ export async function GET(req: Request) {
     ]);
 
     return NextResponse.json({
-      employees: employees.map((e) => ({
+      canViewSalaries: showPay,
+      employees: employees.map((e) => pay({
         ...e,
         basicSalary: num(e.basicSalary),
         housingAllowance: num(e.housingAllowance),
@@ -31,9 +52,9 @@ export async function GET(req: Request) {
         otherAllowance: num(e.otherAllowance),
         hourlyRate: num(e.hourlyRate),
       })),
-      attendances: attendances.map((a) => ({ ...a, hoursWorked: num(a.hoursWorked), overtimeHours: num(a.overtimeHours), hourlyRate: num(a.hourlyRate), labourCost: num(a.labourCost) })),
+      attendances: attendances.map((a) => pay({ ...a, hoursWorked: num(a.hoursWorked), overtimeHours: num(a.overtimeHours), hourlyRate: num(a.hourlyRate), labourCost: num(a.labourCost) })),
       leaveRequests,
-      payrollRuns: payrollRuns.map((pr) => ({
+      payrollRuns: (showPay ? payrollRuns : []).map((pr) => ({
         ...pr,
         totalNet: num(pr.totalNet),
         lines: pr.lines.map((l) => ({ ...l, basicSalary: num(l.basicSalary), allowances: num(l.allowances), overtimePay: num(l.overtimePay), deductions: num(l.deductions), netPay: num(l.netPay) })),
@@ -53,6 +74,10 @@ export async function POST(req: Request) {
   const { ctx } = auth;
   const body = await req.json();
   const entity = String(body.entity || "");
+  const showPay = canViewSalaries(ctx.role, ctx.isSystemAdmin);
+  const pay = <T extends object>(record: T): T => (showPay ? record : withoutPay(record));
+  // Pay fields from someone without salary access are ignored, so defaults or the employee's stored rate apply
+  if (!showPay) for (const key of SALARY_FIELDS) delete body[key];
 
   try {
     if (entity === "employee") {
@@ -105,7 +130,7 @@ export async function POST(req: Request) {
         },
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Employee", emp.id, `Added employee ${emp.fullName} (${emp.empCode})`);
-      return NextResponse.json(emp, { status: 201 });
+      return NextResponse.json(pay(emp), { status: 201 });
     }
 
     if (entity === "attendance") {
@@ -150,7 +175,7 @@ export async function POST(req: Request) {
           description: data.description || null,
         },
       });
-      return NextResponse.json(att, { status: 201 });
+      return NextResponse.json(pay(att), { status: 201 });
     }
 
     if (entity === "bulk_attendance") {
@@ -332,6 +357,7 @@ export async function PATCH(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "workforce", action });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
+  if (!canViewSalaries(ctx.role, ctx.isSystemAdmin)) for (const key of SALARY_FIELDS) delete body[key];
 
   try {
     if (entity === "employee") {

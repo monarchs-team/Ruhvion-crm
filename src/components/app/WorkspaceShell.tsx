@@ -27,7 +27,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
-import type { UserExtraAccess } from "@/lib/permissions";
+import { canPerform, type UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
   company: { id: string; name: string; slug: string; currency: string; country: string; defaultTaxRate: number; logoUrl?: string | null };
@@ -74,7 +74,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
     { href: `${base}/finance`, label: "Money", fullLabel: "Finance, Invoices & Banking", icon: Landmark },
     { href: `${base}/workforce`, label: "Workforce", fullLabel: "Workforce, Attendance & Payroll", icon: Users },
     { href: `${base}/reports`, label: "Insights", fullLabel: "Reports, VAT & Analytics", icon: BarChart3 },
-  ];
+  ].filter((item) => !item.href.endsWith("/finance") || canPerform(user.role, "finance", "view"));
 
   const allDestinations = [
     ...nav,
@@ -412,7 +412,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               { label: "New Purchase Order", sub: "Supply", href: `${base}/procurement`, icon: Package },
               { label: "Log Attendance", sub: "Workforce", href: `${base}/workforce`, icon: Users },
               { label: "Company Settings", sub: "Users & Masters", href: `${base}/settings`, icon: Building2 },
-            ].map((item) => (
+            ].filter((item) => !item.href.endsWith("/finance") || canPerform(user.role, "finance", "create")).map((item) => (
               <Link
                 key={item.label}
                 href={item.href}

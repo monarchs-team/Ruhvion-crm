@@ -53,9 +53,11 @@ export default function ReportsPage() {
 
       <div className="grid gap-4 sm:grid-cols-4">
         <Card className="p-4"><p className="text-xs text-slate-500">Enquiries / Converted</p><p className="mt-1 text-xl font-extrabold">{data.summary.enquiriesCount} / {data.summary.convertedCount}</p></Card>
+        {data.access.finance && <>
         <Card className="p-4"><p className="text-xs text-slate-500">Output VAT (Sales)</p><p className="mt-1 text-xl font-extrabold">{formatMoney(data.summary.salesVatTotal, "")}</p></Card>
         <Card className="p-4"><p className="text-xs text-slate-500">Input VAT (Purchases)</p><p className="mt-1 text-xl font-extrabold">{formatMoney(data.summary.purchaseVatTotal, "")}</p></Card>
         <Card className="p-4"><p className="text-xs text-slate-500">Net VAT Payable</p><p className="mt-1 text-xl font-extrabold text-brand-700">{formatMoney(data.summary.netVatPayable, "")}</p></Card>
+        </>}
       </div>
 
       <Tabs
@@ -63,13 +65,13 @@ export default function ReportsPage() {
         onChange={(id) => setTab(id as TabId)}
         tabs={[
           { id: "variance", label: "Cost Variance" },
-          { id: "sales_vat", label: "Sales VAT" },
-          { id: "purchase_vat", label: "Purchase VAT" },
-          { id: "client_soa", label: "Client SOA" },
-          { id: "vendor_soa", label: "Vendor SOA" },
-          { id: "daybook", label: "Daybook" },
-          { id: "labour", label: "Labour Cost" },
-          { id: "audit", label: "Audit Trail" },
+          ...(data.access.finance ? [{ id: "sales_vat", label: "Sales VAT" }] : []),
+          ...(data.access.finance ? [{ id: "purchase_vat", label: "Purchase VAT" }] : []),
+          ...(data.access.finance ? [{ id: "client_soa", label: "Client SOA" }] : []),
+          ...(data.access.finance ? [{ id: "vendor_soa", label: "Vendor SOA" }] : []),
+          ...(data.access.finance ? [{ id: "daybook", label: "Daybook" }] : []),
+          ...(data.access.salaries ? [{ id: "labour", label: "Labour Cost" }] : []),
+          ...(data.access.audit ? [{ id: "audit", label: "Audit Trail" }] : []),
         ]}
       />
 

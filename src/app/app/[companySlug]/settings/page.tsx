@@ -404,7 +404,7 @@ export default function SettingsPage() {
                           Panels &amp; Access
                         </Button>
                       )}
-                      {canDelete && u.isActive && <Button size="sm" variant="ghost" className="text-rose-600" aria-label="Deactivate user" onClick={() => setConfirm({ entity: "user", id: u.membershipId, label: u.email })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                      {canDelete && u.isActive && canAssignRole(role, false, u.role) && <Button size="sm" variant="ghost" className="text-rose-600" aria-label="Deactivate user" onClick={() => setConfirm({ entity: "user", id: u.membershipId, label: u.email })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                     </div>
                   </td>
                 </tr>

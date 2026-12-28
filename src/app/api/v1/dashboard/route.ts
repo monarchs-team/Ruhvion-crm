@@ -2,12 +2,17 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, requireTenant } from "@/lib/auth";
 import { handleApiError, num } from "@/lib/api";
+import { canViewAuditTrail, canViewFinance } from "@/lib/permissions";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "dashboard", action: "view" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { companyId } = ctx;
+  const access = {
+    finance: canViewFinance(ctx.role, ctx.isSystemAdmin),
+    audit: canViewAuditTrail(ctx.role, ctx.isSystemAdmin),
+  };
   const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
   if ("error" in bf) return bf.error;
 
@@ -168,6 +173,7 @@ export async function GET(req: Request) {
     ];
 
     return NextResponse.json({
+      access,
       company: { ...company, defaultTaxRate: num(company?.defaultTaxRate) },
       currentUser: { id: ctx.userId, fullName: ctx.userName },
       kpis: {
@@ -180,19 +186,19 @@ export async function GET(req: Request) {
         pendingQuotesValue,
         activeProjects: activeProjects.length,
         totalProjects: projects.length,
-        totalRevenueBilled,
-        pendingReceivables,
-        overdueReceivables,
-        totalCollected,
-        totalExpenses,
-        totalPayables,
-        cashAndBankBalance,
+        totalRevenueBilled: access.finance ? totalRevenueBilled : 0,
+        pendingReceivables: access.finance ? pendingReceivables : 0,
+        overdueReceivables: access.finance ? overdueReceivables : 0,
+        totalCollected: access.finance ? totalCollected : 0,
+        totalExpenses: access.finance ? totalExpenses : 0,
+        totalPayables: access.finance ? totalPayables : 0,
+        cashAndBankBalance: access.finance ? cashAndBankBalance : 0,
       },
       monthlyEnquiriesAndWins: monthBuckets,
       expiringDocuments: expiringDocuments.slice(0, 12),
       pipelineStages,
       projectSummaries,
-      accounts: accounts.map((a) => ({ ...a, currentBalance: num(a.currentBalance) })),
+      accounts: (access.finance ? accounts : []).map((a) => ({ ...a, currentBalance: num(a.currentBalance) })),
       workforce: {
         totalEmployees: employees.length,
         presentToday: attendances.filter((a) => a.status === "PRESENT").length,
@@ -201,8 +207,8 @@ export async function GET(req: Request) {
       },
       pendingTasks: tasks,
       pendingActivities: activities,
-      pendingCheques: cheques.map((c) => ({ ...c, amount: num(c.amount) })),
-      recentActivity: auditLogs,
+      pendingCheques: (access.finance ? cheques : []).map((c) => ({ ...c, amount: num(c.amount) })),
+      recentActivity: access.audit ? auditLogs : [],
       notifications,
       onboardingSteps,
     });

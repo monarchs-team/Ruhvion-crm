@@ -7,7 +7,11 @@ import {
   canApproveQuotation,
   canAssignRole,
   canManageWorkspaceUsers,
+  canModifyMember,
   canPerform,
+  canViewAuditTrail,
+  canViewFinance,
+  canViewSalaries,
   hasCompanyWideBranchAccess,
   isPlatformAdmin,
   resolveNewMembershipBranchPolicy,
@@ -291,6 +295,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: false,
     actorAllowedBranchIds: ["branch-dubai"],
     targetUserId: "user-ba",
+    targetCurrentRole: "BRANCH_ADMIN",
     targetCurrentAllBranchesAccess: false,
     targetCurrentBranchIds: ["branch-dubai"],
     newRole: "MANAGER",
@@ -308,6 +313,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: false,
     actorAllowedBranchIds: ["branch-dubai"],
     targetUserId: "user-ba",
+    targetCurrentRole: "BRANCH_ADMIN",
     targetCurrentAllBranchesAccess: false,
     targetCurrentBranchIds: ["branch-dubai"],
     newRole: "BRANCH_ADMIN",
@@ -326,6 +332,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: false,
     actorAllowedBranchIds: ["branch-dubai"],
     targetUserId: "user-staff-2",
+    targetCurrentRole: "STAFF",
     targetCurrentAllBranchesAccess: false,
     targetCurrentBranchIds: ["branch-dubai"],
     newRole: "SITE_INSPECTOR",
@@ -348,6 +355,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: true,
     actorAllowedBranchIds: [],
     targetUserId: "user-admin-2",
+    targetCurrentRole: "ADMIN",
     targetCurrentAllBranchesAccess: true,
     targetCurrentBranchIds: [],
     newRole: "BRANCH_ADMIN",
@@ -369,6 +377,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: true,
     actorAllowedBranchIds: [],
     targetUserId: "user-admin-2",
+    targetCurrentRole: "ADMIN",
     targetCurrentAllBranchesAccess: true,
     targetCurrentBranchIds: [],
     newRole: "STAFF",
@@ -391,6 +400,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: true,
     actorAllowedBranchIds: [],
     targetUserId: "user-staff-2",
+    targetCurrentRole: "STAFF",
     targetCurrentAllBranchesAccess: false,
     targetCurrentBranchIds: ["branch-dubai"],
     newRole: "MANAGER",
@@ -409,6 +419,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     actorAllBranchesAccess: true,
     actorAllowedBranchIds: [],
     targetUserId: "user-gm",
+    targetCurrentRole: "GENERAL_MANAGER",
     targetCurrentAllBranchesAccess: true,
     targetCurrentBranchIds: [],
     newRole: "ADMIN",
@@ -443,4 +454,50 @@ test("[API Route Handler] /api/v1/settings enforces CSRF and authentication befo
   });
   const unauthRes = await settingsPost(unauthPost);
   assert.equal(unauthRes.status, 401);
+});
+
+test("Lower roles cannot change the company Admin or anyone who outranks them", () => {
+  assert.equal(canModifyMember("BRANCH_ADMIN", false, "ADMIN"), false);
+  assert.equal(canModifyMember("BRANCH_ADMIN", false, "GENERAL_MANAGER"), false);
+  assert.equal(canModifyMember("GENERAL_MANAGER", false, "ADMIN"), false);
+  assert.equal(canModifyMember("MANAGER", false, "STAFF"), false);
+  assert.equal(canModifyMember("ADMIN", false, "STAFF", true), false);
+  assert.equal(canModifyMember("ADMIN", false, "ADMIN"), true);
+  assert.equal(canModifyMember("GENERAL_MANAGER", false, "MANAGER"), true);
+  assert.equal(canModifyMember("BRANCH_ADMIN", false, "STAFF"), true);
+
+  for (const actorRole of ["GENERAL_MANAGER", "BRANCH_ADMIN"]) {
+    const demoteAdmin = resolveRoleChangePolicy({
+      actorUserId: "user-actor",
+      actorRole,
+      actorIsSystemAdmin: false,
+      actorAllBranchesAccess: true,
+      actorAllowedBranchIds: [],
+      targetUserId: "user-admin",
+      targetCurrentRole: "ADMIN",
+      targetCurrentAllBranchesAccess: true,
+      targetCurrentBranchIds: [],
+      newRole: "STAFF",
+      companyValidBranchIds: ["branch-hq"],
+      defaultBranchId: "branch-hq",
+    });
+    assert.equal(demoteAdmin.ok, false);
+    if (!demoteAdmin.ok) assert.equal(demoteAdmin.status, 403);
+  }
+});
+
+test("Salaries, finance and the audit trail are limited to the roles that need them", () => {
+  for (const r of ["ADMIN", "GENERAL_MANAGER", "MANAGER", "BRANCH_ADMIN", "ACCOUNTANT"]) {
+    assert.equal(canViewSalaries(r), true, `${r} should see salaries`);
+    assert.equal(canViewFinance(r), true, `${r} should see finance`);
+    assert.equal(canViewAuditTrail(r), true, `${r} should see the audit trail`);
+  }
+  for (const r of ["STAFF", "VIEWER", "SITE_INSPECTOR", "SALES", "ENGINEER", "ESTIMATOR"]) {
+    assert.equal(canViewSalaries(r), false, `${r} should not see salaries`);
+    assert.equal(canViewFinance(r), false, `${r} should not see finance`);
+    assert.equal(canViewAuditTrail(r), false, `${r} should not see the audit trail`);
+  }
+  assert.equal(canViewSalaries("PROJECT_MANAGER"), false);
+  assert.equal(canPerform("STAFF", "finance", "create"), false);
+  assert.equal(canPerform("STAFF", "workforce", "create"), true);
 });

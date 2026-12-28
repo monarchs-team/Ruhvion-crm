@@ -2,12 +2,18 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, requireTenant } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
+import { canViewAuditTrail, canViewFinance, canViewSalaries } from "@/lib/permissions";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "reports", action: "view" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { companyId } = ctx;
+  const access = {
+    finance: canViewFinance(ctx.role, ctx.isSystemAdmin),
+    salaries: canViewSalaries(ctx.role, ctx.isSystemAdmin),
+    audit: canViewAuditTrail(ctx.role, ctx.isSystemAdmin),
+  };
   const bf = getBranchFilter(ctx, new URL(req.url).searchParams.get("branchId"));
   if ("error" in bf) return bf.error;
 
@@ -78,23 +84,24 @@ export async function GET(req: Request) {
     });
 
     return NextResponse.json({
+      access,
       summary: {
         enquiriesCount: enquiries.length,
         convertedCount: enquiries.filter((e) => e.status === "CONVERTED").length,
         quotedTotal: round2(quotations.reduce((s, q) => s + num(q.grandTotal), 0)),
-        salesVatTotal,
-        purchaseVatTotal: round2(purchaseVatTotal + expenseVatTotal),
-        netVatPayable: round2(salesVatTotal - purchaseVatTotal - expenseVatTotal),
-        labourCostTotal: round2(attendances.reduce((s, a) => s + num(a.labourCost), 0)),
+        salesVatTotal: access.finance ? salesVatTotal : null,
+        purchaseVatTotal: access.finance ? round2(purchaseVatTotal + expenseVatTotal) : null,
+        netVatPayable: access.finance ? round2(salesVatTotal - purchaseVatTotal - expenseVatTotal) : null,
+        labourCostTotal: !access.salaries ? null : round2(attendances.reduce((s, a) => s + num(a.labourCost), 0)),
       },
       costVariance,
-      salesVatRows: invoices.map((i) => ({ invoiceNo: i.invoiceNo, date: i.invoiceDate, client: i.client.name, subtotal: num(i.subtotal), taxRate: num(i.taxRate), taxAmount: num(i.taxAmount), grandTotal: num(i.grandTotal), status: i.status })),
-      purchaseVatRows: purchaseBills.map((b) => ({ billNo: b.billNo, date: b.billDate, vendor: b.vendor.name, sourceType: b.sourceType, baseAmount: num(b.baseAmount), taxAmount: num(b.taxAmount), totalAmount: num(b.totalAmount), status: b.status })),
-      clientSoa,
-      vendorSoa,
-      daybookRows: payments.map((p) => ({ voucherNo: p.voucherNo, date: p.paymentDate, type: p.paymentType, method: p.method, party: p.client?.name || p.vendor?.name || "—", account: p.account?.name || "—", amount: num(p.amount) })),
-      labourRows: attendances.map((a) => ({ date: a.workDate, employee: a.employee.fullName, project: a.project?.projectCode || "General", hours: num(a.hoursWorked), overtime: num(a.overtimeHours), rate: num(a.hourlyRate), cost: num(a.labourCost), status: a.status })),
-      auditLogs,
+      salesVatRows: !access.finance ? [] : invoices.map((i) => ({ invoiceNo: i.invoiceNo, date: i.invoiceDate, client: i.client.name, subtotal: num(i.subtotal), taxRate: num(i.taxRate), taxAmount: num(i.taxAmount), grandTotal: num(i.grandTotal), status: i.status })),
+      purchaseVatRows: !access.finance ? [] : purchaseBills.map((b) => ({ billNo: b.billNo, date: b.billDate, vendor: b.vendor.name, sourceType: b.sourceType, baseAmount: num(b.baseAmount), taxAmount: num(b.taxAmount), totalAmount: num(b.totalAmount), status: b.status })),
+      clientSoa: access.finance ? clientSoa : [],
+      vendorSoa: access.finance ? vendorSoa : [],
+      daybookRows: !access.finance ? [] : payments.map((p) => ({ voucherNo: p.voucherNo, date: p.paymentDate, type: p.paymentType, method: p.method, party: p.client?.name || p.vendor?.name || "—", account: p.account?.name || "—", amount: num(p.amount) })),
+      labourRows: !access.salaries ? [] : attendances.map((a) => ({ date: a.workDate, employee: a.employee.fullName, project: a.project?.projectCode || "General", hours: num(a.hoursWorked), overtime: num(a.overtimeHours), rate: num(a.hourlyRate), cost: num(a.labourCost), status: a.status })),
+      auditLogs: access.audit ? auditLogs : [],
     });
   } catch (err) {
     return handleApiError(err);

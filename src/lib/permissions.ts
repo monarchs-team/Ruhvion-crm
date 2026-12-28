@@ -208,13 +208,14 @@ export function getPermissionsForRole(role: string, module: AppModule): ModulePe
   if (tier === "SITE_INSPECTOR") {
     if (module === "crm") return INSPECTOR_CRM;
     if (module === "dashboard" || module === "projects" || module === "reports") return READ_ONLY;
-    if (module === "settings") return NO_ACCESS;
+    if (module === "settings" || module === "finance") return NO_ACCESS;
     return STAFF_READ;
   }
 
-  if (tier === "VIEWER") return READ_ONLY;
+  if (tier === "VIEWER") return module === "finance" ? NO_ACCESS : READ_ONLY;
 
   // STAFF tier (granular per-module rules)
+  if (module === "finance") return NO_ACCESS;
   if (module === "dashboard" || module === "reports") return READ_ONLY;
   if (module === "settings") return STAFF_READ;
 
@@ -273,6 +274,34 @@ export function canAssignRole(
     return !["ADMIN", "GENERAL_MANAGER"].includes(targetRole);
   }
   return false;
+}
+
+/**
+ * Whether the actor may change an existing member (role, access, or status).
+ * The target's CURRENT role decides this: nobody can change a member whose role they could not assign.
+ */
+export function canModifyMember(
+  actorRole: string,
+  actorIsSystemAdmin: boolean,
+  targetCurrentRole: string,
+  targetIsSystemAdmin = false,
+): boolean {
+  if (targetIsSystemAdmin && !isPlatformAdmin(actorRole, actorIsSystemAdmin)) return false;
+  return canAssignRole(actorRole, actorIsSystemAdmin, targetCurrentRole);
+}
+
+/** Salaries, allowances, hourly rates, labour cost per person, and payroll. */
+export function canViewSalaries(role: string, isSystemAdmin = false): boolean {
+  return isSystemAdmin || role === "ACCOUNTANT" || canPerform(role, "workforce", "approve");
+}
+
+export function canViewFinance(role: string, isSystemAdmin = false): boolean {
+  return isSystemAdmin || canPerform(role, "finance", "view");
+}
+
+/** Audit entries include payment and payroll amounts, so they need more than report access. */
+export function canViewAuditTrail(role: string, isSystemAdmin = false): boolean {
+  return isSystemAdmin || canPerform(role, "settings", "edit") || canPerform(role, "finance", "approve");
 }
 
 export function canApproveEstimationStage(
@@ -361,6 +390,8 @@ export interface RoleChangePolicyInput {
   actorAllBranchesAccess: boolean;
   actorAllowedBranchIds: string[];
   targetUserId: string;
+  targetCurrentRole: string;
+  targetIsSystemAdmin?: boolean;
   targetCurrentAllBranchesAccess: boolean;
   targetCurrentBranchIds: string[];
   newRole: string;
@@ -384,7 +415,16 @@ export function resolveRoleChangePolicy(input: RoleChangePolicyInput): RoleChang
     };
   }
 
-  // 2. Validate role assignment authority
+  // 2. Protect members who outrank the actor, whatever the new role is
+  if (!canModifyMember(input.actorRole, input.actorIsSystemAdmin, input.targetCurrentRole, input.targetIsSystemAdmin)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Your role (${input.actorRole}) cannot modify a member with role ${input.targetCurrentRole}`,
+    };
+  }
+
+  // 2b. Validate role assignment authority
   if (!canAssignRole(input.actorRole, input.actorIsSystemAdmin, input.newRole)) {
     return {
       ok: false,
