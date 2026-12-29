@@ -39,7 +39,7 @@ export default function VendorsPage() {
   const params = useParams<{ companySlug: string }>();
   const companySlug = params?.companySlug || "";
   const { apiFetch } = useTenantApi(companySlug);
-  const { can } = usePermissions();
+  const { can, showPrices } = usePermissions();
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canDelete = can("crm", "delete");
@@ -295,7 +295,7 @@ export default function VendorsPage() {
                 <th className="py-2 pr-3">Type / Trade</th>
                 <th className="py-2 pr-3">Phone / Email</th>
                 <th className="py-2 pr-3">TRN</th>
-                <th className="py-2 pr-3">Old Balance</th>
+                {showPrices && <th className="py-2 pr-3">Old Balance</th>}
                 <th className="py-2">Actions</th>
               </tr>
             </thead>
@@ -306,7 +306,7 @@ export default function VendorsPage() {
                   <td className="py-2.5 pr-3"><Badge label={v.vendorType} /> <span className="ml-1 text-slate-500">{v.trade || ""}</span></td>
                   <td className="py-2.5 pr-3">{v.phone}<div className="text-[10px] text-slate-400">{v.email || ""}</div></td>
                   <td className="py-2.5 pr-3 font-mono">{v.trnNumber || "—"}</td>
-                  <td className="py-2.5 pr-3">{formatMoney(v.oldBalance || 0, "")}</td>
+                  {showPrices && <td className="py-2.5 pr-3">{formatMoney(v.oldBalance || 0, "")}</td>}
                   <td className="py-2.5 whitespace-nowrap">
                     <div className="flex items-center gap-1">
                       {canEdit && <Button size="sm" variant="ghost" onClick={() => openEdit(v)}><Pencil className="h-3.5 w-3.5" /></Button>}
@@ -339,7 +339,7 @@ export default function VendorsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Field label="Trade / Specialty"><Input value={form.trade || ""} onChange={(e) => setForm({ ...form, trade: e.target.value })} placeholder="Steel, MEP, Paint..." /></Field>
             <Field label="TRN / Tax ID"><Input value={form.trnNumber || ""} onChange={(e) => setForm({ ...form, trnNumber: e.target.value })} /></Field>
-            <Field label="Opening Balance"><Input type="number" step="0.01" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>
+            {showPrices && <Field label="Opening Balance"><Input type="number" step="0.01" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>}
           </div>
           <Field label="Address / Location"><Input value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} /></Field>
           <div className="flex justify-end gap-2 pt-1">

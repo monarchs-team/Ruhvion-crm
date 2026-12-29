@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireTenant } from "@/lib/auth";
+import { mayReadList, panelsOf, refuseOtherRecords } from "@/lib/crmAccess";
 import { prisma } from "@/lib/prisma";
 import { assertSafeObjectKey, getHybridStorage } from "@/lib/hybrid/storage";
 
@@ -95,6 +96,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { id } = await context.params;
+  if (!mayReadList(panelsOf(ctx), "leads")) return NextResponse.json({ error: `Your role (${ctx.role}) cannot open leads` }, { status: 403 });
+  const elsewhere = await refuseOtherRecords(ctx, "lead", { id });
+  if (elsewhere) return elsewhere;
 
   const lead = await prisma.lead.findFirst({
     where: { id, companyId: ctx.companyId },

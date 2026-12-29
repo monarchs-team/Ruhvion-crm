@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -10,7 +10,9 @@ import {
   Briefcase,
   Building2,
   ChevronDown,
+  ClipboardCheck,
   KeyRound,
+  ListTodo,
   Landmark,
   Layers,
   Link2,
@@ -26,9 +28,11 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useInbox } from "@/lib/useInbox";
+import { AlertRow } from "@/components/app/AlertRow";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
-import { canPerform, type UserExtraAccess } from "@/lib/permissions";
+import { canApproveAnything, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
   company: { id: string; name: string; slug: string; currency: string; country: string; defaultTaxRate: number; logoUrl?: string | null };
@@ -46,6 +50,17 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   const [quickOpen, setQuickOpen] = useState(false);
   const [jumpQuery, setJumpQuery] = useState("");
   const [dark, setDark] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
+  // The row of pages scrolls sideways on a small screen, so bring the open page into view.
+  useEffect(() => {
+    const nav = navRef.current;
+    const open = nav?.querySelector<HTMLElement>("[aria-current=page]");
+    if (!nav || !open) return;
+    const [row, item] = [nav.getBoundingClientRect(), open.getBoundingClientRect()];
+    nav.scrollLeft += item.left - row.left - (row.width - item.width) / 2;
+  }, [pathname]);
+  const { inbox, markRead } = useInbox(company.slug, pathname);
+  const unread = (inbox?.alerts ?? []).filter((a) => !a.isRead);
   const [pwdForm, setPwdForm] = useState({ currentPassword: "", newPassword: "" });
   const [pwdMsg, setPwdMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -65,9 +80,15 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   }
 
   const base = `/app/${company.slug}`;
+  // Clients and vendors are part of the CRM, so they open with CRM access.
+  const allowed = (href: string, action: AppAction) => {
+    const page = href.split("/").pop()!.split("#")[0];
+    if (page === "clients" || page === "vendors") return canViewDirectory(user.role) && canPerform(user.role, "crm", action);
+    return canPerform(user.role, page as AppModule, action);
+  };
   const nav = [
     { href: `${base}/dashboard`, label: "Overview", fullLabel: "Dashboard Overview", icon: LayoutDashboard },
-    { href: `${base}/crm`, label: "CRM & Sales", fullLabel: "CRM, Enquiries, Report Creation, BOR & Quotations", icon: TrendingUp },
+    { href: `${base}/crm`, label: user.role === "SITE_INSPECTOR" ? "Inspections" : "CRM & Sales", fullLabel: "CRM, Enquiries, Report Creation, BOR & Quotations", icon: TrendingUp },
     { href: `${base}/clients`, label: "Clients", fullLabel: "Client Directory, Credit & 360° Portfolio", icon: Building2 },
     { href: `${base}/vendors`, label: "Vendors", fullLabel: "Vendor Directory, Suppliers & Subcontractors", icon: Package },
     { href: `${base}/projects`, label: "Projects", fullLabel: "Projects, Schedules & Work Orders", icon: Briefcase },
@@ -75,11 +96,19 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
     { href: `${base}/finance`, label: "Money", fullLabel: "Finance, Invoices & Banking", icon: Landmark },
     { href: `${base}/workforce`, label: "Workforce", fullLabel: "Workforce, Attendance & Payroll", icon: Users },
     { href: `${base}/reports`, label: "Insights", fullLabel: "Reports, VAT & Analytics", icon: BarChart3 },
-  ].filter((item) => !item.href.endsWith("/finance") || canPerform(user.role, "finance", "view"));
+  ].filter((item) => allowed(item.href, "view"));
+  if (canApproveAnything(user.role)) {
+    nav.splice(1, 0, { href: `${base}/approvals`, label: "Approvals", fullLabel: "Everything waiting for your decision", icon: ClipboardCheck });
+  }
+
+  nav.splice(1, 0, { href: `${base}/tasks`, label: "Tasks", fullLabel: "Your tasks, and tasks you gave to others", icon: ListTodo });
 
   const allDestinations = [
     ...nav,
-    { href: `${base}/dashboard#portfolio`, label: "#portfolio", fullLabel: "Find any deal by hash, client or document number", icon: Link2 },
+    { href: `${base}/alerts`, label: "Alerts", fullLabel: "Assignments, due dates, decisions and warnings", icon: Bell },
+    ...(canViewDirectory(user.role)
+      ? [{ href: `${base}/dashboard#portfolio`, label: "#portfolio", fullLabel: "Find any deal by hash, client or document number", icon: Link2 }]
+      : []),
     { href: `${base}/settings`, label: "Settings", fullLabel: "Company Settings, Users & Masters", icon: Settings },
   ];
   const filteredDestinations = allDestinations.filter(
@@ -139,21 +168,22 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
 
   return (
     <RoleProvider role={user.role} extraAccess={user.extraAccess || {}}>
-      <div className="min-h-screen bg-[#f0eee9] text-slate-900 transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100">
-        {/* Sunrow Top Navbar */}
+      <div className="min-h-screen bg-[#f0eee9] text-slate-900 transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100 print:!bg-white">
+        {/* Sunrow Top Navbar (Two-row spatial layout) */}
         <header className="no-print sticky top-0 z-30 border-b border-stone-200/70 bg-[#f0eee9]/85 backdrop-blur-xl dark:border-zinc-800/80 dark:bg-[#171615]/85">
-          <div className="mx-auto flex h-20 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Row 1: Brand + Open Space + Right Utility Controls */}
+          <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
             {/* Brand */}
             <Link href={`${base}/dashboard`} className="flex shrink-0 items-center gap-3">
               <img
                 src="/ruhvion-logo-light.png"
                 alt="Ruhvion CRM"
-                className="h-16 w-auto object-contain dark:hidden"
+                className="h-12 w-auto object-contain dark:hidden"
               />
               <img
                 src="/ruhvion-logo-dark.png"
                 alt="Ruhvion CRM"
-                className="hidden h-16 w-auto object-contain dark:block"
+                className="hidden h-12 w-auto object-contain dark:block"
               />
               <div className="hidden sm:block">
                 <p className="text-base font-extrabold leading-none tracking-tight text-slate-900 dark:text-stone-100">
@@ -165,37 +195,11 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               </div>
             </Link>
 
-            {/* Top Group Tabs with Dark Sliding Pill */}
-            <nav
-              aria-label="Primary navigation"
-              className="flex items-center gap-1 overflow-x-auto rounded-full border border-stone-200/80 bg-white/70 p-1 shadow-xs backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/80"
-            >
-              {nav.map((item) => {
-                const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-all duration-150",
-                      active
-                        ? "bg-[#181b1a] text-white shadow-sm dark:bg-white dark:text-zinc-950"
-                        : "text-stone-600 hover:bg-stone-200/60 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
-                    )}
-                  >
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
+            {/* Open spatial middle */}
+            <div className="flex-1" />
 
             {/* Right Controls */}
             <div className="flex shrink-0 items-center gap-2">
-              <div className="hidden xl:flex items-center gap-1.5 rounded-full border border-stone-200/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-stone-700 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-stone-300">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                <span>Live · {company.currency}</span>
-              </div>
-
               <div className="relative">
                 <button
                   type="button"
@@ -203,23 +207,41 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                     setNotifOpen((o) => !o);
                     setProfileOpen(false);
                   }}
-                  className="flex h-9 w-9 items-center justify-center rounded-full border border-stone-200/80 bg-white/80 text-stone-600 transition hover:bg-white hover:text-slate-900 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  aria-label="Notifications"
+                  className="relative flex h-9 w-9 items-center justify-center rounded-full border border-stone-200/80 bg-white/80 text-stone-600 transition hover:bg-white hover:text-slate-900 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  aria-label={unread.length > 0 ? `Alerts, ${unread.length} not read` : "Alerts"}
+                  aria-expanded={notifOpen}
                 >
                   <Bell className="h-4 w-4" />
+                  {unread.length > 0 && (
+                    <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-600 px-1 text-center text-[10px] font-bold leading-4 tabular-nums text-white">
+                      {unread.length > 99 ? "99+" : unread.length}
+                    </span>
+                  )}
                 </button>
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-stone-200/90 bg-white/95 p-4 shadow-xl backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/95">
-                    <p className="text-xs font-bold text-slate-900 dark:text-stone-100">Notifications</p>
-                    <p className="mt-1 text-xs text-stone-500 dark:text-zinc-400">
-                      Check Overview & Approvals for live operational alerts and pending items.
-                    </p>
+                  <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+                    {unread.length === 0 ? (
+                      <p className="p-4 text-sm text-stone-600 dark:text-zinc-400">{inbox ? "No new alerts." : "Loading alerts..."}</p>
+                    ) : (
+                      unread.slice(0, 5).map((a) => (
+                        <AlertRow
+                          key={a.key}
+                          alert={a}
+                          href={`${base}${a.path}`}
+                          onOpen={() => {
+                            setNotifOpen(false);
+                            markRead([a.key]).catch(() => {});
+                          }}
+                          className="border-b border-stone-100 px-4 py-2.5 dark:border-zinc-800"
+                        />
+                      ))
+                    )}
                     <Link
-                      href={`${base}/dashboard`}
+                      href={`${base}/alerts`}
                       onClick={() => setNotifOpen(false)}
-                      className="mt-2.5 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline dark:text-emerald-400"
+                      className="flex items-center gap-1 px-4 py-3 text-xs font-bold text-brand-700 hover:underline dark:text-emerald-400"
                     >
-                      View Overview <ArrowUpRight className="h-3 w-3" />
+                      See all alerts <ArrowUpRight className="h-3 w-3" />
                     </Link>
                   </div>
                 )}
@@ -249,7 +271,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                   </select>
                 ) : (
                   <div className="leading-tight">
-                    <p className="max-w-[140px] truncate text-xs font-bold text-slate-900 dark:text-stone-100">{company.name}</p>
+                    <p className="max-w-[180px] truncate text-xs font-bold text-slate-900 dark:text-stone-100">{company.name}</p>
                     <p className="text-[10px] text-stone-500 dark:text-zinc-400">{company.country} · Tax {company.defaultTaxRate}%</p>
                   </div>
                 )}
@@ -315,6 +337,45 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* Row 2: Full-freedom Spatial Navigation Bar with Icons */}
+          <div className="border-t border-stone-200/60 dark:border-zinc-800/70">
+            <div className="mx-auto max-w-[1600px] px-4 py-1.5 sm:px-6">
+              <nav
+                ref={navRef}
+                aria-label="Primary navigation"
+                className={cn(
+                  "flex items-center gap-1 overflow-x-auto rounded-full border border-stone-200/80 bg-white/75 p-1 shadow-xs backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/80",
+                  // A full menu fills the row; a short one is only as wide as its pages.
+                  nav.length > 6 ? "w-full" : "w-fit max-w-full",
+                )}
+              >
+                {nav.map((item) => {
+                  const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-150",
+                        active
+                          ? "bg-[#181b1a] text-white shadow-sm dark:bg-white dark:text-zinc-950"
+                          : "text-stone-600 hover:bg-stone-200/60 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
+                      )}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{item.label}</span>
+                      {item.href === `${base}/approvals` && Boolean(inbox?.approvals) && (
+                        <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold tabular-nums text-zinc-950">{inbox!.approvals}</span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </nav>
             </div>
           </div>
         </header>
@@ -414,7 +475,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               { label: "New Purchase Order", sub: "Supply", href: `${base}/procurement`, icon: Package },
               { label: "Log Attendance", sub: "Workforce", href: `${base}/workforce`, icon: Users },
               { label: "Company Settings", sub: "Users & Masters", href: `${base}/settings`, icon: Building2 },
-            ].filter((item) => !item.href.endsWith("/finance") || canPerform(user.role, "finance", "create")).map((item) => (
+            ].filter((item) => allowed(item.href, item.href.endsWith("/settings") ? "view" : "create")).map((item) => (
               <Link
                 key={item.label}
                 href={item.href}

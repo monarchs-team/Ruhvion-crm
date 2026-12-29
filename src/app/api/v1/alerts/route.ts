@@ -1,0 +1,42 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { requireTenant, type TenantContext } from "@/lib/auth";
+import { handleApiError } from "@/lib/api";
+import { listAlerts } from "@/lib/alerts";
+import { listApprovals } from "@/lib/approvals";
+
+const readKeys = async (ctx: TenantContext) =>
+  new Set((await prisma.alertRead.findMany({ where: { companyId: ctx.companyId, userId: ctx.userId }, select: { key: true } })).map((r) => r.key));
+
+export async function GET(req: Request) {
+  const auth = await requireTenant(req, undefined, { module: "dashboard", action: "view" });
+  if ("error" in auth) return auth.error;
+  const { ctx } = auth;
+  try {
+    const [alerts, read, approvals] = await Promise.all([listAlerts(ctx), readKeys(ctx), listApprovals(ctx)]);
+    return NextResponse.json({ alerts: alerts.map((a) => ({ ...a, isRead: read.has(a.key) })), approvals: approvals.length });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+/** Marks alerts as read for this person only. */
+export async function POST(req: Request) {
+  const auth = await requireTenant(req, undefined, { module: "dashboard", action: "view" });
+  if ("error" in auth) return auth.error;
+  const { ctx } = auth;
+  try {
+    const { keys } = z.object({ keys: z.array(z.string().max(200)).max(5000) }).parse(await req.json());
+    const current = new Set((await listAlerts(ctx)).map((a) => a.key));
+    const mine = { companyId: ctx.companyId, userId: ctx.userId };
+    await prisma.$transaction([
+      // Marks for alerts that are gone are dropped, so the same problem alerts again if it comes back.
+      prisma.alertRead.deleteMany({ where: { ...mine, key: { notIn: [...current] } } }),
+      prisma.alertRead.createMany({ data: keys.filter((key) => current.has(key)).map((key) => ({ ...mine, key })), skipDuplicates: true }),
+    ]);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}

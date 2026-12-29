@@ -43,7 +43,7 @@ export default function ClientsPage() {
   const params = useParams<{ companySlug: string }>();
   const companySlug = params?.companySlug || "";
   const { apiFetch } = useTenantApi(companySlug);
-  const { can } = usePermissions();
+  const { can, showPrices } = usePermissions();
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canDelete = can("crm", "delete");
@@ -256,7 +256,7 @@ export default function ClientsPage() {
               onClick={() =>
                 downloadCsv(
                   "clients.csv",
-                  ["Client Name", "TRN", "Phone", "Email", "Location", "Grade", "Credit Limit", "Old Balance", "Exposure"],
+                  ["Client Name", "TRN", "Phone", "Email", "Location", "Grade", ...(showPrices ? ["Credit Limit", "Old Balance", "Exposure"] : [])],
                   filteredClients.map((c) => [
                     c.name,
                     c.trnNumber || "",
@@ -264,9 +264,7 @@ export default function ClientsPage() {
                     c.email || "",
                     c.location || "",
                     c.gradeCategory?.name || "",
-                    c.creditLimit,
-                    c.oldBalance,
-                    c.currentExposure,
+                    ...(showPrices ? [c.creditLimit, c.oldBalance, c.currentExposure] : []),
                   ]),
                 )
               }
@@ -287,14 +285,14 @@ export default function ClientsPage() {
       {/* Unique Client KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiTile tone="mint" label="Active Clients" value={String(allClients.length)} sub={`${filteredClients.length} matching filter`} />
-        <KpiTile tone="frost" label="Total Exposure" value={formatMoney(totalExposure, "")} sub="Open invoices + old balance" />
+        {showPrices && <><KpiTile tone="frost" label="Total Exposure" value={formatMoney(totalExposure, "")} sub="Open invoices + old balance" />
         <KpiTile tone="sky" label="Total Credit Pool" value={formatMoney(totalCreditLimit, "")} sub="Approved credit limits" />
         <KpiTile
           tone={nearLimitCount > 0 ? "amber" : "mint"}
           label="Credit Alerts"
           value={String(nearLimitCount)}
           sub={nearLimitCount > 0 ? "At ≥85% credit utilization" : "All accounts healthy"}
-        />
+        /></>}
       </div>
 
       {/* Filter & View Switcher */}
@@ -400,12 +398,12 @@ export default function ClientsPage() {
 
                   {/* Credit Utilization Bar */}
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5 dark:border-zinc-700 dark:bg-zinc-800/60">
-                    <div className="flex items-center justify-between text-[11px]">
+                    {showPrices && <div className="flex items-center justify-between text-[11px]">
                       <span className="font-medium text-slate-500">Credit Exposure</span>
                       <span className="font-mono font-bold text-slate-900 dark:text-stone-100">
                         {formatMoney(exp, "")} {limit > 0 ? `/ ${formatMoney(limit, "")}` : "(No limit)"}
                       </span>
-                    </div>
+                    </div>}
                     {limit > 0 && (
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-700">
                         <div
@@ -458,9 +456,13 @@ export default function ClientsPage() {
                 <th className="py-2 pr-3">Client Name</th>
                 <th className="py-2 pr-3">TRN</th>
                 <th className="py-2 pr-3">Phone / Email</th>
-                <th className="py-2 pr-3">Credit Limit</th>
-                <th className="py-2 pr-3">Old Balance</th>
-                <th className="py-2 pr-3">Exposure</th>
+                {showPrices && (
+                  <>
+                    <th className="py-2 pr-3">Credit Limit</th>
+                    <th className="py-2 pr-3">Old Balance</th>
+                    <th className="py-2 pr-3">Exposure</th>
+                  </>
+                )}
                 <th className="py-2">Actions</th>
               </tr>
             </thead>
@@ -478,13 +480,13 @@ export default function ClientsPage() {
                     {c.phone}
                     <div className="text-[10px] text-slate-500">{c.email || ""}</div>
                   </td>
-                  <td className="py-2.5 pr-3 whitespace-nowrap">
+                  {showPrices && <><td className="py-2.5 pr-3 whitespace-nowrap">
                     {formatMoney(c.creditLimit, "")} ({c.creditDays}d)
                   </td>
                   <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(c.oldBalance, "")}</td>
                   <td className="py-2.5 pr-3 font-bold text-slate-900 dark:text-stone-100 whitespace-nowrap">
                     {formatMoney(c.currentExposure, "")}
-                  </td>
+                  </td></>}
                   <td className="py-2.5 whitespace-nowrap">
                     <div className="flex items-center gap-1">
                       <Button size="sm" variant="secondary" aria-label="View client" onClick={() => setViewClientId(c.id)}>
@@ -553,7 +555,7 @@ export default function ClientsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              {showPrices && <div className="grid grid-cols-3 gap-3">
                 <Card className="p-3">
                   <div className="text-[10px] uppercase text-slate-400">Credit Limit</div>
                   <div className="mt-1 font-mono text-sm font-bold">{formatMoney(c.creditLimit || 0, "")} ({c.creditDays || 0}d)</div>
@@ -566,7 +568,7 @@ export default function ClientsPage() {
                   <div className="text-[10px] uppercase text-slate-400">Current Exposure</div>
                   <div className="mt-1 font-mono text-sm font-bold text-brand-700">{formatMoney(c.currentExposure || 0, "")}</div>
                 </Card>
-              </div>
+              </div>}
 
               <div className="grid gap-4 md:grid-cols-2">
                 <Card className="p-4 space-y-2">
@@ -601,7 +603,7 @@ export default function ClientsPage() {
                             <div className="text-[11px] text-slate-500">{formatDate(qt.quoteDate)}</div>
                           </div>
                           <div className="text-right">
-                            <div className="font-mono font-bold">{formatMoney(qt.grandTotal, "")}</div>
+                            {showPrices && <div className="font-mono font-bold">{formatMoney(qt.grandTotal, "")}</div>}
                             <Badge status={qt.clientStage} />
                           </div>
                         </div>
@@ -610,7 +612,7 @@ export default function ClientsPage() {
                   )}
                 </Card>
               </div>
-              {canEdit && (
+              {canEdit && showPrices && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <div className="text-xs">
                     <span className="font-semibold text-slate-700">Old Balance:</span>{" "}
@@ -708,15 +710,15 @@ export default function ClientsPage() {
             </Field>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Field label="Credit Limit">
+            {showPrices && <Field label="Credit Limit">
               <Input type="number" step="0.01" value={form.creditLimit ?? 0} onChange={(e) => setForm({ ...form, creditLimit: e.target.value })} />
-            </Field>
+            </Field>}
             <Field label="Credit Days">
               <Input type="number" value={form.creditDays ?? 30} onChange={(e) => setForm({ ...form, creditDays: e.target.value })} />
             </Field>
-            <Field label="Old Balance">
+            {showPrices && <Field label="Old Balance">
               <Input type="number" step="0.01" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} />
-            </Field>
+            </Field>}
           </div>
           <Field label="Notes">
             <Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} />

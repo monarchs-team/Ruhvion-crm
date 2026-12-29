@@ -1,14 +1,140 @@
+import { sellingRates } from "@/lib/quotePricing";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 import { z } from "zod";
-import { Role } from "@prisma/client";
+import { Enquiry, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
-import { canApproveEstimationStage, canApproveQuotation } from "@/lib/permissions";
+import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite, TenantContext } from "@/lib/auth";
+import { canApproveEstimationStage, canApproveQuotation, canViewDirectory, canViewUserList, canViewPrices, isFullAccessApprover, needsApprovalReason } from "@/lib/permissions";
+import { followUpsInBranch } from "@/lib/branchScope";
+import { getOwnInspections, mayReadList, panelsOf, refuseOtherPanel, refuseOtherRecords } from "@/lib/crmAccess";
+import { deleteWithCopy, type BinModel } from "@/lib/recycleBin";
+import { hidePrices } from "@/lib/redact";
 import { handleApiError, num, round2 } from "@/lib/api";
 import { withPortfolio } from "@/lib/portfolio/record";
+import { hasClientPo, isPoReceived, poDetailsChanged } from "@/lib/clientPo";
+import { isBelowFloor } from "@/lib/approvals";
+import {
+  cancelFollowUps, closeFollowUp, findFollowUpRecord, findMember, FOLLOW_UP_STAGES, FollowUpStage, followUpTitle, isFollowUpStage,
+  openFollowUp, refuseUntilFollowedUp,
+} from "@/lib/followUps";
+import { markQuotationSent } from "@/lib/quotationSent";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
+
+/** Records that carry amounts. People who cannot see prices cannot change them either. */
+const PRICED_ENTITIES = new Set([
+  "bor", "boq", "boq_status",
+  "estimation", "estimation_revise", "estimation_renumber", "estimation_submit",
+  "quotation", "quotation_revise", "quotation_send", "quotation_status", "quote_template",
+  "po_receive", "po_verify", "po_revise", "client_old_balance_adjust",
+]);
+
+function refusePricedEntity(ctx: TenantContext, entity: string) {
+  if (!PRICED_ENTITIES.has(entity) || canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess)) return null;
+  return NextResponse.json({ error: `Your role (${ctx.role}) cannot work with estimations, quotations or purchase orders` }, { status: 403 });
+}
+
+const decisionNote = (body: any) => String(body.comments || body.rejectionReason || "").trim();
+
+/** A Branch Admin approves in place of the Manager or GM, so the record must say why. */
+function refuseWithoutReason(ctx: TenantContext, body: any) {
+  if (!needsApprovalReason(ctx.role, ctx.isSystemAdmin) || decisionNote(body).length >= 3) return null;
+  return NextResponse.json({ error: "Write a reason. A Branch Admin approves in place of the Manager or GM, and the reason is kept on record.", needsReason: true }, { status: 400 });
+}
+
+function recordApproval(
+  ctx: TenantContext,
+  record: { branchId: string | null; entityType: "ESTIMATION" | "QUOTATION" | "INSPECTION" | "CLIENT_PO"; entityId: string; revision?: number },
+  stage: string,
+  body: any,
+  decision = "APPROVED",
+) {
+  return prisma.approvalHistory.create({
+    data: {
+      companyId: ctx.companyId,
+      ...record,
+      stage,
+      decision,
+      approverId: ctx.userId,
+      approverName: ctx.userName,
+      approverRole: ctx.role,
+      comments: decisionNote(body) || null,
+    },
+  });
+}
+
+/** Final approval follows the Manager's, except below the commercial floor, where only the GM may decide. */
+function canGiveFinalApproval(ctx: TenantContext, est: { status: string; proposedQuoteValue: unknown; commercialFloor: unknown }) {
+  return est.status === "MANAGER_APPROVED" || isFullAccessApprover(ctx.role, ctx.isSystemAdmin) || isBelowFloor(est);
+}
+
+/** What an enquiry still needs before an inspector can be sent. */
+function missingForInspection(enq: Pick<Enquiry, "companyName" | "pocName" | "pocMobile" | "location" | "address" | "scopeOfWorks">): string[] {
+  const missing: string[] = [];
+  if (!enq.companyName?.trim() || enq.companyName.startsWith("Pending")) missing.push("Company Name");
+  if (!enq.pocName?.trim() || enq.pocName.startsWith("Pending")) missing.push("POC Name");
+  if (!enq.pocMobile?.trim() || enq.pocMobile === "TBD") missing.push("POC Mobile");
+  if (!enq.location?.trim()) missing.push("Region / Location");
+  if (!enq.address?.trim()) missing.push("Site Address");
+  if (!enq.scopeOfWorks?.trim() || enq.scopeOfWorks.startsWith("TBD")) missing.push("Scope of Works");
+  return missing;
+}
+
+async function refuseInspectionStart(companyId: string, enq: Enquiry) {
+  const missing = missingForInspection(enq);
+  if (missing.length > 0) {
+    return NextResponse.json({ error: `Complete enquiry details before assigning inspection: ${missing.join(", ")}` }, { status: 400 });
+  }
+  return refuseUntilFollowedUp(companyId, "ENQUIRY", enq.id, "assign the site inspection");
+}
+
+/** A BOR needs an approved site report. An enquiry that needs no inspection needs its client follow-up closed instead. */
+async function refuseBorStart(companyId: string, enquiryId: string | null) {
+  const enq = enquiryId ? await prisma.enquiry.findFirst({ where: { id: enquiryId, companyId }, include: { inspections: true } }) : null;
+  if (!enq) return NextResponse.json({ error: "Choose the enquiry this BOR is for" }, { status: 400 });
+  if (enq.inspections.some((i) => i.status === "REPORT_VERIFIED")) return null;
+  if (!enq.inspectionRequired && enq.inspections.length === 0) return refuseUntilFollowedUp(companyId, "ENQUIRY", enq.id, "start the BOR");
+  return NextResponse.json({ error: `The site report for ${enq.inquiryNo} must be uploaded and approved in Report Creation first` }, { status: 409 });
+}
+
+const supplierOffersSchema = z.array(z.object({
+  vendorId: z.string().optional().nullable(),
+  vendorName: z.string().trim().min(1, "Enter the supplier's name on every offer"),
+  quoteValue: z.coerce.number().min(0).default(0),
+  validUntil: z.string().optional().nullable(),
+  quotationDocName: z.string().optional().nullable(),
+  quotationDocUrl: z.string().optional().nullable(),
+  notes: z.string().optional().nullable(),
+}));
+
+function supplierOfferRows(companyId: string, offers: z.infer<typeof supplierOffersSchema>) {
+  return offers.map((o) => ({
+    companyId,
+    vendorId: o.vendorId || null,
+    vendorName: o.vendorName,
+    quoteValue: round2(o.quoteValue),
+    validUntil: o.validUntil ? new Date(o.validUntil) : null,
+    quotationDocName: o.quotationDocName || null,
+    quotationDocUrl: o.quotationDocUrl || null,
+    notes: o.notes?.trim() || null,
+  }));
+}
+
+/** Carries a BOR's supplier offers into its estimation. Suppliers already compared there are left as they are. */
+async function carryOffersToEstimation(companyId: string, borId: string, estimationId: string) {
+  const [offers, quotes] = await Promise.all([
+    prisma.borSupplierOffer.findMany({ where: { companyId, borId }, orderBy: { createdAt: "asc" } }),
+    prisma.estimationVendorQuote.findMany({ where: { companyId, estimationId } }),
+  ]);
+  const compared = new Set(quotes.map((q) => q.vendorName.trim().toLowerCase()));
+  const added = offers.filter((o) => !compared.has(o.vendorName.trim().toLowerCase()));
+  if (added.length === 0) return;
+  await saveRankedVendorQuotes(companyId, estimationId, [
+    ...quotes,
+    ...added.map((o) => ({ ...o, notes: o.notes ? JSON.stringify({ remarks: o.notes }) : null })),
+  ]);
+}
 
 async function saveRankedVendorQuotes(
   companyId: string,
@@ -262,6 +388,8 @@ export async function GET(req: Request) {
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   const { companyId } = ctx;
+  const showPrices = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
+  const priced = <T,>(value: T): T => (showPrices ? value : hidePrices(value));
 
   const url = new URL(req.url);
   const requestedBranchId = url.searchParams.get("branchId");
@@ -269,10 +397,19 @@ export async function GET(req: Request) {
   const bf = getBranchFilter(ctx, requestedBranchId);
   if ("error" in bf) return bf.error;
 
+  // Lists of panels that this person doesn't have stay empty, and a Site Inspector gets only their own inspections.
+  const panels = panelsOf(ctx);
+  const directory = canViewDirectory(ctx.role, ctx.isSystemAdmin);
+  // Someone with the quotations but without the estimations gets the estimation's number and status, not its amounts.
+  const showEstimates = showPrices && panels.has("estimations");
+  const listed = <T,>(list: Parameters<typeof mayReadList>[1], rows: () => Promise<T[]>): Promise<T[]> => (mayReadList(panels, list) ? rows() : Promise.resolve([]));
+
   try {
+    const ownInspections = await getOwnInspections(ctx);
+    const ownEnquiries = ownInspections ? { inspections: { some: ownInspections } } : {};
     if (portfolioEnquiryId) {
       const enquiry = await prisma.enquiry.findFirst({
-        where: { id: portfolioEnquiryId, companyId, ...bf.where },
+        where: { id: portfolioEnquiryId, companyId, ...bf.where, ...ownEnquiries },
         include: {
           client: true,
           branch: true,
@@ -287,6 +424,12 @@ export async function GET(req: Request) {
         },
       });
       if (!enquiry) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
+      if (!mayReadList(panels, "leads")) enquiry.lead = null;
+      if (!mayReadList(panels, "inspections")) enquiry.inspections = [];
+      if (!mayReadList(panels, "boqs")) enquiry.boqs = [];
+      if (!mayReadList(panels, "estimations")) enquiry.estimations = [];
+      if (!mayReadList(panels, "quotations")) enquiry.quotations = [];
+      if (!mayReadList(panels, "activities")) enquiry.activities = [];
 
       const entityIds = [
         enquiry.id,
@@ -344,7 +487,7 @@ export async function GET(req: Request) {
         ...enquiry.estimations.map((e) => ({
           id: `est-${e.id}`,
           title: `Estimation Created — ${e.estNo} (v${e.version})`,
-          detail: `${e.status} · Floor ${Number(e.commercialFloor || e.grandTotal).toLocaleString()}`,
+          detail: showEstimates ? `${e.status} · Floor ${Number(e.commercialFloor || e.grandTotal).toLocaleString()}` : e.status,
           actor: enquiry.loggedByName || "Branch Admin",
           at: e.createdAt,
           category: "ESTIMATION",
@@ -372,31 +515,32 @@ export async function GET(req: Request) {
         })),
       ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
 
-      return NextResponse.json({ enquiry, timeline });
+      return NextResponse.json({ enquiry: priced({ ...enquiry, estimations: showEstimates ? enquiry.estimations : hidePrices(enquiry.estimations.map((e) => ({ ...e, notes: null }))) }), timeline });
     }
 
     await maybeAutoSyncLeads(companyId);
     const [clients, leads, mailConfig, enquiries, activities, inspections, estimations, boqs, bors, quotations, services, gradeCategories, invoices, branches, memberships, employees, vendors, existingQuoteTemplates] =
       await Promise.all([
         prisma.client.findMany({ where: { companyId, isActive: true }, include: { gradeCategory: true }, orderBy: { updatedAt: "desc" } }),
-        prisma.lead.findMany({ where: { companyId }, include: { enquiry: { select: { id: true, inquiryNo: true } } }, orderBy: { updatedAt: "desc" } }),
+        listed("leads", () => prisma.lead.findMany({ where: { companyId, ...(ctx.allBranchesAccess ? {} : { OR: [{ branchId: null }, bf.where] }) }, include: { enquiry: { select: { id: true, inquiryNo: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.mailIntegrationConfig.findUnique({
           where: { companyId },
           select: { id: true, provider: true, host: true, port: true, secure: true, username: true, mailbox: true, syncIntervalMin: true, autoSyncEnabled: true, lastSyncAt: true, lastSyncStatus: true, lastSyncError: true },
         }),
-        prisma.enquiry.findMany({ where: { companyId, ...bf.where }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } }, drawings: true }, orderBy: { updatedAt: "desc" } }),
-        prisma.activity.findMany({
-          where: { companyId },
+        prisma.enquiry.findMany({ where: { companyId, ...bf.where, ...ownEnquiries }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } }, drawings: true }, orderBy: { updatedAt: "desc" } }),
+        listed("activities", () => prisma.activity.findMany({
+          where: { companyId, ...followUpsInBranch(ctx), ...(ownInspections ? { assignedUserId: ctx.userId } : {}) },
           include: {
             client: { select: { name: true } },
+            lead: { select: { leadNo: true, companyName: true } },
             enquiry: { select: { inquiryNo: true } },
             quotation: { select: { id: true, quoteNo: true, companyName: true } },
             logs: { orderBy: { logDate: "desc" } },
           },
           orderBy: { createdAt: "desc" },
-        }),
-        prisma.siteInspection.findMany({ where: { companyId, ...bf.where }, include: { enquiry: { select: { inquiryNo: true, companyName: true, scopeOfWorks: true } } }, orderBy: { updatedAt: "desc" } }),
-        prisma.estimation.findMany({
+        })),
+        listed("inspections", () => prisma.siteInspection.findMany({ where: { companyId, ...bf.where, ...ownInspections }, include: { enquiry: { select: { inquiryNo: true, companyName: true, scopeOfWorks: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("estimations", () => prisma.estimation.findMany({
           where: { companyId, ...bf.where },
           include: {
             enquiry: { select: { inquiryNo: true, inspections: { select: { id: true, status: true, inspectorName: true }, take: 1 } } },
@@ -406,10 +550,10 @@ export async function GET(req: Request) {
             quotations: { select: { id: true, quoteNo: true } },
           },
           orderBy: { updatedAt: "desc" },
-        }),
-        prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } }),
-        prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } }),
-        prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } } }, orderBy: { updatedAt: "desc" } }),
+        })),
+        listed("boqs", () => prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("bors", () => prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, supplierOffers: { orderBy: { createdAt: "asc" } }, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.invoice.findMany({ where: { companyId, status: { not: "VOID" } }, select: { clientId: true, grandTotal: true, paidAmount: true } }),
@@ -477,6 +621,7 @@ export async function GET(req: Request) {
       };
     });
 
+    const seesUsers = canViewUserList(ctx.role, ctx.isSystemAdmin);
     const users = memberships.map((m) => ({
       id: m.user.id,
       fullName: m.user.fullName,
@@ -602,24 +747,26 @@ export async function GET(req: Request) {
     }
 
     return NextResponse.json({
-      clients: clientsWithExposure,
+      clients: directory ? priced(clientsWithExposure) : [],
       leads,
-      mailConfig,
+      mailConfig: panels.has("leads") ? mailConfig : null,
       enquiries,
       activities,
       inspections,
-      estimations,
-      boqs,
-      bors,
-      quotations,
+      // An estimation's notes also hold the chosen supplier rates.
+      estimations: showEstimates ? estimations : hidePrices(estimations.map((e) => ({ ...e, notes: null }))),
+      boqs: priced(boqs),
+      bors: priced(bors),
+      quotations: priced(quotations),
       itemCatalog: Array.from(itemCatalogMap.values()),
-      historicalSupplierRates,
-      services,
+      historicalSupplierRates: showEstimates ? historicalSupplierRates : {},
+      services: priced(services),
       gradeCategories,
       branches,
-      users,
-      inspectors,
-      vendors,
+      // Names are enough to choose a person. Sign-in emails go only to those who may see the user list.
+      users: seesUsers ? users : users.map(({ email: _email, ...u }) => u),
+      inspectors: seesUsers ? inspectors : inspectors.map((i) => ({ ...i, email: null })),
+      vendors: directory ? priced(vendors) : [],
       quoteTemplates,
     });
   } catch (err) {
@@ -636,11 +783,15 @@ async function postHandler(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
 
-  if (ctx.role === Role.SITE_INSPECTOR && !["inspection", "activity"].includes(entity)) {
-    return NextResponse.json({ error: "Site Inspector can only create inspections and follow-up activities" }, { status: 403 });
+  if (ctx.role === Role.SITE_INSPECTOR && !ctx.isSystemAdmin && !entity.startsWith("followup")) {
+    return NextResponse.json({ error: "A Site Inspector records inspections that the Branch Admin assigned to them" }, { status: 403 });
   }
+  const refused = refuseOtherPanel(ctx, entity) || refusePricedEntity(ctx, entity);
+  if (refused) return refused;
 
   try {
+    const elsewhere = await refuseOtherRecords(ctx, entity, body);
+    if (elsewhere) return elsewhere;
     if (entity === "mail_config_save") {
       const data = z.object({
         provider: z.enum(["GMAIL", "OUTLOOK", "ZOHO", "CUSTOM"]).default("GMAIL"),
@@ -723,7 +874,10 @@ async function postHandler(req: Request) {
         leadSource: z.string().optional(),
         attachmentNames: z.string().optional(),
         attachmentDocs: z.string().optional(),
+        assignedUserId: z.string().optional().nullable(),
       }).parse(body);
+      const owner = await findMember(ctx.companyId, data.assignedUserId || ctx.userId);
+      if (data.assignedUserId && !owner) return NextResponse.json({ error: "Choose an owner from this company" }, { status: 400 });
       const missingFields = computeEnquiryMissingFields(data);
       const leadNo = await nextDocNumber(ctx.companyId, "LEAD", "LEAD-");
       const lead = await prisma.lead.create({
@@ -741,9 +895,13 @@ async function postHandler(req: Request) {
           attachmentNames: data.attachmentNames || null,
           attachmentDocs: data.attachmentDocs || null,
           missingFields,
+          assignedTo: owner?.fullName ?? ctx.userName,
+          assignedUserId: owner?.id ?? ctx.userId,
           status: "NEW",
         },
       });
+      const followUpRecord = await findFollowUpRecord(ctx.companyId, "LEAD", lead.id);
+      if (followUpRecord) await openFollowUp(ctx, followUpRecord, owner);
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Lead", lead.id, `Created manual lead ${lead.leadNo}`);
       return NextResponse.json(lead, { status: 201 });
     }
@@ -753,6 +911,8 @@ async function postHandler(req: Request) {
       const lead = await prisma.lead.findFirst({ where: { id: leadId, companyId: ctx.companyId } });
       if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
       if (lead.enquiryId) return NextResponse.json({ error: "Lead already moved to an enquiry" }, { status: 409 });
+      const waiting = await refuseUntilFollowedUp(ctx.companyId, "LEAD", lead.id, "turn it into an enquiry");
+      if (waiting) return waiting;
 
       const missingFields = computeEnquiryMissingFields({
         companyName: lead.companyName,
@@ -841,6 +1001,9 @@ async function postHandler(req: Request) {
           comments: `Confirmed from ${lead.leadNo}`,
         },
       });
+      const followUpRecord = await findFollowUpRecord(ctx.companyId, "ENQUIRY", enq.id);
+      const owner = lead.assignedUserId ? await findMember(ctx.companyId, lead.assignedUserId) : null;
+      if (followUpRecord) await openFollowUp(ctx, followUpRecord, owner);
       await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Lead", lead.id, `Confirmed ${lead.leadNo} → ${enq.inquiryNo}`);
       return NextResponse.json({ enquiry: enq, missingFields }, { status: 201 });
     }
@@ -975,6 +1138,8 @@ async function postHandler(req: Request) {
           changedBy: ctx.userName,
         },
       });
+      const followUpRecord = await findFollowUpRecord(ctx.companyId, "ENQUIRY", enq.id);
+      if (followUpRecord) await openFollowUp(ctx, followUpRecord);
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Enquiry", enq.id, `Created enquiry ${enq.inquiryNo} — ${enq.companyName}`);
       return NextResponse.json(enq, { status: 201 });
     }
@@ -1007,31 +1172,33 @@ async function postHandler(req: Request) {
 
     if (entity === "activity") {
       const data = z.object({
-        kind: z.enum(["FOLLOW_UP", "REMINDER", "CALLBACK", "AMC"]).default("FOLLOW_UP"),
-        stage: z.enum(["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"]).default("ENQUIRY"),
-        title: z.string().min(2),
+        stage: z.enum(FOLLOW_UP_STAGES),
+        recordId: z.string().min(1, "Choose the lead, enquiry or quotation to follow up"),
+        title: z.string().optional(),
         notes: z.string().optional(),
         dueDate: z.string().min(4),
-        assignedTo: z.string().optional(),
-        assignedUserId: z.string().optional().or(z.literal("")),
-        clientId: z.string().optional().or(z.literal("")),
-        enquiryId: z.string().optional().or(z.literal("")),
-        quotationId: z.string().optional().or(z.literal("")),
+        assignedUserId: z.string().optional().nullable(),
       }).parse(body);
+
+      const record = await findFollowUpRecord(ctx.companyId, data.stage, data.recordId);
+      if (!record) return NextResponse.json({ error: "Lead, enquiry or quotation not found" }, { status: 404 });
+      if (!isSharedLead(data.stage, record.branchId) && !canAccessBranchRecord(ctx, record.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (await prisma.activity.count({ where: { ...record.where, status: "OPEN" } })) {
+        return NextResponse.json({ error: `${record.label} already has an open follow-up. Add a log to it instead.` }, { status: 409 });
+      }
+      const assignee = await findMember(ctx.companyId, data.assignedUserId || ctx.userId);
+      if (data.assignedUserId && !assignee) return NextResponse.json({ error: "Choose a person from this company" }, { status: 400 });
 
       const activity = await prisma.activity.create({
         data: {
           companyId: ctx.companyId,
-          kind: data.kind,
+          ...record.link,
           stage: data.stage,
-          title: data.title,
+          title: data.title?.trim() || followUpTitle(record),
           notes: data.notes || null,
           dueDate: new Date(data.dueDate),
-          assignedTo: data.assignedTo || ctx.userName,
-          assignedUserId: data.assignedUserId || null,
-          clientId: data.clientId || null,
-          enquiryId: data.enquiryId || null,
-          quotationId: data.quotationId || null,
+          assignedTo: assignee?.fullName ?? ctx.userName,
+          assignedUserId: assignee?.id ?? ctx.userId,
         },
       });
       return NextResponse.json(activity, { status: 201 });
@@ -1040,7 +1207,6 @@ async function postHandler(req: Request) {
     if (entity === "followup_daily_log") {
       const data = z.object({
         activityId: z.string().min(1),
-        stage: z.enum(["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"]).optional(),
         logDate: z.string().optional(),
         remarks: z.string().min(2),
         nextFollowUpDate: z.string().optional().or(z.literal("")),
@@ -1053,7 +1219,7 @@ async function postHandler(req: Request) {
         data: {
           companyId: ctx.companyId,
           activityId: act.id,
-          stage: data.stage || act.stage,
+          stage: act.stage,
           logDate: data.logDate ? new Date(data.logDate) : new Date(),
           loggedByUserId: ctx.userId,
           loggedByName: ctx.userName,
@@ -1062,14 +1228,8 @@ async function postHandler(req: Request) {
         },
       });
 
-      if (data.nextFollowUpDate || (data.stage && data.stage !== act.stage)) {
-        await prisma.activity.update({
-          where: { id: act.id },
-          data: {
-            ...(data.nextFollowUpDate ? { dueDate: new Date(data.nextFollowUpDate) } : {}),
-            ...(data.stage ? { stage: data.stage } : {}),
-          },
-        });
+      if (data.nextFollowUpDate) {
+        await prisma.activity.update({ where: { id: act.id }, data: { dueDate: new Date(data.nextFollowUpDate) } });
       }
       return NextResponse.json(log, { status: 201 });
     }
@@ -1156,19 +1316,6 @@ async function postHandler(req: Request) {
       if (!canAccessBranchRecord(ctx, enq.branchId)) {
         return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       }
-      const missingEnquiryDetails: string[] = [];
-      if (!enq.companyName?.trim() || enq.companyName.startsWith("Pending")) missingEnquiryDetails.push("Company Name");
-      if (!enq.pocName?.trim() || enq.pocName.startsWith("Pending")) missingEnquiryDetails.push("POC Name");
-      if (!enq.pocMobile?.trim() || enq.pocMobile === "TBD") missingEnquiryDetails.push("POC Mobile");
-      if (!enq.location?.trim()) missingEnquiryDetails.push("Region / Location");
-      if (!enq.address?.trim()) missingEnquiryDetails.push("Site Address");
-      if (!enq.scopeOfWorks?.trim() || enq.scopeOfWorks.startsWith("TBD")) missingEnquiryDetails.push("Scope of Works");
-      if (missingEnquiryDetails.length > 0) {
-        return NextResponse.json(
-          { error: `Complete enquiry details before assigning inspection: ${missingEnquiryDetails.join(", ")}` },
-          { status: 400 },
-        );
-      }
       const existingActiveInsp = await prisma.siteInspection.findFirst({
         where: { companyId: ctx.companyId, enquiryId: enq.id, status: { not: "CANCELLED" } },
         select: { id: true, inspectorName: true },
@@ -1179,6 +1326,8 @@ async function postHandler(req: Request) {
           { status: 409 },
         );
       }
+      const notReady = await refuseInspectionStart(ctx.companyId, enq);
+      if (notReady) return notReady;
 
       const insp = await prisma.siteInspection.create({
         data: {
@@ -1229,23 +1378,14 @@ async function postHandler(req: Request) {
           unitPrice: z.coerce.number().min(0).default(0),
           notes: z.string().optional(),
         })).default([]),
+        supplierOffers: supplierOffersSchema.default([]),
       }).parse(body);
 
       const resolvedBranch = resolveBranchIdForWrite(ctx, body.branchId || null);
       if ("error" in resolvedBranch) return resolvedBranch.error;
 
-      if (data.inspectionId) {
-        const srcInsp = await prisma.siteInspection.findFirst({
-          where: { id: data.inspectionId, companyId: ctx.companyId },
-          select: { externalReportName: true, status: true },
-        });
-        if (srcInsp && (!srcInsp.externalReportName || srcInsp.status !== "REPORT_VERIFIED")) {
-          return NextResponse.json(
-            { error: "Upload and Verify the external report in Report Creation before moving to BOR." },
-            { status: 409 },
-          );
-        }
-      }
+      const notReady = await refuseBorStart(ctx.companyId, data.enquiryId || null);
+      if (notReady) return notReady;
 
       const totalAmount = round2(data.lines.reduce((s, l) => s + round2(l.qty * l.unitPrice), 0));
       const borNo = await nextDocNumber(ctx.companyId, "BOR", "BOR-");
@@ -1273,8 +1413,9 @@ async function postHandler(req: Request) {
               notes: l.notes?.trim() || null,
             })),
           },
+          supplierOffers: { create: supplierOfferRows(ctx.companyId, data.supplierOffers) },
         },
-        include: { lines: true },
+        include: { lines: true, supplierOffers: true },
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "BOR", bor.id, `Created BOR ${bor.borNo} (${ctx.currency} ${totalAmount})`);
       return NextResponse.json(bor, { status: 201 });
@@ -1543,12 +1684,13 @@ async function postHandler(req: Request) {
         })).optional(),
       }).parse(body);
 
-      if (data.estimationId) {
-        const est = await prisma.estimation.findFirst({ where: { id: data.estimationId, companyId: ctx.companyId } });
-        if (!est) return NextResponse.json({ error: "Linked estimation not found" }, { status: 404 });
-        if (est.status !== "APPROVED") {
-          return NextResponse.json({ error: "Linked estimation must be approved by both Manager and GM before creating a quotation" }, { status: 409 });
-        }
+      if (!data.estimationId) {
+        return NextResponse.json({ error: "Choose the approved estimation this quotation is based on" }, { status: 400 });
+      }
+      const est = await prisma.estimation.findFirst({ where: { id: data.estimationId, companyId: ctx.companyId } });
+      if (!est) return NextResponse.json({ error: "Linked estimation not found" }, { status: 404 });
+      if (est.status !== "APPROVED") {
+        return NextResponse.json({ error: "Linked estimation must be approved by both Manager and GM before creating a quotation" }, { status: 409 });
       }
 
       const netTotal = Math.max(0, round2(data.subtotal - data.discountAmount));
@@ -1729,6 +1871,9 @@ async function postHandler(req: Request) {
   }
 }
 
+/** A lead without a branch is shared by the whole company until it becomes an enquiry. */
+const isSharedLead = (stage: string, branchId: string | null) => stage === "LEAD" && !branchId;
+
 export const PATCH = withPortfolio(patchHandler);
 
 async function patchHandler(req: Request) {
@@ -1737,7 +1882,8 @@ async function patchHandler(req: Request) {
   const id = String(body.id || "");
   if (!id) return NextResponse.json({ error: "id is required" }, { status: 400 });
 
-  const needsApprove = entity === "estimation_approve" || entity === "estimation_reject" || (entity === "inspection_update" && body.status === "VERIFIED") || entity === "inspection_confirm_scope" || (entity === "quotation_status" && Boolean(body.approvalStatus));
+  const verifiesInspection = (entity === "inspection" || entity === "inspection_update") && ["VERIFIED", "REPORT_VERIFIED"].includes(String(body.status));
+  const needsApprove = entity === "estimation_approve" || entity === "estimation_reject" || verifiesInspection || entity === "inspection_confirm_scope" || entity === "po_verify" || (entity === "quotation_status" && Boolean(body.approvalStatus));
   const auth = await requireTenant(req, undefined, { module: "crm", action: needsApprove ? "approve" : "edit" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -1745,8 +1891,14 @@ async function patchHandler(req: Request) {
   if (ctx.role === Role.SITE_INSPECTOR && !["inspection", "inspection_update", "activity", "activity_toggle"].includes(entity)) {
     return NextResponse.json({ error: "Site Inspector can only update inspections and follow-up activities" }, { status: 403 });
   }
+  const refused = (needsApprove ? null : refuseOtherPanel(ctx, entity)) || refusePricedEntity(ctx, entity) || (needsApprove ? refuseWithoutReason(ctx, body) : null);
+  if (refused) return refused;
+  // Someone who cannot see a balance gets a blank one back, which must not overwrite the real figure.
+  const canSetBalances = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
 
   try {
+    const elsewhere = await refuseOtherRecords(ctx, entity, body);
+    if (elsewhere) return elsewhere;
     if (entity === "mail_config_save") {
       const data = z.object({
         provider: z.enum(["GMAIL", "OUTLOOK", "ZOHO", "CUSTOM"]).default("GMAIL"),
@@ -1818,137 +1970,41 @@ async function patchHandler(req: Request) {
     }
 
     if (entity === "lead") {
-      const data = z.object({
-        companyName: z.string().optional(),
-        pocName: z.string().optional(),
-        pocMobile: z.string().optional(),
-        pocEmail: z.string().email().optional().or(z.literal("")),
-        location: z.string().optional(),
-        subject: z.string().optional(),
-        scopeOfWorks: z.string().optional(),
-        leadSource: z.string().optional(),
-        attachmentNames: z.string().optional(),
-        attachmentDocs: z.string().optional(),
+      const existing = await prisma.lead.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
+      if (existing.enquiryId) return NextResponse.json({ error: "This lead is already an enquiry and is kept as it was" }, { status: 409 });
+      const { assignedUserId, ...details } = z.object({
+        companyName: z.string().optional().nullable(),
+        pocName: z.string().optional().nullable(),
+        pocMobile: z.string().optional().nullable(),
+        pocEmail: z.string().email().optional().or(z.literal("")).nullable(),
+        location: z.string().optional().nullable(),
+        subject: z.string().optional().nullable(),
+        scopeOfWorks: z.string().optional().nullable(),
+        assignedUserId: z.string().optional().nullable(),
       }).parse(body);
-      const missingFields = computeEnquiryMissingFields(data);
-      const leadNo = await nextDocNumber(ctx.companyId, "LEAD", "LEAD-");
-      const lead = await prisma.lead.create({
+      const changes = Object.fromEntries(Object.entries(details).filter(([, v]) => v !== undefined).map(([key, v]) => [key, v || null]));
+      const owner = assignedUserId ? await findMember(ctx.companyId, assignedUserId) : null;
+      if (assignedUserId && !owner) return NextResponse.json({ error: "Choose an owner from this company" }, { status: 400 });
+
+      const lead = await prisma.lead.update({
+        where: { id: existing.id },
         data: {
-          companyId: ctx.companyId,
-          leadNo,
-          source: data.leadSource?.trim() || "MANUAL",
-          companyName: data.companyName || null,
-          pocName: data.pocName || null,
-          pocMobile: data.pocMobile || null,
-          pocEmail: data.pocEmail || null,
-          location: data.location || null,
-          subject: data.subject || null,
-          scopeOfWorks: data.scopeOfWorks || null,
-          attachmentNames: data.attachmentNames || null,
-          attachmentDocs: data.attachmentDocs || null,
-          missingFields,
-          status: "NEW",
+          ...changes,
+          missingFields: computeEnquiryMissingFields({ ...existing, ...changes }),
+          ...(owner ? { assignedTo: owner.fullName, assignedUserId: owner.id } : {}),
         },
       });
-      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Lead", lead.id, `Created manual lead ${lead.leadNo}`);
-      return NextResponse.json(lead, { status: 201 });
-    }
-
-    if (entity === "lead_confirm_to_enquiry") {
-      const leadId = String(body.leadId || "");
-      const lead = await prisma.lead.findFirst({ where: { id: leadId, companyId: ctx.companyId } });
-      if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
-      if (lead.enquiryId) return NextResponse.json({ error: "Lead already moved to an enquiry" }, { status: 409 });
-
-      const missingFields = computeEnquiryMissingFields({
-        companyName: lead.companyName,
-        pocName: lead.pocName,
-        pocMobile: lead.pocMobile,
-        scopeOfWorks: lead.scopeOfWorks,
-        location: lead.location,
-      });
-
-      const resolvedBranch = resolveBranchIdForWrite(ctx, lead.branchId || null);
-      if ("error" in resolvedBranch) return resolvedBranch.error;
-
-      const matchedClient = await ensureClientForEnquiry(ctx.companyId, ctx.userName, {
-        companyName: lead.companyName,
-        email: lead.pocEmail || lead.senderEmail,
-        phone: lead.pocMobile,
-        location: lead.location,
-      });
-
-      const includeAttachments = body.includeAttachments !== false;
-      const inquiryNo = await nextDocNumber(ctx.companyId, "ENQUIRY", "INQ-");
-      const enq = await prisma.enquiry.create({
-        data: {
-          companyId: ctx.companyId,
-          branchId: resolvedBranch.branchId,
-          inquiryNo,
-          clientType: matchedClient ? "EXISTING_CLIENT" : "NEW_LEAD",
-          clientId: matchedClient?.id || null,
-          companyName: matchedClient?.name || lead.companyName?.trim() || lead.senderName?.trim() || "Pending Company",
-          pocName: lead.pocName?.trim() || lead.senderName?.trim() || "Pending POC",
-          pocMobile: lead.pocMobile?.trim() || matchedClient?.phone || "TBD",
-          pocEmail: lead.pocEmail || lead.senderEmail || matchedClient?.email || null,
-          location: lead.location || matchedClient?.location || null,
-          address: matchedClient?.address || null,
-          scopeOfWorks: lead.scopeOfWorks?.trim() || lead.subject?.trim() || "TBD — clarify scope with client",
-          attachmentNames: includeAttachments ? (lead.attachmentNames || null) : null,
-          leadAttachments: includeAttachments ? (lead.attachmentDocs || null) : null,
-          leadSource: lead.source === "EMAIL" ? "Email" : lead.source === "MANUAL" ? "Manual" : lead.source,
-          missingFields,
-          status: missingFields ? "CLARIFICATION_REQUIRED" : "RECEIVED",
-          loggedByName: ctx.userName,
-        },
-      });
-
-      if (includeAttachments && lead.attachmentDocs) {
-        try {
-          const docs = JSON.parse(lead.attachmentDocs) as Array<{ name?: string; url?: string }>;
-          if (Array.isArray(docs) && docs.length > 0) {
-            await prisma.drawing.createMany({
-              data: docs
-                .filter((d) => d?.name && d?.url)
-                .map((d) => ({
-                  companyId: ctx.companyId,
-                  enquiryId: enq.id,
-                  label: String(d.name),
-                  url: String(d.url),
-                  addedBy: ctx.userName,
-                })),
-            });
-          }
-        } catch {
-          // ignore invalid attachmentDocs JSON
+      if (owner && lead.status !== "CLOSED") {
+        const record = await findFollowUpRecord(ctx.companyId, "LEAD", lead.id);
+        const followedUp = await prisma.activity.count({ where: { ...record!.where, status: "DONE" } });
+        if (!followedUp) {
+          const followUp = await openFollowUp(ctx, record!, owner);
+          await prisma.activity.update({ where: { id: followUp.id }, data: { assignedTo: owner.fullName, assignedUserId: owner.id } });
         }
       }
-
-      await prisma.lead.update({
-        where: { id: lead.id },
-        data: {
-          status: "CONFIRMED",
-          enquiryId: enq.id,
-          missingFields,
-          reviewedBy: ctx.userName,
-          reviewedAt: new Date(),
-        },
-      });
-      await prisma.workflowTransitionLog.create({
-        data: {
-          companyId: ctx.companyId,
-          branchId: enq.branchId,
-          entityType: "ENQUIRY",
-          entityId: enq.id,
-          fromStage: "LEAD",
-          toStage: enq.status,
-          changedById: ctx.userId,
-          changedBy: ctx.userName,
-          comments: `Confirmed from ${lead.leadNo}`,
-        },
-      });
-      await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Lead", lead.id, `Confirmed ${lead.leadNo} → ${enq.inquiryNo}`);
-      return NextResponse.json({ enquiry: enq, missingFields }, { status: 201 });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Lead", lead.id, `Updated lead ${lead.leadNo}${owner ? `, owner ${owner.fullName}` : ""}`);
+      return NextResponse.json(lead);
     }
 
     if (entity === "vendor") {
@@ -1974,7 +2030,7 @@ async function patchHandler(req: Request) {
           trnNumber: data.trnNumber?.trim() || null,
           address: data.address?.trim() || null,
           trade: data.trade?.trim() || null,
-          oldBalance: data.oldBalance,
+          oldBalance: canSetBalances ? data.oldBalance : undefined,
         },
       });
       if (updated.count === 0) return NextResponse.json({ error: "Vendor not found" }, { status: 404 });
@@ -2005,6 +2061,8 @@ async function patchHandler(req: Request) {
         where: { id, companyId: ctx.companyId },
         data: {
           ...data,
+          creditLimit: canSetBalances ? data.creditLimit : undefined,
+          oldBalance: canSetBalances ? data.oldBalance : undefined,
           email: data.email === "" ? null : data.email,
           gradeCategoryId: data.gradeCategoryId === "" ? null : data.gradeCategoryId,
           registrationDate: data.registrationDate === "" ? null : data.registrationDate ? new Date(data.registrationDate) : undefined,
@@ -2056,7 +2114,6 @@ async function patchHandler(req: Request) {
         attachmentNames: z.string().optional().nullable(),
         loggedByName: z.string().optional().nullable(),
         remarks: z.string().optional().nullable(),
-        status: z.string().optional(),
       }).parse(body);
       const missingFields = computeEnquiryMissingFields({
         companyName: data.companyName ?? existing.companyName,
@@ -2084,7 +2141,8 @@ async function patchHandler(req: Request) {
     if (entity === "lead_status") {
       const existing = await prisma.lead.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
-      const nextStatus = z.enum(["NEW", "CONFIRMED", "HOLD", "CLOSED"]).parse(body.status);
+      if (existing.enquiryId) return NextResponse.json({ error: "This lead is already an enquiry" }, { status: 409 });
+      const nextStatus = z.enum(["NEW", "HOLD", "CLOSED"]).parse(body.status);
 
       await prisma.lead.update({
         where: { id: existing.id },
@@ -2096,6 +2154,10 @@ async function patchHandler(req: Request) {
           reviewedAt: new Date(),
         },
       });
+      if (nextStatus === "CLOSED") {
+        const record = await findFollowUpRecord(ctx.companyId, "LEAD", existing.id);
+        if (record) await cancelFollowUps(record);
+      }
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Lead", existing.id, `Lead ${existing.leadNo} → ${nextStatus}`);
       return NextResponse.json({ ok: true });
     }
@@ -2161,6 +2223,10 @@ async function patchHandler(req: Request) {
       const existing = await prisma.enquiry.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       const required = Boolean(body.inspectionRequired);
+      const notReady = required
+        ? await refuseInspectionStart(ctx.companyId, existing)
+        : await refuseUntilFollowedUp(ctx.companyId, "ENQUIRY", existing.id, "skip the site inspection");
+      if (notReady) return notReady;
       const deferredReason = body.deferredReason ? String(body.deferredReason) : null;
       await prisma.enquiry.update({
         where: { id: existing.id },
@@ -2196,6 +2262,17 @@ async function patchHandler(req: Request) {
       if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const nextStatus = String(body.status);
+      const approvedEst = existing.estimations.find((e) => e.status === "APPROVED");
+      if (nextStatus === "QUOTED" && !approvedEst) {
+        return NextResponse.json({ error: "Approve the estimation before moving this enquiry to Quoted" }, { status: 409 });
+      }
+      if (nextStatus === "ESTIMATED" && existing.estimations.length === 0) {
+        return NextResponse.json({ error: "Finalize the BOR to start the estimation" }, { status: 409 });
+      }
+      if (["INSPECTION_SCHEDULED", "INSPECTION_COMPLETED"].includes(nextStatus) && existing.inspections.length === 0) {
+        const notReady = await refuseInspectionStart(ctx.companyId, existing);
+        if (notReady) return notReady;
+      }
       await prisma.enquiry.update({ where: { id: existing.id }, data: { status: nextStatus } });
 
       // Auto-create downstream panel records when advancing status
@@ -2221,36 +2298,19 @@ async function patchHandler(req: Request) {
               inspectorName: ctx.userName,
               scheduledAt: existing.inspectionDate || new Date(),
               actualDate: new Date(),
-              status: "VERIFIED",
-              verifiedBy: ctx.userName,
-              verifiedAt: new Date(),
+              status: "COMPLETED",
             },
           });
         } else {
+          // Completed is not verified: verifying is an approval and is done on the inspection itself.
           await prisma.siteInspection.updateMany({
-            where: { enquiryId: existing.id, status: { not: "VERIFIED" } },
-            data: { status: "VERIFIED", verifiedBy: ctx.userName, verifiedAt: new Date() },
+            where: { enquiryId: existing.id, status: { in: ["SCHEDULED", "ACCEPTED", "IN_PROGRESS"] } },
+            data: { status: "COMPLETED", actualDate: new Date() },
           });
         }
       }
-      if (nextStatus === "ESTIMATED" && existing.estimations.length === 0) {
-        const estNo = await nextDocNumber(ctx.companyId, "ESTIMATION", "EST-");
-        await prisma.estimation.create({
-          data: {
-            companyId: ctx.companyId,
-            branchId: existing.branchId,
-            estNo,
-            enquiryId: existing.id,
-            companyName: existing.companyName,
-            currency: ctx.currency || "AED",
-            scopeSummary: existing.scopeOfWorks,
-            status: "DRAFT",
-          },
-        });
-      }
       if (nextStatus === "QUOTED" && existing.quotations.length === 0) {
-        const latestEst = existing.estimations[0];
-        const subtotal = latestEst ? num(latestEst.proposedQuoteValue || latestEst.grandTotal) : 0;
+        const subtotal = num(approvedEst!.proposedQuoteValue || approvedEst!.grandTotal);
         const taxRate = ctx.defaultTaxRate;
         const taxAmount = round2((subtotal * taxRate) / 100);
         const quoteNo = await nextDocNumber(ctx.companyId, "QUOTATION", "QTN-");
@@ -2262,7 +2322,7 @@ async function patchHandler(req: Request) {
             companyName: existing.companyName,
             subject: existing.projectTitle || existing.scopeOfWorks.slice(0, 80),
             enquiryId: existing.id,
-            estimationId: latestEst?.id || null,
+            estimationId: approvedEst!.id,
             subtotal,
             taxRate,
             taxAmount,
@@ -2318,26 +2378,20 @@ async function patchHandler(req: Request) {
 
     if (entity === "activity") {
       const data = z.object({
-        kind: z.enum(["FOLLOW_UP", "REMINDER", "CALLBACK", "AMC"]).optional(),
-        stage: z.enum(["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"]).optional(),
         title: z.string().min(2).optional(),
         notes: z.string().optional().nullable(),
         dueDate: z.string().optional(),
-        assignedTo: z.string().optional().nullable(),
-        assignedUserId: z.string().optional().or(z.literal("")).nullable(),
-        clientId: z.string().optional().or(z.literal("")).nullable(),
-        enquiryId: z.string().optional().or(z.literal("")).nullable(),
-        quotationId: z.string().optional().or(z.literal("")).nullable(),
+        assignedUserId: z.string().optional().nullable(),
       }).parse(body);
+      const assignee = data.assignedUserId ? await findMember(ctx.companyId, data.assignedUserId) : null;
+      if (data.assignedUserId && !assignee) return NextResponse.json({ error: "Choose a person from this company" }, { status: 400 });
       const updated = await prisma.activity.updateMany({
         where: { id, companyId: ctx.companyId },
         data: {
-          ...data,
-          assignedUserId: data.assignedUserId === "" ? null : data.assignedUserId,
-          clientId: data.clientId === "" ? null : data.clientId,
-          enquiryId: data.enquiryId === "" ? null : data.enquiryId,
-          quotationId: data.quotationId === "" ? null : data.quotationId,
+          title: data.title,
+          notes: data.notes,
           dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
+          ...(assignee ? { assignedTo: assignee.fullName, assignedUserId: assignee.id } : {}),
         },
       });
       if (updated.count === 0) return NextResponse.json({ error: "Follow-up not found" }, { status: 404 });
@@ -2345,14 +2399,37 @@ async function patchHandler(req: Request) {
     }
 
     if (entity === "activity_toggle") {
-      const existing = await prisma.activity.findFirst({ where: { id, companyId: ctx.companyId } });
+      const existing = await prisma.activity.findFirst({ where: { id, companyId: ctx.companyId }, include: { _count: { select: { logs: true } } } });
       if (!existing) return NextResponse.json({ error: "Activity not found" }, { status: 404 });
-      const nextStatus = existing.status === "DONE" ? "OPEN" : "DONE";
+      const nextStatus = existing.status === "OPEN" ? "DONE" : "OPEN";
+      const remarks = String(body.remarks || "").trim();
+      if (nextStatus === "DONE" && isFollowUpStage(existing.stage) && remarks.length < 3 && existing._count.logs === 0) {
+        return NextResponse.json({ error: "Write what the client said before closing this follow-up", needsRemarks: true }, { status: 400 });
+      }
       await prisma.activity.update({
         where: { id: existing.id },
-        data: { status: nextStatus, completedAt: nextStatus === "DONE" ? new Date() : null },
+        data: {
+          status: nextStatus,
+          completedAt: nextStatus === "DONE" ? new Date() : null,
+          ...(remarks
+            ? { logs: { create: { companyId: ctx.companyId, stage: existing.stage, loggedByUserId: ctx.userId, loggedByName: ctx.userName, remarks } } }
+            : {}),
+        },
       });
       return NextResponse.json({ ok: true, status: nextStatus });
+    }
+
+    if (entity === "followup_close") {
+      const data = z.object({
+        stage: z.enum(FOLLOW_UP_STAGES),
+        remarks: z.string().trim().min(3, "Write what the client said"),
+      }).parse(body);
+      const record = await findFollowUpRecord(ctx.companyId, data.stage as FollowUpStage, id);
+      if (!record) return NextResponse.json({ error: "Lead, enquiry or quotation not found" }, { status: 404 });
+      if (!isSharedLead(data.stage, record.branchId) && !canAccessBranchRecord(ctx, record.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      await closeFollowUp(ctx, record, data.remarks);
+      await logAudit(ctx.companyId, ctx.userId, "CLOSE", "FollowUp", id, `Closed the follow-up on ${record.label}`);
+      return NextResponse.json({ ok: true });
     }
 
     if (entity === "inspection_report_send") {
@@ -2396,31 +2473,10 @@ async function patchHandler(req: Request) {
           verifiedAt: new Date(),
         },
       });
-      // Auto-create first-time draft Estimation if none exists yet for this enquiry and move Enquiry to ESTIMATED
-      const [parentEnq, existingEst] = await Promise.all([
-        prisma.enquiry.findUnique({ where: { id: existing.enquiryId } }),
-        prisma.estimation.findFirst({ where: { enquiryId: existing.enquiryId, companyId: ctx.companyId }, include: { lines: true } }),
-      ]);
-      let targetEst: any = existingEst;
-      if (parentEnq && !existingEst) {
-        const estNo = await nextDocNumber(ctx.companyId, "ESTIMATION", "EST-");
-        targetEst = await prisma.estimation.create({
-          data: {
-            companyId: ctx.companyId,
-            branchId: parentEnq.branchId,
-            estNo,
-            enquiryId: parentEnq.id,
-            companyName: parentEnq.companyName,
-            currency: ctx.currency || "AED",
-            scopeSummary: confirmedScope,
-            status: "DRAFT",
-          },
-          include: { lines: true },
-        });
-      }
-      await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "ESTIMATED" } });
-      await logAudit(ctx.companyId, ctx.userId, "VERIFY", "SiteInspection", existing.id, `Verified inspection & moved ${existing.enquiry?.inquiryNo || existing.enquiryId} to Estimation`);
-      return NextResponse.json({ ok: true, status: "VERIFIED", estimation: targetEst });
+      await recordApproval(ctx, { branchId: existing.branchId, entityType: "INSPECTION", entityId: existing.id }, "SITE_INSPECTION", body);
+      await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "INSPECTION_COMPLETED" } });
+      await logAudit(ctx.companyId, ctx.userId, "VERIFY", "SiteInspection", existing.id, `Verified inspection for ${existing.enquiry?.inquiryNo || existing.enquiryId}`);
+      return NextResponse.json({ ok: true, status: "VERIFIED" });
     }
 
     if (entity === "inspection" || entity === "inspection_update") {
@@ -2437,6 +2493,16 @@ async function patchHandler(req: Request) {
         } else {
           nextStatus = existing.status;
         }
+      }
+
+      // The approval was for the report that was there, so a new or removed file needs approval again.
+      const reportChanged = (["externalReportUrl", "externalReportName"] as const).some((key) => body[key] !== undefined && String(body[key] || "") !== (existing[key] || ""));
+      if (existing.status === "REPORT_VERIFIED" && nextStatus === "REPORT_VERIFIED" && reportChanged && !verifiesInspection) {
+        nextStatus = body.externalReportUrl || body.externalReportName ? "REPORT_CREATED" : "VERIFIED";
+      }
+
+      if (nextStatus === "REPORT_VERIFIED" && ![body.externalReportUrl, body.externalReportName, body.reportPdfName, existing.externalReportUrl, existing.externalReportName, existing.reportPdfName].some(Boolean)) {
+        return NextResponse.json({ error: "Upload the site report before verifying it" }, { status: 409 });
       }
 
       const updatedInsp = await prisma.siteInspection.update({
@@ -2467,6 +2533,10 @@ async function patchHandler(req: Request) {
           verifiedAt: nextStatus === "VERIFIED" ? new Date() : undefined,
         },
       });
+
+      if (verifiesInspection) {
+        await recordApproval(ctx, { branchId: existing.branchId, entityType: "INSPECTION", entityId: existing.id }, nextStatus === "REPORT_VERIFIED" ? "SITE_REPORT" : "SITE_INSPECTION", body);
+      }
 
       let autoBor: any = null;
       if (nextStatus === "REPORT_VERIFIED") {
@@ -2518,37 +2588,13 @@ async function patchHandler(req: Request) {
         }
       }
 
-      let targetEst: any = null;
       if (["SCHEDULED", "ACCEPTED", "IN_PROGRESS"].includes(nextStatus)) {
         await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "INSPECTION_SCHEDULED" } });
-      } else if (["COMPLETED", "REPORT_CREATED"].includes(nextStatus)) {
+      } else if (["COMPLETED", "REPORT_CREATED", "VERIFIED"].includes(nextStatus)) {
         await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "INSPECTION_COMPLETED" } });
-      } else if (nextStatus === "VERIFIED") {
-        const [parentEnq, existingEst] = await Promise.all([
-          prisma.enquiry.findUnique({ where: { id: existing.enquiryId } }),
-          prisma.estimation.findFirst({ where: { enquiryId: existing.enquiryId, companyId: ctx.companyId }, include: { lines: true } }),
-        ]);
-        targetEst = existingEst;
-        if (parentEnq && !existingEst) {
-          const estNo = await nextDocNumber(ctx.companyId, "ESTIMATION", "EST-");
-          targetEst = await prisma.estimation.create({
-            data: {
-              companyId: ctx.companyId,
-              branchId: parentEnq.branchId,
-              estNo,
-              enquiryId: parentEnq.id,
-              companyName: parentEnq.companyName,
-              currency: ctx.currency || "AED",
-              scopeSummary: body.findings ? String(body.findings) : existing.findings || parentEnq.scopeOfWorks,
-              status: "DRAFT",
-            },
-            include: { lines: true },
-          });
-        }
-        await prisma.enquiry.update({ where: { id: existing.enquiryId }, data: { status: "ESTIMATED" } });
       }
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteInspection", existing.id, `Updated inspection status → ${nextStatus}`);
-      return NextResponse.json({ ok: true, status: nextStatus, ...(targetEst ? { estimation: targetEst } : {}), ...(autoBor ? { bor: autoBor } : {}) });
+      return NextResponse.json({ ok: true, status: nextStatus, ...(autoBor ? { bor: autoBor } : {}) });
     }
 
     if (entity === "bor") {
@@ -2557,13 +2603,17 @@ async function patchHandler(req: Request) {
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
       if (body.action === "FINALIZE") {
+        const notReady = await refuseBorStart(ctx.companyId, existing.enquiryId);
+        if (notReady) return notReady;
         const updated = await prisma.bor.update({
           where: { id: existing.id },
           data: { status: "FINALIZED", finalizedBy: ctx.userName, finalizedAt: new Date() },
           include: { lines: true },
         });
         let autoEst = await prisma.estimation.findFirst({
-          where: { companyId: ctx.companyId, borId: existing.id },
+          // A draft that was started before its BOR existed is taken over, so the enquiry doesn't get a second one.
+          where: { companyId: ctx.companyId, OR: [{ borId: existing.id }, { borId: null, enquiryId: existing.enquiryId!, status: "DRAFT" }] },
+          orderBy: { borId: { sort: "asc", nulls: "last" } },
           include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
         });
         if (autoEst) {
@@ -2576,6 +2626,7 @@ async function patchHandler(req: Request) {
             where: { id: autoEst.id },
             data: {
               version: autoEst.version + 1,
+              borId: existing.id,
               scopeSummary: existing.projectTitle || autoEst.scopeSummary,
               purchaseTotal,
               grandTotal: purchaseTotal,
@@ -2636,6 +2687,7 @@ async function patchHandler(req: Request) {
             include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true },
           });
         }
+        if (autoEst) await carryOffersToEstimation(ctx.companyId, existing.id, autoEst.id);
         await logAudit(ctx.companyId, ctx.userId, "FINALIZE", "BOR", existing.id, `Finalized BOR ${existing.borNo}`);
         return NextResponse.json({ ...updated, estimation: autoEst });
       }
@@ -2650,6 +2702,11 @@ async function patchHandler(req: Request) {
         return NextResponse.json(updated);
       }
 
+      if (existing.status === "FINALIZED") {
+        return NextResponse.json({ error: "Revise this BOR before changing it" }, { status: 409 });
+      }
+      const offers = body.supplierOffers === undefined ? null : supplierOffersSchema.parse(body.supplierOffers);
+      if (offers) await prisma.borSupplierOffer.deleteMany({ where: { borId: existing.id } });
       const incomingLines = Array.isArray(body.lines) ? body.lines : null;
       let totalAmount = num(existing.totalAmount);
       if (incomingLines) {
@@ -2677,8 +2734,9 @@ async function patchHandler(req: Request) {
                 },
               }
             : {}),
+          ...(offers ? { supplierOffers: { create: supplierOfferRows(ctx.companyId, offers) } } : {}),
         },
-        include: { lines: true },
+        include: { lines: true, supplierOffers: true },
       });
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "BOR", existing.id, `Updated BOR ${existing.borNo}`);
       return NextResponse.json(updated);
@@ -2690,9 +2748,38 @@ async function patchHandler(req: Request) {
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
       if (body.action === "FINALIZE") {
+        // On an approved estimation this only generates the quotations. Otherwise it is the final approval itself.
+        const approving = existing.status !== "APPROVED";
+        if (approving) {
+          if (!canApproveEstimationStage(ctx.role, "GENERAL_MANAGER", ctx.isSystemAdmin)) {
+            return NextResponse.json({ error: "Only the General Manager, a Branch Admin or an Admin can give the final approval" }, { status: 403 });
+          }
+          if (!canGiveFinalApproval(ctx, existing)) {
+            return NextResponse.json({ error: "Manager approval is required before GM approval" }, { status: 409 });
+          }
+          const noReason = refuseWithoutReason(ctx, body);
+          if (noReason) return noReason;
+          const record = { branchId: existing.branchId, entityType: "ESTIMATION" as const, entityId: existing.id, revision: existing.version };
+          if (existing.status !== "MANAGER_APPROVED" && isFullAccessApprover(ctx.role, ctx.isSystemAdmin)) await recordApproval(ctx, record, "MANAGER", body);
+          await recordApproval(ctx, record, "GENERAL_MANAGER", body);
+        }
+        const now = new Date();
         const updated = await prisma.estimation.update({
           where: { id: existing.id },
-          data: { status: "APPROVED", finalizedBy: ctx.userName, finalizedAt: new Date(), approvedBy: ctx.userName, approvedAt: new Date() },
+          data: {
+            finalizedBy: ctx.userName,
+            finalizedAt: now,
+            ...(approving
+              ? {
+                  status: "APPROVED",
+                  approvedBy: ctx.userName,
+                  approvedAt: now,
+                  gmApprovedBy: ctx.userName,
+                  gmApprovedAt: now,
+                  ...(existing.status !== "MANAGER_APPROVED" && isFullAccessApprover(ctx.role, ctx.isSystemAdmin) ? { managerApprovedBy: ctx.userName, managerApprovedAt: now } : {}),
+                }
+              : {}),
+          },
           include: { lines: true, vendorQuotes: { orderBy: { rank: "asc" } }, bor: true, quotations: true },
         });
 
@@ -2702,7 +2789,7 @@ async function patchHandler(req: Request) {
           // Replace any unconfirmed draft quotations for this estimation so Verify always matches current selections
           if (updated.quotations.length > 0) {
             await prisma.quotation.deleteMany({
-              where: { companyId: ctx.companyId, estimationId: existing.id, clientStage: { not: "CONFIRMED" } },
+              where: { companyId: ctx.companyId, estimationId: existing.id, clientStage: { not: "CONFIRMED" }, poStatus: { not: "TO_VERIFY" } },
             });
           }
 
@@ -2725,13 +2812,18 @@ async function patchHandler(req: Request) {
           // Group ONLY the items where a vendor was explicitly chosen in Estimation
           const vendorGroups = new Map<string, Array<{ description: string; duration: string | null; unit: string; qty: number; unitPrice: number; totalAmount: number }>>();
           const estLines = updated.lines || [];
+          const costRate = (ln: (typeof estLines)[number], idx: number) => {
+            const chosen = num(selections[String(idx)]?.unitRate);
+            return round2(chosen > 0 ? chosen : num(ln.unitCost));
+          };
+          const rates = sellingRates(estLines.map((ln, idx) => ({ qty: num(ln.qty || 1) || 1, unitRate: costRate(ln, idx) })), num(updated.proposedQuoteValue));
 
           estLines.forEach((ln, idx) => {
             const sel = selections[String(idx)];
             const vName = sel?.vendorName ? String(sel.vendorName).trim() : "";
             if (!vName) return;
             const qty = num(ln.qty || 1) || 1;
-            const unitPrice = sel?.unitRate && num(sel.unitRate) > 0 ? round2(num(sel.unitRate)) : round2(num(ln.unitCost));
+            const unitPrice = rates[idx];
             const totalAmount = round2(qty * unitPrice);
             if (!vendorGroups.has(vName)) vendorGroups.set(vName, []);
             vendorGroups.get(vName)!.push({
@@ -2746,9 +2838,8 @@ async function patchHandler(req: Request) {
 
           // 1. Always create 1 Overall Quotation (all Estimation items with chosen rates)
           const overallLines = estLines.map((ln, idx) => {
-            const sel = selections[String(idx)];
             const qty = num(ln.qty || 1) || 1;
-            const unitPrice = sel?.unitRate && num(sel.unitRate) > 0 ? round2(num(sel.unitRate)) : round2(num(ln.unitCost));
+            const unitPrice = rates[idx];
             return {
               description: ln.description,
               duration: ln.duration || null,
@@ -3043,10 +3134,13 @@ async function patchHandler(req: Request) {
       if (!canApproveEstimationStage(ctx.role, stage, ctx.isSystemAdmin)) {
         return NextResponse.json({ error: `Role ${ctx.role} cannot approve estimation stage ${stage}` }, { status: 403 });
       }
-      if (stage === "GENERAL_MANAGER" && existing.status !== "MANAGER_APPROVED" && !ctx.isSystemAdmin) {
+      if (existing.status === "APPROVED") {
+        return NextResponse.json({ error: "This estimation is already approved" }, { status: 409 });
+      }
+      if (stage === "GENERAL_MANAGER" && !canGiveFinalApproval(ctx, existing)) {
         return NextResponse.json({ error: "Manager approval is required before GM approval" }, { status: 409 });
       }
-      if (stage === "MANAGER" && num(existing.proposedQuoteValue) > 0 && num(existing.proposedQuoteValue) < num(existing.commercialFloor) && !ctx.isSystemAdmin) {
+      if (stage === "MANAGER" && isBelowFloor(existing) && !isFullAccessApprover(ctx.role, ctx.isSystemAdmin)) {
         return NextResponse.json({ error: `Quote value (${num(existing.proposedQuoteValue)}) is below Commercial Floor (${num(existing.commercialFloor)}). GM exception approval required.` }, { status: 409 });
       }
 
@@ -3060,21 +3154,7 @@ async function patchHandler(req: Request) {
             : { gmApprovedBy: ctx.userName, gmApprovedAt: new Date(), approvedBy: ctx.userName, approvedAt: new Date() }),
         },
       });
-      await prisma.approvalHistory.create({
-        data: {
-          companyId: ctx.companyId,
-          branchId: existing.branchId,
-          entityType: "ESTIMATION",
-          entityId: existing.id,
-          revision: existing.version,
-          stage,
-          decision: "APPROVED",
-          approverId: ctx.userId,
-          approverName: ctx.userName,
-          approverRole: ctx.role,
-          comments: body.comments ? String(body.comments) : null,
-        },
-      });
+      await recordApproval(ctx, { branchId: existing.branchId, entityType: "ESTIMATION", entityId: existing.id, revision: existing.version }, stage, body);
       if (nextStatus === "APPROVED") {
         const existingQuote = await prisma.quotation.findFirst({ where: { estimationId: existing.id, companyId: ctx.companyId } });
         if (!existingQuote) {
@@ -3226,9 +3306,35 @@ async function patchHandler(req: Request) {
       const netTotal = Math.max(0, round2(subtotal - discountAmount));
       const taxRate = body.taxRate !== undefined ? num(body.taxRate) : num(existing.taxRate);
       const taxAmount = round2((netTotal * taxRate) / 100);
+      const amountsChanged =
+        round2(subtotal) !== num(existing.subtotal) || round2(discountAmount) !== num(existing.discountAmount) || taxRate !== num(existing.taxRate);
+      if (amountsChanged && isPoReceived(existing)) {
+        return NextResponse.json({ error: "The client's purchase order is already received for this price. Use Revise to change it." }, { status: 409 });
+      }
+      if (amountsChanged && existing.poStatus === "TO_VERIFY") {
+        return NextResponse.json({ error: "The client's purchase order for this price is waiting to be verified. Use Revise to change the price." }, { status: 409 });
+      }
+      const poHeld = existing.poStatus === "TO_VERIFY" || isPoReceived(existing);
+      if (poHeld && poDetailsChanged(existing, body)) {
+        return NextResponse.json({ error: "Change the client's purchase order in 8. PO, so that it is verified again" }, { status: 409 });
+      }
+      // An approval covers the price that was approved, so a new price needs a new approval.
+      const approvalLapses = amountsChanged && existing.approvalStatus === "APPROVED";
+      // A quotation that was sent back waits for approval again once it is changed.
+      const approvalStatus = approvalLapses || existing.approvalStatus === "REJECTED" ? "PENDING" : existing.approvalStatus;
       await prisma.quotation.update({
         where: { id: existing.id },
         data: {
+          approvalStatus,
+          ...(approvalLapses
+            ? {
+                approvedBy: null,
+                approvedByRole: null,
+                approvedAt: null,
+                clientStage: existing.clientStage === "SENT" ? "OPEN" : existing.clientStage,
+                poStatus: existing.poStatus === "AWAITING_PO" ? "NONE" : existing.poStatus,
+              }
+            : {}),
           companyName: body.companyName ? String(body.companyName) : existing.companyName,
           subject: body.subject !== undefined ? String(body.subject || "") || null : existing.subject,
           projectName: body.projectName !== undefined ? String(body.projectName || "") || null : existing.projectName,
@@ -3255,8 +3361,8 @@ async function patchHandler(req: Request) {
           clientPoUrl: body.clientPoUrl !== undefined ? String(body.clientPoUrl || "") || null : existing.clientPoUrl,
         },
       });
-      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Updated quotation ${existing.quoteNo}`);
-      return NextResponse.json({ ok: true });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Updated quotation ${existing.quoteNo}${approvalLapses ? "; the price changed, so it needs approval again" : ""}`);
+      return NextResponse.json({ ok: true, approvalStatus });
     }
 
     if (entity === "quote_template") {
@@ -3309,21 +3415,6 @@ async function patchHandler(req: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    if (entity === "quotation_po") {
-      const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
-      if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
-      await prisma.quotation.update({
-        where: { id: existing.id },
-        data: {
-          clientPoNumber: body.clientPoNumber ? String(body.clientPoNumber) : existing.clientPoNumber,
-          clientPoDate: body.clientPoDate ? new Date(body.clientPoDate) : existing.clientPoDate,
-          clientPoUrl: body.clientPoUrl ? String(body.clientPoUrl) : existing.clientPoUrl,
-        },
-      });
-      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Updated PO on ${existing.quoteNo}`);
-      return NextResponse.json({ ok: true });
-    }
-
     if (entity === "quotation_send") {
       const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
@@ -3331,18 +3422,8 @@ async function patchHandler(req: Request) {
       if (existing.approvalStatus !== "APPROVED") {
         return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
       }
-      await prisma.quotation.update({
-        where: { id: existing.id },
-        data: {
-          clientStage: "SENT",
-          sentAt: new Date(),
-          poStatus: existing.poStatus === "RECEIVED" ? "RECEIVED" : "AWAITING_PO",
-        },
-      });
-      if (existing.enquiryId) {
-        await prisma.enquiry.updateMany({ where: { id: existing.enquiryId, companyId: ctx.companyId }, data: { status: "QUOTED" } });
-      }
-      await logAudit(ctx.companyId, ctx.userId, "SEND", "Quotation", existing.id, `Sent quotation ${existing.quoteNo} to client`);
+      await markQuotationSent(ctx, existing);
+      await logAudit(ctx.companyId, ctx.userId, "SEND", "Quotation", existing.id, `Marked quotation ${existing.quoteNo} as sent to the client`);
       return NextResponse.json({ ok: true });
     }
 
@@ -3351,6 +3432,12 @@ async function patchHandler(req: Request) {
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
+      if (body.clientStage === "CONFIRMED") {
+        return NextResponse.json({ error: "Record the client's purchase order to confirm this quotation" }, { status: 409 });
+      }
+      if (body.clientStage === "SENT" && (body.approvalStatus || existing.approvalStatus) !== "APPROVED") {
+        return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
+      }
       const data: Record<string, unknown> = {};
       if (body.approvalStatus) {
         if (!canApproveQuotation(ctx.role, ctx.isSystemAdmin)) {
@@ -3367,31 +3454,22 @@ async function patchHandler(req: Request) {
         data.clientStage = String(body.clientStage);
         if (body.clientStage === "SENT") {
           data.sentAt = new Date();
-          if (existing.poStatus !== "RECEIVED") data.poStatus = "AWAITING_PO";
-        }
-        if (body.clientStage === "CONFIRMED") {
-          data.confirmedAt = new Date();
-          data.poStatus = "RECEIVED";
+          if (!hasClientPo(existing)) data.poStatus = "AWAITING_PO";
         }
       }
-      if (body.clientPoNumber !== undefined) data.clientPoNumber = String(body.clientPoNumber);
       await prisma.quotation.update({ where: { id: existing.id }, data });
+      if (body.clientStage === "SENT" && !hasClientPo(existing)) {
+        const followUpRecord = await findFollowUpRecord(ctx.companyId, "QUOTATION", existing.id);
+        if (followUpRecord) await openFollowUp(ctx, followUpRecord);
+      }
       if (body.approvalStatus) {
-        await prisma.approvalHistory.create({
-          data: {
-            companyId: ctx.companyId,
-            branchId: existing.branchId,
-            entityType: "QUOTATION",
-            entityId: existing.id,
-            revision: existing.revision,
-            stage: "QUOTATION_APPROVAL",
-            decision: String(body.approvalStatus),
-            approverId: ctx.userId,
-            approverName: ctx.userName,
-            approverRole: ctx.role,
-            comments: body.comments ? String(body.comments) : null,
-          },
-        });
+        await recordApproval(
+          ctx,
+          { branchId: existing.branchId, entityType: "QUOTATION", entityId: existing.id, revision: existing.revision },
+          "QUOTATION_APPROVAL",
+          body,
+          String(body.approvalStatus),
+        );
       }
       return NextResponse.json({ ok: true });
     }
@@ -3402,19 +3480,38 @@ async function patchHandler(req: Request) {
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const poNo = String(body.clientPoNumber || "").trim();
       if (!poNo) return NextResponse.json({ error: "PO Number is required" }, { status: 400 });
+      // A PO that is already recorded can still have its number or document corrected.
+      const received = isPoReceived(existing);
+      const recorded = received || existing.poStatus === "TO_VERIFY";
+      if (!recorded && (existing.approvalStatus !== "APPROVED" || existing.clientStage !== "SENT")) {
+        return NextResponse.json({ error: "Approve this quotation and send it to the client before recording their purchase order" }, { status: 409 });
+      }
+      const waiting = recorded ? null : await refuseUntilFollowedUp(ctx.companyId, "QUOTATION", existing.id, "record the client's purchase order");
+      if (waiting) return waiting;
+
+      // Recording it counts as verifying it for the people who verify, with a reason from a Branch Admin.
+      const verifies = canApproveQuotation(ctx.role, ctx.isSystemAdmin) && (!needsApprovalReason(ctx.role, ctx.isSystemAdmin) || decisionNote(body).length >= 3);
+      const staysVerified = received && !poDetailsChanged(existing, body);
+      if (received && !staysVerified && !verifies && (await prisma.workOrder.count({ where: { quotationId: existing.id, status: { not: "CANCELLED" } } }))) {
+        return NextResponse.json({ error: "This purchase order already has a work order. Ask the Manager to correct it." }, { status: 409 });
+      }
+      const poStatus = verifies || staysVerified ? "RECEIVED" : "TO_VERIFY";
 
       await prisma.quotation.update({
         where: { id: existing.id },
         data: {
           clientPoNumber: poNo,
-          clientPoDate: body.clientPoDate ? new Date(body.clientPoDate) : new Date(),
+          clientPoDate: body.clientPoDate ? new Date(body.clientPoDate) : existing.clientPoDate ?? new Date(),
           clientPoUrl: body.clientPoUrl ? String(body.clientPoUrl) : existing.clientPoUrl,
           poRemarks: body.poRemarks ? String(body.poRemarks).trim() : null,
-          poStatus: "RECEIVED",
-          clientStage: "CONFIRMED",
-          confirmedAt: new Date(),
+          poStatus,
+          clientStage: poStatus === "RECEIVED" ? "CONFIRMED" : "SENT",
+          confirmedAt: poStatus === "TO_VERIFY" ? null : staysVerified ? existing.confirmedAt : new Date(),
         },
       });
+      if (poStatus === "RECEIVED" && !staysVerified) {
+        await recordApproval(ctx, { branchId: existing.branchId, entityType: "CLIENT_PO", entityId: existing.id, revision: existing.revision }, "PO_VERIFICATION", body);
+      }
 
       await prisma.workflowTransitionLog.create({
         data: {
@@ -3423,14 +3520,56 @@ async function patchHandler(req: Request) {
           entityType: "QUOTATION_PO",
           entityId: existing.id,
           fromStage: existing.poStatus,
-          toStage: "RECEIVED",
+          toStage: poStatus,
           changedById: ctx.userId,
           changedBy: ctx.userName,
-          comments: `PO Received: ${poNo}${body.poRemarks ? ` — ${String(body.poRemarks)}` : ""}`,
+          comments: `${poStatus === "RECEIVED" ? "PO Received" : "PO to verify"}: ${poNo}${body.poRemarks ? ` — ${String(body.poRemarks)}` : ""}`,
         },
       });
 
-      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `PO Received (${poNo}) for ${existing.quoteNo}`);
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `${poStatus === "RECEIVED" ? "PO received and verified" : "PO recorded, waiting to be verified"} (${poNo}) for ${existing.quoteNo}`);
+      return NextResponse.json({ ok: true, poStatus });
+    }
+
+    // The Manager compares the client's PO with the approved quotation. Only then can the work order start.
+    if (entity === "po_verify") {
+      const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!canApproveQuotation(ctx.role, ctx.isSystemAdmin)) {
+        return NextResponse.json({ error: `Role ${ctx.role} cannot verify a client's purchase order` }, { status: 403 });
+      }
+      const verified = body.decision === "APPROVE";
+      if (!verified && body.decision !== "SEND_BACK") return NextResponse.json({ error: "Choose to verify it or to send it back" }, { status: 400 });
+      const note = decisionNote(body);
+      if (!verified && note.length < 3) return NextResponse.json({ error: "Write what needs to change" }, { status: 400 });
+      if (body.clientPoNumber !== undefined && poDetailsChanged(existing, body)) {
+        return NextResponse.json({ error: "This purchase order was changed meanwhile. Look at it again before you decide." }, { status: 409 });
+      }
+
+      const decided = await prisma.quotation.updateMany({
+        where: { id: existing.id, poStatus: "TO_VERIFY", updatedAt: existing.updatedAt },
+        data: verified
+          ? { poStatus: "RECEIVED", clientStage: "CONFIRMED", confirmedAt: new Date() }
+          : { poStatus: "AWAITING_PO", poRemarks: `Sent back by ${ctx.userName}: ${note}` },
+      });
+      if (!decided.count) return NextResponse.json({ error: "This purchase order is not waiting to be verified" }, { status: 409 });
+
+      await recordApproval(ctx, { branchId: existing.branchId, entityType: "CLIENT_PO", entityId: existing.id, revision: existing.revision }, "PO_VERIFICATION", body, verified ? "APPROVED" : "REJECTED");
+      await prisma.workflowTransitionLog.create({
+        data: {
+          companyId: ctx.companyId,
+          branchId: existing.branchId,
+          entityType: "QUOTATION_PO",
+          entityId: existing.id,
+          fromStage: "TO_VERIFY",
+          toStage: verified ? "RECEIVED" : "AWAITING_PO",
+          changedById: ctx.userId,
+          changedBy: ctx.userName,
+          comments: note || `PO verified: ${existing.clientPoNumber}`,
+        },
+      });
+      await logAudit(ctx.companyId, ctx.userId, verified ? "APPROVE" : "REJECT", "Quotation", existing.id, `${verified ? "Verified" : "Sent back"} client PO ${existing.clientPoNumber} for ${existing.quoteNo}${note ? `: ${note}` : ""}`);
       return NextResponse.json({ ok: true });
     }
 
@@ -3452,6 +3591,8 @@ async function patchHandler(req: Request) {
           approvalStatus: "DRAFT",
         },
       });
+      const followUpRecord = await findFollowUpRecord(ctx.companyId, "QUOTATION", existing.id);
+      if (followUpRecord) await cancelFollowUps(followUpRecord);
 
       if (existing.estimationId) {
         await prisma.estimation.updateMany({
@@ -3502,10 +3643,16 @@ async function deleteHandler(req: Request) {
   const id = url.searchParams.get("id") || "";
   if (!entity || !id) return NextResponse.json({ error: "entity and id are required" }, { status: 400 });
 
+  const remove = (model: BinModel, record: { id: string; branchId: string | null }, name: string, client?: string | null) =>
+    prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model, id: record.id, label: client ? `${name}, ${client}` : name, branchId: record.branchId }), { timeout: 30_000 });
+
   try {
+    const elsewhere = await refuseOtherRecords(ctx, entity, { id });
+    if (elsewhere) return elsewhere;
     if (entity === "lead") {
-      const del = await prisma.lead.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
+      const lead = await prisma.lead.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
+      await remove("Lead", lead, `Lead ${lead.leadNo}`, lead.companyName || lead.senderName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Lead", id, `Deleted lead ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -3526,15 +3673,15 @@ async function deleteHandler(req: Request) {
       const existing = await prisma.enquiry.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Enquiry not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.enquiry.delete({ where: { id: existing.id } });
+      await remove("Enquiry", existing, `Enquiry ${existing.inquiryNo}`, existing.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Enquiry", id, `Deleted enquiry ${id}`);
       return NextResponse.json({ ok: true, mode: "deleted" });
     }
     if (entity === "inspection") {
-      const existing = await prisma.siteInspection.findFirst({ where: { id, companyId: ctx.companyId } });
+      const existing = await prisma.siteInspection.findFirst({ where: { id, companyId: ctx.companyId }, include: { enquiry: { select: { inquiryNo: true, companyName: true } } } });
       if (!existing) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.siteInspection.delete({ where: { id: existing.id } });
+      await remove("SiteInspection", existing, `Site inspection for ${existing.enquiry.inquiryNo}`, existing.enquiry.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "SiteInspection", id, `Deleted inspection ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -3542,7 +3689,7 @@ async function deleteHandler(req: Request) {
       const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.bor.delete({ where: { id: existing.id } });
+      await remove("Bor", existing, `BOR ${existing.borNo}`, existing.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOR", id, `Deleted BOR ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -3550,23 +3697,15 @@ async function deleteHandler(req: Request) {
       const existing = await prisma.estimation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Estimation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.estimation.delete({ where: { id: existing.id } });
+      await remove("Estimation", existing, `Estimation ${existing.estNo}`, existing.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Estimation", id, `Deleted estimation ${id}`);
-      return NextResponse.json({ ok: true });
-    }
-    if (entity === "bor") {
-      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
-      if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
-      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.bor.delete({ where: { id: existing.id } });
-      await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOR", id, `Deleted BOR ${id}`);
       return NextResponse.json({ ok: true });
     }
     if (entity === "boq") {
       const existing = await prisma.boq.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "BOQ/POQ not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.boq.delete({ where: { id: existing.id } });
+      await remove("Boq", existing, `${existing.docType} ${existing.boqNo}`, existing.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "BOQ", id, `Deleted BOQ/POQ ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -3574,7 +3713,7 @@ async function deleteHandler(req: Request) {
       const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      await prisma.quotation.delete({ where: { id: existing.id } });
+      await remove("Quotation", existing, `Quotation ${existing.quoteNo}`, existing.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Quotation", id, `Deleted quotation ${id}`);
       return NextResponse.json({ ok: true });
     }
@@ -3582,19 +3721,18 @@ async function deleteHandler(req: Request) {
       const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      if (existing.estimationId) {
-        await prisma.quotation.deleteMany({ where: { companyId: ctx.companyId, estimationId: existing.estimationId } });
-      } else {
-        await prisma.quotation.delete({ where: { id: existing.id } });
-      }
+      const group = existing.estimationId ? await prisma.quotation.findMany({ where: { companyId: ctx.companyId, estimationId: existing.estimationId } }) : [existing];
+      for (const quote of group) await remove("Quotation", quote, `Quotation ${quote.quoteNo}`, quote.companyName);
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Quotation", id, `Deleted quotation group for ${existing.quoteNo}`);
       return NextResponse.json({ ok: true });
     }
     if (entity === "activity") {
-      const del = await prisma.activity.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Follow-up not found" }, { status: 404 });
-      await logAudit(ctx.companyId, ctx.userId, "DELETE", "Activity", id, `Deleted follow-up ${id}`);
-      return NextResponse.json({ ok: true });
+      const existing = await prisma.activity.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Follow-up not found" }, { status: 404 });
+      if (existing.status !== "OPEN") return NextResponse.json({ error: "Closed follow-ups are kept as history" }, { status: 409 });
+      await prisma.activity.update({ where: { id: existing.id }, data: { status: "CANCELLED" } });
+      await logAudit(ctx.companyId, ctx.userId, "CANCEL", "Activity", id, `Cancelled follow-up ${existing.title}`);
+      return NextResponse.json({ ok: true, mode: "cancelled" });
     }
     return NextResponse.json({ error: "Unsupported delete entity" }, { status: 400 });
   } catch (err) {

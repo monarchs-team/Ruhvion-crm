@@ -1,35 +1,67 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { logAudit, nextDocNumber, requireTenant } from "@/lib/auth";
+import { getBranchFilter, logAudit, nextDocNumber, requireTenant, type TenantContext } from "@/lib/auth";
+import { byProject, refuseOtherBranch } from "@/lib/branchScope";
+import { canOrderSupplies, canPerform, canSetOrderLimits, canViewBank, canViewPrices } from "@/lib/permissions";
+import { deleteWithCopy } from "@/lib/recycleBin";
+import { hidePrices } from "@/lib/redact";
+import { refuseOverBudget } from "@/lib/projectCosts";
 import { handleApiError, num, round2 } from "@/lib/api";
+
+const seesPrices = (ctx: TenantContext) => canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
+
+/** Orders, bills and approval limits are all about amounts. Stock and suppliers can be kept without seeing any. */
+const PRICED = new Set(["purchase_order", "po_status", "purchase_bill", "bill_void", "po_approval_level"]);
+const AMOUNTS = ["unitCost", "oldBalance"] as const;
+
+/** Refuses priced records to people who can't see prices, and drops amounts they send with the rest, so real ones aren't overwritten. */
+function refusePriced(ctx: TenantContext, entity: string, body: Record<string, unknown>): NextResponse | null {
+  if ((entity === "purchase_order" || entity === "po_status") && !canOrderSupplies(ctx.role, ctx.isSystemAdmin)) {
+    return NextResponse.json({ error: `Your role (${ctx.role}) can look at supplier orders, but not change them` }, { status: 403 });
+  }
+  if (entity === "po_approval_level" && !canSetOrderLimits(ctx.role, ctx.isSystemAdmin)) {
+    return NextResponse.json({ error: `Your role (${ctx.role}) cannot set who approves supplier orders` }, { status: 403 });
+  }
+  if (seesPrices(ctx)) return null;
+  if (PRICED.has(entity)) return NextResponse.json({ error: `Your role (${ctx.role}) cannot work with supplier prices` }, { status: 403 });
+  for (const key of AMOUNTS) delete body[key];
+  return null;
+}
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "procurement", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
+  const showPrices = seesPrices(ctx);
+  const inBranch = byProject(ctx);
+  const bf = getBranchFilter(ctx);
+  if ("error" in bf) return bf.error;
 
   try {
     const [vendors, items, movements, purchaseOrders, purchaseBills, projects, boqs, poApprovalLevels] = await Promise.all([
       prisma.vendor.findMany({ where: { companyId, isActive: true }, orderBy: { createdAt: "desc" } }),
       prisma.inventoryItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
-      prisma.stockMovement.findMany({ where: { companyId }, include: { item: { select: { sku: true, name: true, unit: true } }, project: { select: { projectCode: true } } }, orderBy: { movedAt: "desc" }, take: 100 }),
-      prisma.purchaseOrder.findMany({ where: { companyId }, include: { vendor: { select: { name: true, vendorType: true } }, project: { select: { projectCode: true } }, lines: true }, orderBy: { createdAt: "desc" } }),
-      prisma.purchaseBill.findMany({ where: { companyId }, include: { vendor: { select: { name: true } }, project: { select: { projectCode: true } }, purchaseOrder: { select: { poNo: true } } }, orderBy: { createdAt: "desc" } }),
-      prisma.project.findMany({ where: { companyId }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
-      prisma.boq.findMany({ where: { companyId }, select: { id: true, boqNo: true, docType: true, companyName: true, grandTotal: true, status: true }, orderBy: { createdAt: "desc" } }),
+      prisma.stockMovement.findMany({ where: { companyId, ...inBranch }, include: { item: { select: { sku: true, name: true, unit: true } }, project: { select: { projectCode: true } } }, orderBy: { movedAt: "desc" }, take: 100 }),
+      prisma.purchaseOrder.findMany({ where: { companyId, ...inBranch }, include: { vendor: { select: { name: true, vendorType: true } }, project: { select: { projectCode: true } }, lines: true }, orderBy: { createdAt: "desc" } }),
+      prisma.purchaseBill.findMany({ where: { companyId, ...inBranch }, include: { vendor: { select: { name: true } }, project: { select: { projectCode: true } }, purchaseOrder: { select: { poNo: true } } }, orderBy: { createdAt: "desc" } }),
+      prisma.project.findMany({ where: { companyId, ...bf.where }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
+      prisma.boq.findMany({ where: { companyId, ...bf.where }, select: { id: true, boqNo: true, docType: true, companyName: true, grandTotal: true, status: true }, orderBy: { createdAt: "desc" } }),
       prisma.poApprovalLevel.findMany({ where: { companyId }, orderBy: { levelNumber: "asc" } }),
     ]);
 
+    const priced = <T,>(value: T): T => (showPrices ? value : hidePrices(value));
     return NextResponse.json({
-      vendors: vendors.map((v) => ({ ...v, oldBalance: num(v.oldBalance) })),
-      items: items.map((i) => ({ ...i, unitCost: num(i.unitCost), stockQty: num(i.stockQty), reorderLevel: num(i.reorderLevel) })),
-      movements: movements.map((m) => ({ ...m, qty: num(m.qty), unitCost: num(m.unitCost) })),
-      purchaseOrders: purchaseOrders.map((p) => ({ ...p, subtotal: num(p.subtotal), taxAmount: num(p.taxAmount), grandTotal: num(p.grandTotal), taxRate: num(p.taxRate), retentionPercent: num(p.retentionPercent) })),
-      purchaseBills: purchaseBills.map((b) => ({ ...b, baseAmount: num(b.baseAmount), taxAmount: num(b.taxAmount), totalAmount: num(b.totalAmount), paidAmount: num(b.paidAmount) })),
+      showPrices,
+      vendors: priced(vendors.map((v) => ({ ...v, oldBalance: num(v.oldBalance) }))),
+      items: priced(items.map((i) => ({ ...i, unitCost: num(i.unitCost), stockQty: num(i.stockQty), reorderLevel: num(i.reorderLevel) }))),
+      movements: priced(movements.map((m) => ({ ...m, qty: num(m.qty), unitCost: num(m.unitCost) }))),
+      purchaseOrders: !showPrices ? [] : purchaseOrders.map((p) => ({ ...p, subtotal: num(p.subtotal), taxAmount: num(p.taxAmount), grandTotal: num(p.grandTotal), taxRate: num(p.taxRate), retentionPercent: num(p.retentionPercent) })),
+      purchaseBills: !showPrices ? [] : purchaseBills.map((b) => ({ ...b, baseAmount: num(b.baseAmount), taxAmount: num(b.taxAmount), totalAmount: num(b.totalAmount), paidAmount: num(b.paidAmount) })),
       projects,
-      boqs: boqs.map((b) => ({ ...b, grandTotal: num(b.grandTotal) })),
-      poApprovalLevels: poApprovalLevels.map((l) => ({ ...l, amountLimit: l.amountLimit !== null ? num(l.amountLimit) : null })),
+      boqs: !showPrices ? [] : boqs.map((b) => ({ ...b, grandTotal: num(b.grandTotal) })),
+      poApprovalLevels: !showPrices || !canViewBank(ctx.role, ctx.isSystemAdmin) ? [] : poApprovalLevels.map((l) => ({ ...l, amountLimit: l.amountLimit !== null ? num(l.amountLimit) : null })),
     });
   } catch (err) {
     return handleApiError(err);
@@ -43,7 +75,12 @@ export async function POST(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
 
+  const refused = refusePriced(ctx, entity, body);
+  if (refused) return refused;
+
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { projectId: body.projectId, links: { purchase_order: body.purchaseOrderId } });
+    if (elsewhere) return elsewhere;
     if (entity === "vendor") {
       const data = z.object({
         vendorType: z.enum(["SUPPLIER", "SUBCONTRACTOR"]).default("SUPPLIER"),
@@ -140,7 +177,7 @@ export async function POST(req: Request) {
         return mv;
       });
       await logAudit(ctx.companyId, ctx.userId, "STOCK_MOVE", "InventoryItem", item.id, `${data.movementType} ${data.qty} ${item.unit} of ${item.sku}`);
-      return NextResponse.json(result, { status: 201 });
+      return NextResponse.json(seesPrices(ctx) ? result : hidePrices(result), { status: 201 });
     }
 
     if (entity === "purchase_order") {
@@ -178,7 +215,7 @@ export async function POST(req: Request) {
           taxAmount,
           grandTotal,
           retentionPercent: data.retentionPercent,
-          status: "APPROVED",
+          status: canPerform(ctx.role, "procurement", "approve") ? "APPROVED" : "DRAFT",
           notes: data.notes || null,
           lines: { create: [{ description: data.description || `${data.poType} Order`, unit: "LOT", qty: 1, unitPrice: data.subtotal, totalAmount: data.subtotal }] },
         },
@@ -206,21 +243,26 @@ export async function POST(req: Request) {
       const totalAmount = round2(data.baseAmount + taxAmount);
       const billNo = await nextDocNumber(ctx.companyId, "BILL", "BILL-");
 
-      const bill = await prisma.purchaseBill.create({
-        data: {
-          companyId: ctx.companyId,
-          billNo,
-          vendorBillNo: data.vendorBillNo || null,
-          sourceType: data.sourceType,
-          vendorId: vendor.id,
-          projectId: data.projectId || null,
-          purchaseOrderId: data.purchaseOrderId || null,
-          baseAmount: data.baseAmount,
-          taxAmount,
-          totalAmount,
-          particulars: data.particulars || null,
-        },
+      if (data.projectId && !(await prisma.project.count({ where: { id: data.projectId, companyId: ctx.companyId } }))) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      const bill = await prisma.$transaction(async (tx) => {
+        const refusal = await refuseOverBudget(tx, ctx.companyId, { projectId: data.projectId || null, category: "PURCHASE", amount: data.baseAmount }, ctx.currency);
+        return refusal ?? tx.purchaseBill.create({
+          data: {
+            companyId: ctx.companyId,
+            billNo,
+            vendorBillNo: data.vendorBillNo || null,
+            sourceType: data.sourceType,
+            vendorId: vendor.id,
+            projectId: data.projectId || null,
+            purchaseOrderId: data.purchaseOrderId || null,
+            baseAmount: data.baseAmount,
+            taxAmount,
+            totalAmount,
+            particulars: data.particulars || null,
+          },
+        });
       });
+      if ("overBudget" in bill) return NextResponse.json(bill, { status: 409 });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "PurchaseBill", bill.id, `Recorded bill ${bill.billNo} (${ctx.currency} ${totalAmount})`);
       return NextResponse.json(bill, { status: 201 });
     }
@@ -271,7 +313,12 @@ export async function PATCH(req: Request) {
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
 
+  const refused = refusePriced(ctx, entity, body);
+  if (refused) return refused;
+
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id, projectId: body.projectId });
+    if (elsewhere) return elsewhere;
     if (entity === "vendor") {
       const updated = await prisma.vendor.updateMany({
         where: { id, companyId: ctx.companyId },
@@ -309,12 +356,22 @@ export async function PATCH(req: Request) {
       const existing = await prisma.purchaseOrder.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "PO not found" }, { status: 404 });
       const subtotal = body.subtotal !== undefined ? num(body.subtotal) : num(existing.subtotal);
+      const status = body.status ? String(body.status) : existing.status;
+      if (!canPerform(ctx.role, "procurement", "approve")) {
+        const unapproved = ["DRAFT", "REJECTED"].includes(existing.status);
+        if (unapproved && !["DRAFT", "REJECTED", "CANCELLED"].includes(status)) {
+          return NextResponse.json({ error: `${existing.poNo} must be approved first` }, { status: 403 });
+        }
+        if (!unapproved && round2(subtotal) !== num(existing.subtotal)) {
+          return NextResponse.json({ error: `${existing.poNo} is already approved. Set it back to DRAFT to change the amount.` }, { status: 409 });
+        }
+      }
       const taxRate = num(existing.taxRate);
       const taxAmount = round2((subtotal * taxRate) / 100);
       await prisma.purchaseOrder.update({
         where: { id: existing.id },
         data: {
-          status: body.status ? String(body.status) : existing.status,
+          status,
           subtotal,
           taxAmount,
           grandTotal: round2(subtotal + taxAmount),
@@ -322,6 +379,7 @@ export async function PATCH(req: Request) {
           notes: body.notes !== undefined ? String(body.notes) : existing.notes,
         },
       });
+      if (status !== existing.status) await logAudit(ctx.companyId, ctx.userId, "UPDATE", "PurchaseOrder", existing.id, `${existing.poNo}: ${existing.status} to ${status}`);
       return NextResponse.json({ ok: true });
     }
 
@@ -330,16 +388,22 @@ export async function PATCH(req: Request) {
       if (!existing) return NextResponse.json({ error: "Bill not found" }, { status: 404 });
       const base = body.baseAmount !== undefined ? num(body.baseAmount) : num(existing.baseAmount);
       const tax = existing.taxAmount && num(existing.taxAmount) > 0 ? round2((base * ctx.defaultTaxRate) / 100) : 0;
-      await prisma.purchaseBill.update({
-        where: { id: existing.id },
-        data: {
-          vendorBillNo: body.vendorBillNo !== undefined ? String(body.vendorBillNo || "") : existing.vendorBillNo,
-          particulars: body.particulars !== undefined ? String(body.particulars || "") : existing.particulars,
-          baseAmount: base,
-          taxAmount: tax,
-          totalAmount: round2(base + tax),
-        },
+      const refusal = await prisma.$transaction(async (tx) => {
+        const over = base > num(existing.baseAmount) ? await refuseOverBudget(tx, ctx.companyId, { projectId: existing.projectId, category: "PURCHASE", amount: base, replaces: { billId: existing.id } }, ctx.currency) : null;
+        if (over) return over;
+        await tx.purchaseBill.update({
+          where: { id: existing.id },
+          data: {
+            vendorBillNo: body.vendorBillNo !== undefined ? String(body.vendorBillNo || "") : existing.vendorBillNo,
+            particulars: body.particulars !== undefined ? String(body.particulars || "") : existing.particulars,
+            baseAmount: base,
+            taxAmount: tax,
+            totalAmount: round2(base + tax),
+          },
+        });
+        return null;
       });
+      if (refusal) return NextResponse.json(refusal, { status: 409 });
       return NextResponse.json({ ok: true });
     }
 
@@ -366,6 +430,8 @@ export async function DELETE(req: Request) {
   if (!entity || !id) return NextResponse.json({ error: "entity and id are required" }, { status: 400 });
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id });
+    if (elsewhere) return elsewhere;
     if (entity === "vendor") {
       const updated = await prisma.vendor.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
       if (updated.count === 0) return NextResponse.json({ error: "Vendor not found" }, { status: 404 });
@@ -379,11 +445,11 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     if (entity === "stock_movement") {
-      const mv = await prisma.stockMovement.findFirst({ where: { id, companyId: ctx.companyId } });
+      const mv = await prisma.stockMovement.findFirst({ where: { id, companyId: ctx.companyId }, include: { item: { select: { name: true, unit: true } }, project: { select: { branchId: true } } } });
       if (!mv) return NextResponse.json({ error: "Movement not found" }, { status: 404 });
       const wasOut = mv.movementType === "ISSUE_TO_PROJECT";
       await prisma.$transaction(async (tx) => {
-        await tx.stockMovement.delete({ where: { id: mv.id } });
+        await deleteWithCopy(tx, ctx, { model: "StockMovement", id: mv.id, label: `Stock movement, ${num(mv.qty)} ${mv.item.unit} of ${mv.item.name}`, branchId: mv.project?.branchId });
         await tx.inventoryItem.updateMany({
           where: { id: mv.itemId, companyId: ctx.companyId },
           data: { stockQty: wasOut ? { increment: num(mv.qty) } : { decrement: num(mv.qty) } },
@@ -393,8 +459,9 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true });
     }
     if (entity === "purchase_order") {
-      const del = await prisma.purchaseOrder.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "PO not found" }, { status: 404 });
+      const po = await prisma.purchaseOrder.findFirst({ where: { id, companyId: ctx.companyId }, include: { vendor: { select: { name: true } }, project: { select: { branchId: true } } } });
+      if (!po) return NextResponse.json({ error: "PO not found" }, { status: 404 });
+      await prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model: "PurchaseOrder", id, label: `Supplier order ${po.poNo}, ${po.vendor.name}`, branchId: po.project?.branchId }));
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "PurchaseOrder", id, `Deleted PO ${id}`);
       return NextResponse.json({ ok: true });
     }

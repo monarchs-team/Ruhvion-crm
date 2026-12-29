@@ -4,12 +4,26 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, requireTenant } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
+import { AppAction, canViewPrices } from "@/lib/permissions";
+import { refuseOtherPanel, refuseOtherRecords } from "@/lib/crmAccess";
 
 export const dynamic = "force-dynamic";
 
+/** RFQ links hold supplier prices and the passcode suppliers use. */
+async function requireRfqAccess(req: Request, action: AppAction) {
+  const auth = await requireTenant(req, undefined, { module: "crm", action });
+  if ("error" in auth) return auth;
+  if (!canViewPrices(auth.ctx.role, auth.ctx.isSystemAdmin, auth.ctx.extraAccess)) {
+    return { error: NextResponse.json({ error: `Your role (${auth.ctx.role}) cannot see supplier prices` }, { status: 403 }) };
+  }
+  const elsewhere = refuseOtherPanel(auth.ctx, "estimation");
+  if (elsewhere) return { error: elsewhere };
+  return auth;
+}
+
 export async function GET(req: Request) {
   try {
-    const auth = await requireTenant(req);
+    const auth = await requireRfqAccess(req, "view");
     if ("error" in auth) return auth.error;
     const { ctx } = auth;
 
@@ -18,6 +32,9 @@ export async function GET(req: Request) {
     if (!estimationId) {
       return NextResponse.json({ error: "estimationId is required" }, { status: 400 });
     }
+
+    const elsewhere = await refuseOtherRecords(ctx, "rfq_link", { estimationId });
+    if (elsewhere) return elsewhere;
 
     const links = await prisma.supplierRfqLink.findMany({
       where: { companyId: ctx.companyId, estimationId },
@@ -31,7 +48,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const auth = await requireTenant(req);
+    const auth = await requireRfqAccess(req, "edit");
     if ("error" in auth) return auth.error;
     const { ctx } = auth;
 
@@ -44,6 +61,9 @@ export async function POST(req: Request) {
         expiryHours: z.coerce.number().min(1).max(720).default(48),
       })
       .parse(body);
+
+    const elsewhere = await refuseOtherRecords(ctx, "rfq_link", { estimationId: data.estimationId });
+    if (elsewhere) return elsewhere;
 
     const est = await prisma.estimation.findFirst({
       where: { id: data.estimationId, companyId: ctx.companyId },
@@ -87,7 +107,7 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    const auth = await requireTenant(req);
+    const auth = await requireRfqAccess(req, "edit");
     if ("error" in auth) return auth.error;
     const { ctx } = auth;
 
@@ -103,6 +123,9 @@ export async function DELETE(req: Request) {
     if (!existing) {
       return NextResponse.json({ error: "RFQ link not found" }, { status: 404 });
     }
+
+    const elsewhere = await refuseOtherRecords(ctx, "rfq_link", { estimationId: existing.estimationId });
+    if (elsewhere) return elsewhere;
 
     await prisma.supplierRfqLink.delete({ where: { id: existing.id } });
     return NextResponse.json({ ok: true });

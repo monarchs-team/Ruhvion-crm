@@ -3,17 +3,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Pencil, Plus, Trash2, Download } from "lucide-react";
-import { useTenantApi } from "@/lib/useTenantApi";
+import { useHashView } from "@/lib/useHashView";
+import { ApiError, useTenantApi } from "@/lib/useTenantApi";
+import { AskBudget } from "@/components/app/ExpenseHelpers";
+import type { CostCategory } from "@/lib/projectMoney";
 import { usePermissions } from "@/components/app/PermissionsContext";
+import { canOrderSupplies, canSetOrderLimits, canViewBank } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "vendors" | "pos" | "bills" | "inventory" | "movements" | "approval_levels" | "vendor_soa";
+const TABS = ["vendors", "pos", "bills", "inventory", "movements", "approval_levels", "vendor_soa"] as const;
+type TabId = (typeof TABS)[number];
+/** These show supplier prices, so people without price access do not have them. */
+const PRICED_TABS = ["pos", "bills", "approval_levels", "vendor_soa"];
 
 export default function ProcurementPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const { apiFetch } = useTenantApi(companySlug);
-  const { can } = usePermissions();
+  const { can, role, showPrices } = usePermissions();
   const [tab, setTab] = useState<TabId>("vendors");
   const [data, setData] = useState<any>(null);
   const [modal, setModal] = useState<string | null>(null);
@@ -23,9 +30,12 @@ export default function ProcurementPage() {
   const [confirm, setConfirm] = useState<{ kind: "delete" | "patch"; entity: string; id: string; title: string; desc: string; label: string } | null>(null);
   const [soaVendorId, setSoaVendorId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState<{ error: string; projectId: string; category: CostCategory; amount: number } | null>(null);
 
   const canCreate = can("procurement", "create");
   const canEdit = can("procurement", "edit");
+  const canOrder = canOrderSupplies(role);
+  const showLimits = showPrices && canViewBank(role);
   const canApprove = can("procurement", "approve");
   const canDelete = can("procurement", "delete");
 
@@ -38,20 +48,36 @@ export default function ProcurementPage() {
     load().catch((e) => setFeedback({ type: "error", text: e.message }));
   }, [load]);
 
+  useHashView((view) => {
+    if ((TABS as readonly string[]).includes(view) && (showPrices || !PRICED_TABS.includes(view)) && (showLimits || view !== "approval_levels")) setTab(view as TabId);
+  });
+
   async function submit(entity: string, payload: Record<string, any>) {
     setFeedback(null);
+    setOver(null);
     try {
       if (editingId) {
         await apiFetch("/api/v1/procurement", { method: "PATCH", body: JSON.stringify({ entity, id: editingId, ...payload }) });
         setFeedback({ type: "success", text: "Updated successfully." });
       } else {
-        await apiFetch("/api/v1/procurement", { method: "POST", body: JSON.stringify({ entity, ...payload }) });
-        setFeedback({ type: "success", text: "Created successfully." });
+        const created = await apiFetch("/api/v1/procurement", { method: "POST", body: JSON.stringify({ entity, ...payload }) });
+        setFeedback({ type: "success", text: entity === "purchase_order" && created.status === "DRAFT" ? `${created.poNo} created. It now waits for approval.` : "Created successfully." });
       }
       setModal(null);
       setEditingId(null);
       setForm({});
       await load();
+    } catch (e) {
+      if (e instanceof ApiError && e.data.overBudget) return setOver({ error: e.message, ...e.data.overBudget });
+      setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
+    }
+  }
+
+  async function setPoStatus(po: { id: string }, status: string, text: string) {
+    try {
+      await apiFetch("/api/v1/procurement", { method: "PATCH", body: JSON.stringify({ entity: "po_status", id: po.id, status }) });
+      await load();
+      setFeedback({ type: "success", text });
     } catch (e) {
       setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
     }
@@ -85,7 +111,7 @@ export default function ProcurementPage() {
         title="Procurement & Inventory"
         subtitle="Suppliers, subcontractors, purchase orders, vendor bills & live stock movements"
         actions={
-          canCreate && (
+          canCreate && (tab !== "pos" || canOrder) && (tab !== "approval_levels" || canSetOrderLimits(role)) && (
             <Button size="sm" onClick={() => { setEditingId(null); setForm({ vendorType: "SUPPLIER", poType: "MATERIAL", sourceType: "PROJECT", hasVat: true, movementType: "GRN", levelNumber: (data.poApprovalLevels?.length || 0) + 1, requiredApprovers: 1 }); setModal(tab === "pos" ? "purchase_order" : tab === "bills" ? "purchase_bill" : tab === "inventory" ? "item" : tab === "movements" ? "stock_movement" : tab === "approval_levels" ? "po_approval_level" : "vendor"); }}>
               <Plus className="h-3.5 w-3.5" /> New {tab === "pos" ? "PO" : tab === "bills" ? "Bill" : tab === "inventory" ? "Item" : tab === "movements" ? "Stock Move" : tab === "approval_levels" ? "Approval Level" : "Vendor"}
             </Button>
@@ -100,12 +126,11 @@ export default function ProcurementPage() {
         onChange={(id) => setTab(id as TabId)}
         tabs={[
           { id: "vendors", label: "Vendors & Subcontractors", count: data.vendors.length },
-          { id: "pos", label: "Purchase Orders", count: data.purchaseOrders.length },
-          { id: "bills", label: "Vendor Bills", count: data.purchaseBills.length },
+          ...(showPrices ? [{ id: "pos", label: "Purchase Orders", count: data.purchaseOrders.length }, { id: "bills", label: "Vendor Bills", count: data.purchaseBills.length }] : []),
           { id: "inventory", label: "Inventory Items", count: data.items.length },
           { id: "movements", label: "Stock Movements", count: data.movements.length },
-          { id: "approval_levels", label: "PO Approval Levels", count: (data.poApprovalLevels || []).length },
-          { id: "vendor_soa", label: "Vendor SOA & VAT", count: data.vendors.length },
+          ...(showLimits ? [{ id: "approval_levels", label: "PO Approval Levels", count: (data.poApprovalLevels || []).length }] : []),
+          ...(showPrices ? [{ id: "vendor_soa", label: "Vendor SOA & VAT", count: data.vendors.length }] : []),
         ]}
       />
 
@@ -113,7 +138,7 @@ export default function ProcurementPage() {
         <Card className="p-4 overflow-x-auto">
           {data.vendors.length === 0 ? <EmptyState title="No vendors or subcontractors yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Trade</th><th className="py-2 pr-3 whitespace-nowrap">Phone</th><th className="py-2 pr-3">TRN</th><th className="py-2 pr-3 whitespace-nowrap">Old Balance</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name</th><th className="py-2 pr-3">Trade</th><th className="py-2 pr-3 whitespace-nowrap">Phone</th><th className="py-2 pr-3">TRN</th>{showPrices && <th className="py-2 pr-3 whitespace-nowrap">Old Balance</th>}<th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.vendors.map((v: any) => (
                   <tr key={v.id}>
@@ -122,7 +147,7 @@ export default function ProcurementPage() {
                     <td className="py-2.5 pr-3">{v.trade || "—"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{v.phone}</td>
                     <td className="py-2.5 pr-3 font-mono text-[11px] whitespace-nowrap">{v.trnNumber || "—"}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(v.oldBalance, "")}</td>
+                    {showPrices && <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(v.oldBalance, "")}</td>}
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit vendor" onClick={() => { setEditingId(v.id); setForm(v); setModal("vendor"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
@@ -152,18 +177,11 @@ export default function ProcurementPage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(p.grandTotal, "")}</td>
                     <td className="py-2.5 pr-3">{p.retentionPercent > 0 ? `${p.retentionPercent}%` : "—"}</td>
                     <td className="py-2.5 pr-3">
-                      {canEdit ? (
+                      {canOrder ? (
                         <select
                           className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
                           value={p.status}
-                          onChange={async (e) => {
-                            await apiFetch("/api/v1/procurement", {
-                              method: "PATCH",
-                              body: JSON.stringify({ entity: "po_status", id: p.id, status: e.target.value }),
-                            });
-                            await load();
-                            setFeedback({ type: "success", text: `${p.poNo} status updated to ${e.target.value}` });
-                          }}
+                          onChange={(e) => setPoStatus(p, e.target.value, `${p.poNo} status updated to ${e.target.value}`)}
                         >
                           {["DRAFT", "APPROVED", "SENT", "CONFIRMED", "PARTIAL", "ISSUED", "RECEIVED", "INVOICED", "REJECTED", "CANCELLED"].map((s) => (
                             <option key={s} value={s}>{s}</option>
@@ -173,24 +191,17 @@ export default function ProcurementPage() {
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        {canEdit && p.status !== "RECEIVED" && (
+                        {canOrder && p.status !== "RECEIVED" && (
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={async () => {
-                              await apiFetch("/api/v1/procurement", {
-                                method: "PATCH",
-                                body: JSON.stringify({ entity: "po_status", id: p.id, status: "RECEIVED" }),
-                              });
-                              await load();
-                              setFeedback({ type: "success", text: `${p.poNo} marked as Received` });
-                            }}
+                            onClick={() => setPoStatus(p, "RECEIVED", `${p.poNo} marked as Received`)}
                           >
                             Receive Goods
                           </Button>
                         )}
-                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit PO" onClick={() => { setEditingId(p.id); setForm(p); setModal("purchase_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
-                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete PO" onClick={() => setConfirm({ kind: "delete", entity: "purchase_order", id: p.id, title: "Delete Purchase Order?", desc: `Delete ${p.poNo}?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                        {canOrder && <Button size="sm" variant="ghost" aria-label="Edit PO" onClick={() => { setEditingId(p.id); setForm(p); setModal("purchase_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
+                        {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete PO" onClick={() => setConfirm({ kind: "delete", entity: "purchase_order", id: p.id, title: "Delete Purchase Order?", desc: `Delete ${p.poNo}? You can restore it in Settings, Deleted records.`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
                     </td>
                   </tr>
@@ -233,7 +244,7 @@ export default function ProcurementPage() {
         <Card className="p-4 overflow-x-auto">
           {data.items.length === 0 ? <EmptyState title="No inventory items yet" /> : (
             <table className="w-full text-left text-xs">
-              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">SKU</th><th className="py-2 pr-3">Item Name</th><th className="py-2 pr-3">Unit Cost</th><th className="py-2 pr-3 whitespace-nowrap">In Stock</th><th className="py-2 pr-3">Reorder</th><th className="py-2 pr-3">State</th><th className="py-2">Actions</th></tr></thead>
+              <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">SKU</th><th className="py-2 pr-3">Item Name</th>{showPrices && <th className="py-2 pr-3">Unit Cost</th>}<th className="py-2 pr-3 whitespace-nowrap">In Stock</th><th className="py-2 pr-3">Reorder</th><th className="py-2 pr-3">State</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.items.map((i: any) => {
                   const low = i.stockQty <= i.reorderLevel;
@@ -241,7 +252,7 @@ export default function ProcurementPage() {
                     <tr key={i.id}>
                       <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold">{i.sku}</td>
                       <td className="py-2.5 pr-3 font-semibold text-slate-900">{i.name}</td>
-                      <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(i.unitCost, "")}</td>
+                      {showPrices && <td className="py-2.5 pr-3 whitespace-nowrap">{formatMoney(i.unitCost, "")}</td>}
                       <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{i.stockQty} {i.unit}</td>
                       <td className="py-2.5 pr-3">{i.reorderLevel}</td>
                       <td className="py-2.5 pr-3"><Badge label={low ? "LOW STOCK" : "HEALTHY"} className={low ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-emerald-50 text-emerald-700 border-emerald-200"} /></td>
@@ -389,7 +400,7 @@ export default function ProcurementPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="TRN Number"><Input value={form.trnNumber || ""} onChange={(e) => setForm({ ...form, trnNumber: e.target.value })} /></Field>
-            <Field label="Old Balance"><Input type="number" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>
+            {showPrices && <Field label="Old Balance"><Input type="number" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>}
           </div>
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
@@ -415,18 +426,20 @@ export default function ProcurementPage() {
         </form>
       </Modal>
 
-      <Modal open={modal === "purchase_bill"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Vendor Bill" : "Record Vendor Bill"}>
-        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("purchase_bill", form); }}>
+      <Modal open={modal === "purchase_bill"} onClose={() => { setModal(null); setOver(null); setEditingId(null); }} title={editingId ? "Edit Vendor Bill" : "Record Vendor Bill"}>
+        <form className="space-y-3" onChange={() => setOver(null)} onSubmit={(e) => { e.preventDefault(); submit("purchase_bill", { ...form, projectId: form.sourceType === "OVERHEAD" ? "" : form.projectId }); }}>
           {!editingId && (
             <>
               <Field label="Vendor" required><Select required value={form.vendorId || ""} onChange={(e) => setForm({ ...form, vendorId: e.target.value })}><option value="">Select</option>{data.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</Select></Field>
               <Field label="Source Type"><Select value={form.sourceType || "PROJECT"} onChange={(e) => setForm({ ...form, sourceType: e.target.value })}><option value="PROJECT">BOQ / Project</option><option value="JOBCARD">Jobcard</option><option value="OVERHEAD">Common / Overhead</option></Select></Field>
+              {form.sourceType !== "OVERHEAD" && <Field label="Project"><Select value={form.projectId || ""} onChange={(e) => setForm({ ...form, projectId: e.target.value })}><option value="">None</option>{data.projects.map((p: any) => <option key={p.id} value={p.id}>{p.projectCode}, {p.name}</option>)}</Select></Field>}
             </>
           )}
           <Field label="Vendor Bill Ref"><Input value={form.vendorBillNo || ""} onChange={(e) => setForm({ ...form, vendorBillNo: e.target.value })} /></Field>
           <Field label="Base Amount" required><Input type="number" required value={form.baseAmount ?? ""} onChange={(e) => setForm({ ...form, baseAmount: e.target.value })} /></Field>
           <Field label="Particulars"><Input value={form.particulars || ""} onChange={(e) => setForm({ ...form, particulars: e.target.value })} /></Field>
-          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Bill</Button></div>
+          {over && <AskBudget over={over} apiFetch={apiFetch} onAsked={() => { setOver(null); setModal(null); setEditingId(null); setFeedback({ type: "success", text: "The Manager was asked for more budget. Enter the bill again after it is approved." }); }} />}
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => { setModal(null); setOver(null); }}>Cancel</Button><Button type="submit">Save Bill</Button></div>
         </form>
       </Modal>
 
@@ -438,7 +451,7 @@ export default function ProcurementPage() {
           </div>
           <Field label="Item Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <div className="grid grid-cols-3 gap-3">
-            <Field label="Unit Cost"><Input type="number" value={form.unitCost ?? 0} onChange={(e) => setForm({ ...form, unitCost: e.target.value })} /></Field>
+            {showPrices && <Field label="Unit Cost"><Input type="number" value={form.unitCost ?? 0} onChange={(e) => setForm({ ...form, unitCost: e.target.value })} /></Field>}
             {!editingId && <Field label="Initial Qty"><Input type="number" value={form.stockQty ?? 0} onChange={(e) => setForm({ ...form, stockQty: e.target.value })} /></Field>}
             <Field label="Reorder Level"><Input type="number" value={form.reorderLevel ?? 0} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} /></Field>
           </div>

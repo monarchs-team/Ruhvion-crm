@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, nextDocNumber, requireTenant } from "@/lib/auth";
+import { byProject, refuseOtherBranch } from "@/lib/branchScope";
+import { deleteWithCopy } from "@/lib/recycleBin";
 import { handleApiError, num, round2 } from "@/lib/api";
-import { canViewSalaries } from "@/lib/permissions";
+import { canApprovePayroll, canEditEmployees, canViewSalaries } from "@/lib/permissions";
 
 const SALARY_FIELDS = [
   "basicSalary",
@@ -22,6 +24,12 @@ function withoutPay<T extends object>(record: T): T {
   return copy as T;
 }
 
+/** People whose attendance for this day came from a daily site report. */
+async function reportedOn(companyId: string, workDate: string, employeeIds: string[]): Promise<Set<string>> {
+  const rows = await prisma.attendance.findMany({ where: { companyId, workDate: new Date(workDate), employeeId: { in: employeeIds }, dailyReportId: { not: null } }, select: { employeeId: true } });
+  return new Set(rows.map((r) => r.employeeId));
+}
+
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "workforce", action: "view" });
   if ("error" in auth) return auth.error;
@@ -32,12 +40,12 @@ export async function GET(req: Request) {
   try {
     const [employees, attendances, leaveRequests, payrollRuns, vehicles, driverAssignments, projects] = await Promise.all([
       prisma.employee.findMany({ where: { companyId, isActive: true }, orderBy: { empCode: "asc" } }),
-      prisma.attendance.findMany({ where: { companyId }, include: { employee: { select: { fullName: true, empCode: true } }, project: { select: { projectCode: true } } }, orderBy: { workDate: "desc" }, take: 100 }),
+      prisma.attendance.findMany({ where: { companyId, ...byProject(auth.ctx) }, include: { employee: { select: { fullName: true, empCode: true } }, project: { select: { projectCode: true } } }, orderBy: { workDate: "desc" }, take: 100 }),
       prisma.leaveRequest.findMany({ where: { companyId }, include: { employee: { select: { fullName: true, empCode: true, designation: true } } }, orderBy: { createdAt: "desc" } }),
       prisma.payrollRun.findMany({ where: { companyId }, include: { lines: { include: { employee: { select: { fullName: true, empCode: true, designation: true } } } } }, orderBy: [{ year: "desc" }, { month: "desc" }] }),
       prisma.vehicle.findMany({ where: { companyId, isActive: true }, orderBy: { createdAt: "desc" } }),
       prisma.driverAssignment.findMany({ where: { companyId }, include: { vehicle: { select: { plateNo: true, brand: true } }, employee: { select: { fullName: true } } }, orderBy: { dateOut: "desc" } }),
-      prisma.project.findMany({ where: { companyId }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
+      prisma.project.findMany({ where: { companyId, ...(auth.ctx.allBranchesAccess ? {} : { branchId: { in: auth.ctx.allowedBranchIds } }) }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
     ]);
 
     return NextResponse.json({
@@ -80,6 +88,9 @@ export async function POST(req: Request) {
   if (!showPay) for (const key of SALARY_FIELDS) delete body[key];
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { projectId: body.projectId });
+    if (elsewhere) return elsewhere;
+    if (entity === "employee" && !canEditEmployees(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: `Your role (${ctx.role}) can look at employees, but not change them` }, { status: 403 });
     if (entity === "employee") {
       const data = z.object({
         fullName: z.string().min(2),
@@ -152,6 +163,9 @@ export async function POST(req: Request) {
       const emp = await prisma.employee.findFirst({ where: { id: data.employeeId, companyId: ctx.companyId } });
       if (!emp) return NextResponse.json({ error: "Employee not found" }, { status: 404 });
 
+      const reported = await reportedOn(ctx.companyId, data.workDate, [emp.id]);
+      if (reported.size) return NextResponse.json({ error: `${emp.fullName} is already in a daily site report for this day. Correct that entry instead.` }, { status: 409 });
+
       const rate = data.hourlyRate ?? num(emp.hourlyRate);
       const labourCost = data.status === "PRESENT" || data.status === "HALF_DAY"
         ? round2((data.hoursWorked + data.overtimeHours * 1.25) * rate)
@@ -194,10 +208,12 @@ export async function POST(req: Request) {
 
       const emps = await prisma.employee.findMany({ where: { companyId: ctx.companyId, id: { in: data.entries.map((e) => e.employeeId) } } });
       const empMap = new Map(emps.map((e) => [e.id, e]));
+      // The site report already has these people, with their real times.
+      const reported = await reportedOn(ctx.companyId, data.workDate, emps.map((e) => e.id));
       const created = [];
       for (const entry of data.entries) {
         const emp = empMap.get(entry.employeeId);
-        if (!emp) continue;
+        if (!emp || reported.has(emp.id)) continue;
         const rate = num(emp.hourlyRate);
         const labourCost = entry.status === "PRESENT" || entry.status === "HALF_DAY"
           ? round2((entry.hoursWorked + entry.overtimeHours * 1.25) * rate)
@@ -221,7 +237,7 @@ export async function POST(req: Request) {
         created.push(row.id);
       }
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Attendance", created[0] || "bulk", `Bulk logged ${created.length} attendance entries`);
-      return NextResponse.json({ ok: true, count: created.length }, { status: 201 });
+      return NextResponse.json({ ok: true, count: created.length, skipped: reported.size }, { status: 201 });
     }
 
     if (entity === "leave") {
@@ -360,6 +376,9 @@ export async function PATCH(req: Request) {
   if (!canViewSalaries(ctx.role, ctx.isSystemAdmin)) for (const key of SALARY_FIELDS) delete body[key];
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id });
+    if (elsewhere) return elsewhere;
+    if (entity === "employee" && !canEditEmployees(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: `Your role (${ctx.role}) can look at employees, but not change them` }, { status: 403 });
     if (entity === "employee") {
       const updated = await prisma.employee.updateMany({
         where: { id, companyId: ctx.companyId },
@@ -388,6 +407,7 @@ export async function PATCH(req: Request) {
       const hrs = body.hoursWorked !== undefined ? num(body.hoursWorked) : num(existing.hoursWorked);
       const ot = body.overtimeHours !== undefined ? num(body.overtimeHours) : num(existing.overtimeHours);
       const rate = num(existing.hourlyRate);
+      const status = body.status ? String(body.status) : existing.status;
       await prisma.attendance.update({
         where: { id: existing.id },
         data: {
@@ -396,8 +416,10 @@ export async function PATCH(req: Request) {
           overtimeHours: ot,
           timeIn: body.timeIn !== undefined ? String(body.timeIn || "") || null : existing.timeIn,
           timeOut: body.timeOut !== undefined ? String(body.timeOut || "") || null : existing.timeOut,
-          status: body.status ? String(body.status) : existing.status,
-          labourCost: round2((hrs + ot * 1.25) * rate),
+          status,
+          labourCost: status === "PRESENT" || status === "HALF_DAY" ? round2((hrs + ot * 1.25) * rate) : 0,
+          // From here on it is HR's entry: sending the site report again leaves it alone.
+          dailyReportId: null,
         },
       });
       return NextResponse.json({ ok: true });
@@ -431,6 +453,7 @@ export async function PATCH(req: Request) {
     }
 
     if (entity === "payroll_status") {
+      if (!canApprovePayroll(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: "Someone other than HR approves the payroll" }, { status: 403 });
       const updated = await prisma.payrollRun.updateMany({
         where: { id, companyId: ctx.companyId },
         data: { status: String(body.status) },
@@ -455,6 +478,9 @@ export async function DELETE(req: Request) {
   if (!entity || !id) return NextResponse.json({ error: "entity and id are required" }, { status: 400 });
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id });
+    if (elsewhere) return elsewhere;
+    if (entity === "employee" && !canEditEmployees(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: `Your role (${ctx.role}) can look at employees, but not change them` }, { status: 403 });
     if (entity === "employee") {
       const updated = await prisma.employee.updateMany({ where: { id, companyId: ctx.companyId }, data: { isActive: false } });
       if (updated.count === 0) return NextResponse.json({ error: "Employee not found" }, { status: 404 });
@@ -462,18 +488,21 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     if (entity === "attendance") {
-      const del = await prisma.attendance.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Attendance not found" }, { status: 404 });
+      const entry = await prisma.attendance.findFirst({ where: { id, companyId: ctx.companyId }, include: { employee: { select: { fullName: true } }, project: { select: { branchId: true } } } });
+      if (!entry) return NextResponse.json({ error: "Attendance not found" }, { status: 404 });
+      await prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model: "Attendance", id, label: `Attendance of ${entry.employee.fullName}, ${entry.workDate.toISOString().slice(0, 10)}`, branchId: entry.project?.branchId }));
       return NextResponse.json({ ok: true });
     }
     if (entity === "leave") {
-      const del = await prisma.leaveRequest.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Leave request not found" }, { status: 404 });
+      const leave = await prisma.leaveRequest.findFirst({ where: { id, companyId: ctx.companyId }, include: { employee: { select: { fullName: true } } } });
+      if (!leave) return NextResponse.json({ error: "Leave request not found" }, { status: 404 });
+      await prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model: "LeaveRequest", id, label: `Leave of ${leave.employee.fullName}, from ${leave.startDate.toISOString().slice(0, 10)}` }));
       return NextResponse.json({ ok: true });
     }
     if (entity === "payroll") {
-      const del = await prisma.payrollRun.deleteMany({ where: { id, companyId: ctx.companyId, status: "DRAFT" } });
-      if (del.count === 0) return NextResponse.json({ error: "Only DRAFT payroll runs can be deleted" }, { status: 400 });
+      const run = await prisma.payrollRun.findFirst({ where: { id, companyId: ctx.companyId, status: "DRAFT" } });
+      if (run) await prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model: "PayrollRun", id, label: `Draft payroll ${run.month}/${run.year}` }));
+      if (!run) return NextResponse.json({ error: "Only DRAFT payroll runs can be deleted" }, { status: 400 });
       return NextResponse.json({ ok: true });
     }
     if (entity === "vehicle") {

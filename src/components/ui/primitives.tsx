@@ -4,6 +4,27 @@ import React from "react";
 import { X } from "lucide-react";
 import { cn, statusTone } from "@/lib/utils";
 
+type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
+type ButtonSize = "sm" | "md" | "lg";
+
+/** The look of a button, also for links that act like one. */
+export function buttonClass(variant: ButtonVariant = "primary", size: ButtonSize = "md", className?: string) {
+  return cn(
+    "inline-flex items-center justify-center gap-1.5 rounded-full font-semibold transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.98]",
+    size === "sm" && "px-3 py-1.5 text-xs",
+    size === "md" && "px-4 py-2 text-sm",
+    size === "lg" && "px-5 py-2.5 text-sm",
+    variant === "primary" &&
+      "bg-[#181b1a] text-white shadow-sm hover:bg-zinc-800 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400",
+    variant === "secondary" &&
+      "border border-stone-200/90 bg-white/90 text-stone-700 shadow-xs hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-stone-200 dark:hover:bg-zinc-800",
+    variant === "danger" && "bg-rose-600 text-white hover:bg-rose-700",
+    variant === "ghost" &&
+      "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
+    className,
+  );
+}
+
 export function Button({
   children,
   variant = "primary",
@@ -11,26 +32,13 @@ export function Button({
   className,
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "danger" | "ghost";
-  size?: "sm" | "md" | "lg";
+  variant?: ButtonVariant;
+  size?: ButtonSize;
 }) {
   return (
     <button
       {...props}
-      className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-full font-semibold transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.98]",
-        size === "sm" && "px-3 py-1.5 text-xs",
-        size === "md" && "px-4 py-2 text-sm",
-        size === "lg" && "px-5 py-2.5 text-sm",
-        variant === "primary" &&
-          "bg-[#181b1a] text-white shadow-sm hover:bg-zinc-800 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400",
-        variant === "secondary" &&
-          "border border-stone-200/90 bg-white/90 text-stone-700 shadow-xs hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-stone-200 dark:hover:bg-zinc-800",
-        variant === "danger" && "bg-rose-600 text-white hover:bg-rose-700",
-        variant === "ghost" &&
-          "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
-        className,
-      )}
+      className={buttonClass(variant, size, className)}
     >
       {children}
     </button>

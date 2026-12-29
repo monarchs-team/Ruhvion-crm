@@ -4,6 +4,7 @@ import path from "path";
 import { getEnv } from "@/lib/env";
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // about half a minute from a phone
 
 export const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
@@ -24,6 +25,8 @@ export const ALLOWED_MIME_TYPES = new Set([
   "audio/ogg",
   "audio/mp4",
   "audio/x-m4a",
+  "video/mp4",
+  "video/quicktime",
   "application/acad",
   "image/vnd.dwg",
   "application/octet-stream", // fallback for .dwg files from browsers
@@ -47,6 +50,8 @@ const ALLOWED_EXTENSIONS = new Set([
   ".wav",
   ".ogg",
   ".m4a",
+  ".mp4",
+  ".mov",
   ".dwg",
 ]);
 
@@ -72,11 +77,12 @@ export function validateUploadFile(filename: string, mimeType: string, bytes: Bu
   if (bytes.byteLength === 0) {
     throw new Error("Empty files are not allowed");
   }
-  if (bytes.byteLength > MAX_UPLOAD_BYTES) {
-    throw new Error("File exceeds maximum allowed size of 10 MB");
+  const ext = path.extname(filename).toLowerCase();
+  const isVideo = ext === ".mp4" || ext === ".mov";
+  if (bytes.byteLength > (isVideo ? MAX_VIDEO_BYTES : MAX_UPLOAD_BYTES)) {
+    throw new Error(isVideo ? "The video exceeds 50 MB. Send a shorter one." : "File exceeds maximum allowed size of 10 MB");
   }
 
-  const ext = path.extname(filename).toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(ext)) {
     throw new Error(`Unsupported file extension: ${ext || "none"}`);
   }
@@ -90,6 +96,9 @@ export function validateUploadFile(filename: string, mimeType: string, bytes: Bu
   }
 
   // Magic-byte verification for common binary formats
+  if (isVideo && bytes.subarray(4, 8).toString("latin1") !== "ftyp") {
+    throw new Error("Invalid video file signature");
+  }
   if (ext === ".pdf" && !bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
     throw new Error("Invalid PDF file signature");
   }

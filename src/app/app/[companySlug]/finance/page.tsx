@@ -3,17 +3,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { ArrowLeftRight, Download, Pencil, Plus, Printer, Trash2 } from "lucide-react";
-import { useTenantApi } from "@/lib/useTenantApi";
+import { useHashView } from "@/lib/useHashView";
+import { ApiError, useTenantApi } from "@/lib/useTenantApi";
+import { DocumentButtons } from "@/components/app/DocumentButtons";
+import { ProjectMoney } from "@/components/app/ProjectMoney";
+import { AskBudget, FilePicker } from "@/components/app/ExpenseHelpers";
+import { CATEGORY_LABELS, COST_CATEGORIES, isCategory, type CostCategory } from "@/lib/projectMoney";
 import { usePermissions } from "@/components/app/PermissionsContext";
+import { canViewBank } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "invoices" | "payments" | "receivables" | "expenses" | "cheques" | "accounts" | "daybook";
+const TABS = ["invoices", "billing", "payments", "receivables", "expenses", "cheques", "accounts", "pnl", "daybook"] as const;
+type TabId = (typeof TABS)[number];
 
 export default function FinancePage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const { apiFetch } = useTenantApi(companySlug);
-  const { can } = usePermissions();
+  const { can, role } = usePermissions();
   const [tab, setTab] = useState<TabId>("invoices");
   const [data, setData] = useState<any>(null);
   const [modal, setModal] = useState<string | null>(null);
@@ -23,6 +30,9 @@ export default function FinancePage() {
   const [confirm, setConfirm] = useState<{ kind: "delete" | "patch"; title: string; desc: string; label: string; entity: string; id: string; status?: string } | null>(null);
   const [soaClientId, setSoaClientId] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [dayBookDate, setDayBookDate] = useState(() => new Date().toLocaleDateString("en-CA"));
+  const [moneyOf, setMoneyOf] = useState<string | null>(null);
+  const [over, setOver] = useState<{ error: string; projectId: string; category: CostCategory; amount: number } | null>(null);
 
   const canCreate = can("finance", "create");
   const canEdit = can("finance", "edit");
@@ -38,8 +48,14 @@ export default function FinancePage() {
     load().catch((e) => setFeedback({ type: "error", text: e.message }));
   }, [load]);
 
+  useHashView((view, id) => {
+    setMoneyOf(view === "billing" || view === "pnl" ? id || null : null);
+    if ((TABS as readonly string[]).includes(view) && (canViewBank(role) || (view !== "cheques" && view !== "accounts"))) setTab(view as TabId);
+  });
+
   async function submit(entity: string, payload: Record<string, any>) {
     setFeedback(null);
+    setOver(null);
     try {
       if (editingId) {
         await apiFetch("/api/v1/finance", { method: "PATCH", body: JSON.stringify({ entity, id: editingId, ...payload }) });
@@ -53,6 +69,7 @@ export default function FinancePage() {
       setForm({});
       await load();
     } catch (e) {
+      if (e instanceof ApiError && e.data.overBudget) return setOver({ error: e.message, ...e.data.overBudget });
       setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
     }
   }
@@ -113,8 +130,8 @@ export default function FinancePage() {
                 <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer
               </Button>
             )}
-            {canCreate && (
-              <Button size="sm" onClick={() => { setEditingId(null); setForm({ invoiceType: "STANDARD", paymentType: "RECEIPT", method: "CASH", direction: "RECEIVED", accountType: "BANK", hasVat: true }); setModal(tab === "payments" ? "payment" : tab === "expenses" ? "expense" : tab === "cheques" ? "cheque" : tab === "accounts" ? "account" : "invoice"); }}>
+            {canCreate && tab !== "billing" && tab !== "pnl" && (
+              <Button size="sm" onClick={() => { setEditingId(null); setForm({ invoiceType: "STANDARD", paymentType: "RECEIPT", method: "CASH", direction: "RECEIVED", accountType: "BANK", hasVat: true }); setOver(null); setModal(tab === "payments" ? "payment" : tab === "expenses" ? "expense" : tab === "cheques" ? "cheque" : tab === "accounts" ? "account" : "invoice"); }}>
                 <Plus className="h-3.5 w-3.5" /> New {tab === "payments" ? "Receipt / Payment" : tab === "expenses" ? "Expense" : tab === "cheques" ? "PDC Cheque" : tab === "accounts" ? "Account" : "Invoice"}
               </Button>
             )}
@@ -129,11 +146,12 @@ export default function FinancePage() {
         onChange={(id) => setTab(id as TabId)}
         tabs={[
           { id: "invoices", label: "Invoices", count: data.invoices.length },
+          { id: "billing", label: "Billing" },
           { id: "payments", label: "Payments & Receipts", count: data.payments.length },
           { id: "receivables", label: "Receivables & Old Bal", count: data.receivables.length },
           { id: "expenses", label: "Expenses", count: data.expenses.length },
-          { id: "cheques", label: "Cheques (PDC)", count: data.cheques.length },
-          { id: "accounts", label: "Accounts & Banking", count: data.accounts.length },
+          ...(data.canViewBank ? [{ id: "cheques", label: "Cheques (PDC)", count: data.cheques.length }, { id: "accounts", label: "Accounts & Banking", count: data.accounts.length }] : []),
+          { id: "pnl", label: "Budget & Profit" },
           { id: "daybook", label: "Daybook & SOA", count: (data.payments?.length || 0) + (data.expenses?.length || 0) },
         ]}
       />
@@ -154,6 +172,7 @@ export default function FinancePage() {
                     <td className="py-2.5 pr-3"><Badge status={i.status} /></td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
+                        <DocumentButtons type="invoice" id={i.id} number={i.invoiceNo} email={canEdit && !["VOID", "DRAFT"].includes(i.status)} onSent={(text) => setFeedback({ type: "success", text })} />
                         {canEdit && i.status !== "VOID" && <Button size="sm" variant="ghost" aria-label="Edit invoice" onClick={() => { setEditingId(i.id); setForm({ lpoNumber: i.lpoNumber || "", notes: i.notes || "", dueDate: i.dueDate ? formatDate(i.dueDate) : "" }); setModal("invoice_edit"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canApprove && i.status !== "VOID" && i.status !== "PAID" && (
                           <Button size="sm" variant="secondary" onClick={() => setConfirm({ kind: "patch", entity: "invoice_void", id: i.id, title: "Void Invoice?", desc: `Mark ${i.invoiceNo} as VOID? This preserves audit history.`, label: "Void Invoice" })}>Void</Button>
@@ -166,6 +185,21 @@ export default function FinancePage() {
             </table>
           )}
         </Card>
+      )}
+
+      {(tab === "billing" || tab === "pnl") && (
+        <ProjectMoney
+          key={tab}
+          view={tab}
+          apiFetch={apiFetch}
+          openId={moneyOf}
+          onOpen={(id) => {
+            setMoneyOf(id);
+            if (id) window.location.hash = `${tab}/${id}`;
+            else window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          }}
+          onChanged={(text) => { setFeedback({ type: "success", text }); load().catch(() => {}); }}
+        />
       )}
 
       {tab === "payments" && (
@@ -184,9 +218,12 @@ export default function FinancePage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(p.amount, "")}</td>
                     <td className="py-2.5 pr-3"><Badge status={p.status} /></td>
                     <td className="py-2.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                      <DocumentButtons type="receipt" id={p.id} number={p.voucherNo} email={canEdit && p.status === "POSTED" && Boolean(p.client) && ["RECEIPT", "ADVANCE"].includes(p.paymentType)} onSent={(text) => setFeedback({ type: "success", text })} />
                       {canApprove && p.status === "POSTED" && (
                         <Button size="sm" variant="secondary" onClick={() => setConfirm({ kind: "patch", entity: "payment_reverse", id: p.id, title: "Reverse Payment?", desc: `Reverse ${p.voucherNo} (${formatMoney(p.amount, "")}) and restore invoice/account balance?`, label: "Reverse" })}>Reverse</Button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -231,13 +268,20 @@ export default function FinancePage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{e.expenseNo}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(e.expenseDate)}</td>
                     <td className="py-2.5 pr-3"><Badge label={e.header?.name} /></td>
-                    <td className="py-2.5 pr-3 font-semibold">{e.paidTo}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{e.project?.projectCode || "Overhead"}</td>
+                    <td className="py-2.5 pr-3 font-semibold">
+                      {e.paidTo}
+                      {e.cheque && <span className="block font-normal text-slate-500">Cheque {e.cheque.chequeNo}, {e.cheque.status === "PENDING" ? `due ${formatDate(e.cheque.chequeDate)}` : e.cheque.status.toLowerCase()}</span>}
+                      {e.billUrl && <a className="block font-semibold text-brand-700 hover:underline" href={e.billUrl} target="_blank" rel="noreferrer">{e.billName || "Bill"}</a>}
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <span className="font-mono text-[11px]">{e.project?.projectCode || "Overhead"}</span>
+                      {e.project && <span className="block text-slate-500">{isCategory(e.category) ? CATEGORY_LABELS[e.category as CostCategory] : "No category"}</span>}
+                    </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(e.totalAmount, "")}</td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        <Button size="sm" variant="ghost" title="Print Expense Voucher" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /></Button>
-                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit expense" onClick={() => { setEditingId(e.id); setForm(e); setModal("expense"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
+                        <DocumentButtons type="expense" id={e.id} number={e.expenseNo} />
+                        {canEdit && <Button size="sm" variant="ghost" aria-label="Edit expense" onClick={() => { setEditingId(e.id); setForm({ ...e, projectId: e.projectId || "", category: e.category || "" }); setOver(null); setModal("expense"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete expense" onClick={() => setConfirm({ kind: "delete", entity: "expense", id: e.id, title: "Delete Expense?", desc: `Delete ${e.expenseNo} and refund ${formatMoney(e.totalAmount, "")} back to the account?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
                     </td>
@@ -259,7 +303,7 @@ export default function FinancePage() {
                   <tr key={c.id}>
                     <td className="py-2.5 pr-3"><Badge label={c.direction} /></td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold">{c.chequeNo}</td>
-                    <td className="py-2.5 pr-3 font-semibold">{c.partyName}</td>
+                    <td className="py-2.5 pr-3 font-semibold">{c.partyName}{c.expense && <span className="block font-normal text-slate-500">For {c.expense.expenseNo}</span>}</td>
                     <td className="py-2.5 pr-3">{c.bankName}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(c.chequeDate)}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(c.amount, "")}</td>
@@ -292,10 +336,14 @@ export default function FinancePage() {
         const clientPayments = soaClientId ? (data.payments || []).filter((p: any) => p.clientId === soaClientId) : [];
         return (
           <div className="space-y-4">
+            <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); window.open(`/app/${companySlug}/print/daybook/${dayBookDate}`, "_blank", "noopener"); }}>
+              <Field label="Day book for"><Input type="date" required value={dayBookDate} onChange={(e) => setDayBookDate(e.target.value)} /></Field>
+              <Button type="submit" size="sm" variant="secondary"><Printer className="h-3.5 w-3.5" /> Print the day book</Button>
+            </form>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Total Credits (Receipts)</div><div className="text-lg font-bold text-emerald-700">{formatMoney(totalCredits, "")}</div></Card>
               <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Total Debits (Expenses &amp; Payouts)</div><div className="text-lg font-bold text-rose-600">{formatMoney(totalDebits, "")}</div></Card>
-              <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Closing Cash &amp; Bank</div><div className="text-lg font-bold text-slate-900">{formatMoney(cashAndBankTotal, "")}</div></Card>
+              {data.canViewBank && <Card className="p-4"><div className="text-[11px] uppercase text-slate-500">Closing Cash &amp; Bank</div><div className="text-lg font-bold text-slate-900">{formatMoney(cashAndBankTotal, "")}</div></Card>}
             </div>
             <Card className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -399,14 +447,34 @@ export default function FinancePage() {
       </Modal>
 
       <Modal open={modal === "expense"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Expense" : "Record Expense"}>
-        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("expense", form); }}>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("expense", form); }} onChange={() => setOver(null)}>
           {!editingId && (
             <Field label="Expense Header" required><Select required value={form.expenseHeaderId || ""} onChange={(e) => setForm({ ...form, expenseHeaderId: e.target.value })}><option value="">Select header</option>{data.expenseHeaders.map((h: any) => <option key={h.id} value={h.id}>{h.name}</option>)}</Select></Field>
           )}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Project"><Select value={form.projectId || ""} onChange={(e) => setForm({ ...form, projectId: e.target.value })}><option value="">None (overhead)</option>{data.projects.map((p: any) => <option key={p.id} value={p.id}>{p.projectCode}, {p.name}</option>)}</Select></Field>
+            <Field label="Budget category" required={Boolean(form.projectId)}><Select required={Boolean(form.projectId)} disabled={!form.projectId} value={form.projectId ? form.category || "" : ""} onChange={(e) => setForm({ ...form, category: e.target.value })}><option value="">Select</option>{COST_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>)}</Select></Field>
+          </div>
           <Field label="Paid To" required><Input required value={form.paidTo || ""} onChange={(e) => setForm({ ...form, paidTo: e.target.value })} /></Field>
           <Field label="Base Amount" required><Input type="number" step="0.01" required value={form.baseAmount ?? ""} onChange={(e) => setForm({ ...form, baseAmount: e.target.value })} /></Field>
           <Field label="Particulars"><Input value={form.particulars || ""} onChange={(e) => setForm({ ...form, particulars: e.target.value })} /></Field>
           <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(form.hasVat)} onChange={(e) => setForm({ ...form, hasVat: e.target.checked })} /> Apply company tax / VAT</label>
+          <FilePicker name={form.billName} url={form.billUrl} onChange={(file) => setForm((f) => ({ ...f, billName: file?.name ?? "", billUrl: file?.url ?? "" }))} />
+          {!editingId && (
+            <>
+              <Field label="Paid from"><Select value={form.payByCheque ? "CHEQUE" : form.accountId || ""} onChange={(e) => setForm({ ...form, payByCheque: e.target.value === "CHEQUE", accountId: e.target.value === "CHEQUE" ? "" : e.target.value })}><option value="">Default cash</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}<option value="CHEQUE">Post-dated cheque</option></Select></Field>
+              {form.payByCheque && (
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Cheque number" required><Input required value={form.chequeNo || ""} onChange={(e) => setForm({ ...form, chequeNo: e.target.value })} /></Field>
+                  <Field label="Cheque date" required><Input required type="date" value={form.chequeDate || ""} onChange={(e) => setForm({ ...form, chequeDate: e.target.value })} /></Field>
+                  <Field label="Bank" required><Input required value={form.chequeBank || ""} onChange={(e) => setForm({ ...form, chequeBank: e.target.value })} /></Field>
+                  <Field label="Account"><Select value={form.accountId || ""} onChange={(e) => setForm({ ...form, accountId: e.target.value })}><option value="">Not linked</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+                  <p className="col-span-2 text-xs text-slate-500">The cost counts against the budget now. The account changes when you mark the cheque as cleared.</p>
+                </div>
+              )}
+            </>
+          )}
+          {over && <AskBudget over={over} apiFetch={apiFetch} onAsked={() => { setOver(null); setModal(null); setEditingId(null); setFeedback({ type: "success", text: "The Manager was asked for more budget. Enter the expense again after it is approved." }); }} />}
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Expense</Button></div>
         </form>
       </Modal>

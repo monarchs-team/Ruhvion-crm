@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getTenantContext } from "@/lib/auth";
 import { WorkspaceShell } from "@/components/app/WorkspaceShell";
+import { PageGate } from "@/components/app/PageGate";
 import { ShieldAlert } from "lucide-react";
 
 export default async function CompanyWorkspaceLayout({
@@ -75,7 +76,7 @@ export default async function CompanyWorkspaceLayout({
         role: m.role,
       }))}
     >
-      {children}
+      <PageGate role={ctx.role} isSystemAdmin={ctx.isSystemAdmin} home={`/app/${ctx.companySlug}/dashboard`}>{children}</PageGate>
     </WorkspaceShell>
   );
 }

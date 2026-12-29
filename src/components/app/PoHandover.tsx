@@ -22,19 +22,45 @@ function nextStep(item: any): Step {
 
 const doneCount: Record<Step, number> = { work_order: 1, schedule_visit: 2, record_visit: 2, project: 3 };
 
-function initialForm(step: Step, item: any): Record<string, any> {
+const DEFAULT_WO_TERMS = `1. This Internal Work Order is issued for execution as per the approved scope of works and reference drawings.
+2. All works shall comply with STARFAB quality, safety (HSE) and workmanship standards.
+3. Any variation/additional work beyond the listed scope requires written approval before execution.
+4. Materials shall be used as per approved specifications; any substitution needs prior approval.
+5. Work duration and completion dates are to be strictly adhered to unless revised in writing.
+6. Site handover, access and permits to be coordinated with the client / main contractor.
+7. The assigned team shall maintain daily progress records and report to the project in-charge.`;
+
+const ENGINEER_KEYS = ["projectEngineerId", "siteEngineerId", "technicalEngineerId"] as const;
+
+const engineersOf = (wo: any) => Object.fromEntries(ENGINEER_KEYS.map((key) => [key, wo[key] || ""]));
+
+function initialForm(step: Step, item: any, employees: { id: string; fullName: string }[]): Record<string, any> {
   const today = new Date().toISOString().slice(0, 10);
   const wo = item.workOrder;
   if (step === "work_order") {
     return {
+      clientName: item.companyName || "",
+      projectDetails: item.projectName || item.enquiry?.projectTitle || item.subject || "",
+      clientPoNumber: item.clientPoNumber || "",
+      clientPoUrl: item.clientPoUrl || "",
+      poDate: item.clientPoDate ? String(item.clientPoDate).slice(0, 10) : today,
+      engineerName: "",
+      assignedTo: "",
       scopeOfWorks: item.scopeIncludes || item.enquiry?.scopeOfWorks || "",
       exclusions: item.scopeExcludes || "",
       siteLocation: item.enquiry?.address || item.enquiry?.location || "",
       paymentTerm: item.paymentTerms || "",
       commenceDate: today,
+      completionDate: "",
+      terms: item.termsConditions || DEFAULT_WO_TERMS,
+      termsFileUrl: "",
+      workLines: [{ description: item.subject || item.projectName || "", qty: "1", uom: "LOT", duration: "", completionDate: "" }],
     };
   }
-  if (step === "schedule_visit") return { scheduledAt: today, visitorName: wo.assignedTo || "" };
+  if (step === "schedule_visit") {
+    const lead = employees.find((p) => (wo.projectEngineerId ? p.id === wo.projectEngineerId : p.fullName === wo.engineerName));
+    return { ...engineersOf(wo), projectEngineerId: lead?.id || "", scheduledAt: today, visitorName: lead?.fullName || wo.assignedTo || "" };
+  }
   if (step === "record_visit") return { visitedAt: today, readyToStart: "" };
   return {
     name: item.projectName || item.enquiry?.projectTitle || item.subject || `${item.companyName}, ${item.quoteNo}`,
@@ -42,15 +68,24 @@ function initialForm(step: Step, item: any): Record<string, any> {
     siteLocation: wo.siteLocation || "",
     startDate: wo.commenceDate ? formatDate(wo.commenceDate) : today,
     dueDate: wo.completionDate ? formatDate(wo.completionDate) : "",
+    ...engineersOf(wo),
   };
 }
 
 const TITLES: Record<Step, string> = {
-  work_order: "Create first work order",
-  schedule_visit: "Schedule site visit",
+  work_order: "Start Work Order",
+  schedule_visit: "Assign engineers and plan the visit",
   record_visit: "Record site visit",
   project: "Create project",
 };
+
+/** Which engineers get an email about their new work, and who can't because no address is saved. */
+function emailNote(res: { emailed?: number; noAddress?: string[] }): string {
+  return [
+    res.emailed ? `${res.emailed} ${res.emailed === 1 ? "engineer gets" : "engineers get"} an email.` : "",
+    res.noAddress?.length ? `No email address is saved for ${res.noAddress.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
 
 export function PoHandover({
   items,
@@ -82,13 +117,75 @@ export function PoHandover({
 
   const set = (key: string) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
+  const handlePointEnter = (key: string) => (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    const el = e.currentTarget;
+    const val = el.value;
+    const start = el.selectionStart ?? val.length;
+    const end = el.selectionEnd ?? val.length;
+    const before = val.slice(0, start);
+    const after = val.slice(end);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const currentLine = before.slice(lineStart);
+
+    const numMatch = currentLine.match(/^(\s*)(\d+)\.\s*(.*)$/);
+    const bulletMatch = currentLine.match(/^(\s*[-*•])\s*(.*)$/);
+
+    e.preventDefault();
+
+    let nextValue = val;
+    let nextCursor = start;
+
+    if (numMatch) {
+      const [, indent, numStr, rest] = numMatch;
+      if (!rest.trim()) {
+        nextValue = val.slice(0, lineStart) + after;
+        nextCursor = lineStart;
+      } else {
+        const insert = `\n${indent}${Number(numStr) + 1}. `;
+        nextValue = before + insert + after;
+        nextCursor = before.length + insert.length;
+      }
+    } else if (bulletMatch) {
+      const [, bullet, rest] = bulletMatch;
+      if (!rest.trim()) {
+        nextValue = val.slice(0, lineStart) + after;
+        nextCursor = lineStart;
+      } else {
+        const insert = `\n${bullet} `;
+        nextValue = before + insert + after;
+        nextCursor = before.length + insert.length;
+      }
+    } else if (currentLine.trim()) {
+      const needsFirstNum = lineStart === 0 && !/^\s*\d+\.\s/.test(currentLine);
+      const prefix = needsFirstNum ? "1. " : "";
+      const numberedBefore = before.slice(0, lineStart) + prefix + currentLine;
+      const existingNums = numberedBefore.match(/^\s*\d+\./gm) || [];
+      const nextNum = existingNums.length + 1;
+      const insert = `\n${nextNum}. `;
+      nextValue = numberedBefore + insert + after;
+      nextCursor = numberedBefore.length + insert.length;
+    } else {
+      const existingNums = before.match(/^\s*\d+\./gm) || [];
+      const nextNum = existingNums.length + 1;
+      const insert = `${nextNum}. `;
+      nextValue = before + insert + after;
+      nextCursor = before.length + insert.length;
+    }
+
+    setForm((f) => ({ ...f, [key]: nextValue }));
+    requestAnimationFrame(() => {
+      el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
   function open(item: any, step = nextStep(item)) {
-    setForm(initialForm(step, item));
+    setForm(initialForm(step, item, employees));
     setError("");
     setActive({ step, item });
   }
 
-  const allowed = (step: Step) => (step === "record_visit" ? canEdit : step === "project" ? canCreateProject : canCreate);
+  const allowed = (step: Step) => (step === "record_visit" ? canEdit : step === "work_order" ? canCreate : canCreateProject);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -96,7 +193,15 @@ export function PoHandover({
     const { step, item } = active;
     const wo = item.workOrder;
     const requests: Record<Step, [string, Record<string, any>]> = {
-      work_order: ["POST", { entity: "po_work_order", quotationId: item.id, ...form }],
+      work_order: [
+        "POST",
+        {
+          entity: "po_work_order",
+          quotationId: item.id,
+          ...form,
+          workLines: Array.isArray(form.workLines) ? JSON.stringify(form.workLines) : form.workLines,
+        },
+      ],
       schedule_visit: ["POST", { entity: "site_visit", workOrderId: wo?.id, ...form }],
       record_visit: ["PATCH", { entity: "site_visit_complete", id: wo?.siteVisits[0]?.id, ...form, readyToStart: form.readyToStart === "yes" }],
       project: ["POST", { entity: "project_from_work_order", workOrderId: wo?.id, ...form }],
@@ -109,7 +214,7 @@ export function PoHandover({
       const fresh = await reload();
       if (step === "project") {
         setActive(null);
-        onDone(`${res.projectCode} created and the three engineers are assigned.`);
+        onDone([`${res.projectCode} created. Next, check that it is ready to schedule.`, emailNote(res)].filter(Boolean).join(" "));
         return;
       }
       // Go straight to the next step, except after scheduling: the visit has to happen first.
@@ -117,6 +222,7 @@ export function PoHandover({
       const upcoming = updated && nextStep(updated);
       if (updated && upcoming && step !== "schedule_visit" && allowed(upcoming)) open(updated, upcoming);
       else setActive(null);
+      if (step === "schedule_visit") onDone([`${res.visitNo} is scheduled.`, emailNote(res)].filter(Boolean).join(" "));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save. Try again.");
     } finally {
@@ -125,7 +231,7 @@ export function PoHandover({
   }
 
   if (items.length === 0) {
-    return <EmptyState title="No purchase orders waiting" description="When a client PO is marked received in CRM & Sales, it appears here to start its first work order." />;
+    return <EmptyState title="No purchase orders waiting" description="When a client PO is recorded and verified in CRM & Sales, it appears here to start its first work order." />;
   }
 
   const step = active?.step;
@@ -188,27 +294,90 @@ export function PoHandover({
         })}
       </div>
 
-      <Modal open={Boolean(active)} onClose={() => setActive(null)} title={step ? `${TITLES[step]}: ${item.companyName}` : ""}>
+      <Modal open={Boolean(active)} onClose={() => setActive(null)} title={step ? `${TITLES[step]}: ${item.companyName}` : ""} maxWidth={step === "work_order" ? "max-w-4xl" : "max-w-2xl"}>
         {active && (
           <form className="space-y-3" onSubmit={submit}>
             {step === "work_order" && (
-              <>
-                <Field label="Scope of works" required><Textarea required rows={4} value={form.scopeOfWorks} onChange={set("scopeOfWorks")} /></Field>
-                <Field label="Exclusions"><Textarea rows={2} value={form.exclusions} onChange={set("exclusions")} /></Field>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Assigned to"><Input list="handover-people" value={form.assignedTo || ""} onChange={set("assignedTo")} /></Field>
-                  <Field label="Site"><Input value={form.siteLocation} onChange={set("siteLocation")} /></Field>
-                  <Field label="Start date"><Input type="date" value={form.commenceDate || ""} onChange={set("commenceDate")} /></Field>
-                  <Field label="Completion date"><Input type="date" min={form.commenceDate} value={form.completionDate || ""} onChange={set("completionDate")} /></Field>
+              <div className="space-y-4">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-brand-700">Project &amp; Order Details</div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="Assigned To (free text)"><Input list="handover-people" value={form.assignedTo || ""} onChange={set("assignedTo")} placeholder="Supervisor / team" /></Field>
+                  <Field label="Project Engineer">
+                    <Select value={form.engineerName || ""} onChange={set("engineerName")}>
+                      <option value="">— Select Engineer —</option>
+                      {employees.map((emp) => <option key={emp.id} value={emp.fullName}>{emp.fullName}{emp.designation ? ` (${emp.designation})` : ""}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label="Client PO Document"><Input value={form.clientPoUrl || ""} onChange={set("clientPoUrl")} placeholder="PO file / URL" /></Field>
                 </div>
-                <Field label="Payment terms"><Input value={form.paymentTerm} onChange={set("paymentTerm")} /></Field>
-              </>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <Field label="Client PO Number"><Input value={form.clientPoNumber || ""} onChange={set("clientPoNumber")} /></Field>
+                  <Field label="PO Date"><Input type="date" value={form.poDate || ""} onChange={set("poDate")} /></Field>
+                  <Field label="Work Commence Date"><Input type="date" value={form.commenceDate || ""} onChange={set("commenceDate")} /></Field>
+                  <Field label="Completion Date"><Input type="date" min={form.commenceDate} value={form.completionDate || ""} onChange={set("completionDate")} /></Field>
+                </div>
+
+                <div className="text-[11px] font-bold uppercase tracking-wide text-brand-700">Client &amp; Site</div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Client Details (M/S.)"><Textarea rows={3} value={form.clientName || ""} onChange={set("clientName")} /></Field>
+                  <div className="space-y-2">
+                    <Field label="Project Details"><Input value={form.projectDetails || ""} onChange={set("projectDetails")} /></Field>
+                    <Field label="Site Location"><Input value={form.siteLocation || ""} onChange={set("siteLocation")} /></Field>
+                    <Field label="Payment Term"><Input value={form.paymentTerm || ""} onChange={set("paymentTerm")} /></Field>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-brand-700">Description of Works (No Rates — Internal Order)</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setForm((f) => ({ ...f, workLines: [...(f.workLines || []), { description: "", qty: "1", uom: "LOT", duration: "", completionDate: "" }] }))}
+                    >
+                      + Add Row
+                    </Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(form.workLines || []).map((ln: any, idx: number) => (
+                      <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                        <span className="col-span-1 text-center text-xs font-mono text-slate-500">{idx + 1}</span>
+                        <Input className="col-span-4" placeholder="Description of Works" value={ln.description || ""} onChange={(e) => { const next = [...(form.workLines || [])]; next[idx] = { ...ln, description: e.target.value }; setForm((f) => ({ ...f, workLines: next })); }} />
+                        <Input className="col-span-1" placeholder="Qty" value={ln.qty || ""} onChange={(e) => { const next = [...(form.workLines || [])]; next[idx] = { ...ln, qty: e.target.value }; setForm((f) => ({ ...f, workLines: next })); }} />
+                        <Input className="col-span-2" placeholder="UOM" value={ln.uom || ""} onChange={(e) => { const next = [...(form.workLines || [])]; next[idx] = { ...ln, uom: e.target.value }; setForm((f) => ({ ...f, workLines: next })); }} />
+                        <Input className="col-span-2" placeholder="Duration" value={ln.duration || ""} onChange={(e) => { const next = [...(form.workLines || [])]; next[idx] = { ...ln, duration: e.target.value }; setForm((f) => ({ ...f, workLines: next })); }} />
+                        <Input className="col-span-2" type="date" value={ln.completionDate || ""} onChange={(e) => { const next = [...(form.workLines || [])]; next[idx] = { ...ln, completionDate: e.target.value }; setForm((f) => ({ ...f, workLines: next })); }} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-bold uppercase tracking-wide text-brand-700">Scope, Exclusions &amp; Terms</div>
+                <Field label="Scope of Works" required><Textarea required rows={3} value={form.scopeOfWorks || ""} onChange={set("scopeOfWorks")} onKeyDown={handlePointEnter("scopeOfWorks")} placeholder="Press Enter to auto-number point by point (1. 2. 3...)" /></Field>
+                <Field label="Work Exclusions"><Textarea rows={2} value={form.exclusions || ""} onChange={set("exclusions")} onKeyDown={handlePointEnter("exclusions")} placeholder="Press Enter to auto-number point by point (1. 2. 3...)" /></Field>
+                <Field label="Terms and Conditions"><Textarea rows={4} value={form.terms || ""} onChange={set("terms")} onKeyDown={handlePointEnter("terms")} /></Field>
+                <Field label="Client Terms &amp; Conditions Attachment (Optional)"><Input value={form.termsFileUrl || ""} onChange={set("termsFileUrl")} placeholder="Attachment filename or URL" /></Field>
+              </div>
             )}
             {step === "schedule_visit" && (
               <>
                 {item.workOrder.siteVisits[0]?.readyToStart === false && (
                   <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Last visit: site not ready. {item.workOrder.siteVisits[0].findings}</p>
                 )}
+                {employees.length === 0 ? <NoEmployees base={base} /> : (
+                  <EngineerFields
+                    form={form}
+                    employees={employees}
+                    onChange={(key, value) => {
+                      // The project engineer makes the visit, unless somebody else was typed in.
+                      const name = (id: string) => employees.find((p) => p.id === id)?.fullName || "";
+                      setForm((f) => ({ ...f, [key]: value, ...(key === "projectEngineerId" && (!f.visitorName || f.visitorName === name(f.projectEngineerId)) ? { visitorName: name(value) } : {}) }));
+                    }}
+                    required
+                  />
+                )}
+                <p className="text-sm text-stone-600 dark:text-zinc-400">When you save, the engineers get the work order, site report and drawings without prices. The Accountant gets everything.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Who will visit" required><Input required minLength={2} list="handover-people" value={form.visitorName} onChange={set("visitorName")} /></Field>
                   <Field label="Visit date" required><Input required type="date" value={form.scheduledAt} onChange={set("scheduledAt")} /></Field>
@@ -248,11 +417,7 @@ export function PoHandover({
                   <Field label="Start date"><Input type="date" value={form.startDate} onChange={set("startDate")} /></Field>
                   <Field label="Due date"><Input type="date" min={form.startDate} value={form.dueDate} onChange={set("dueDate")} /></Field>
                 </div>
-                {employees.length === 0 ? (
-                  <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
-                    Add your engineers in <Link href={`${base}/workforce`} className="font-bold underline">Workforce</Link> first, then assign them here.
-                  </p>
-                ) : (
+                {employees.length === 0 ? <NoEmployees base={base} /> : (
                   <EngineerFields form={form} employees={employees} onChange={(key, value) => setForm((f) => ({ ...f, [key]: value }))} required />
                 )}
               </>
@@ -269,6 +434,12 @@ export function PoHandover({
     </>
   );
 }
+
+const NoEmployees = ({ base }: { base: string }) => (
+  <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+    Add your engineers in <Link href={`${base}/workforce`} className="font-bold underline">Workforce</Link> first, then assign them here.
+  </p>
+);
 
 export function EngineerFields({
   form,

@@ -23,7 +23,9 @@ enum Role {
   ENGINEER
   ESTIMATOR
   PROJECT_MANAGER
+  PROJECT_ENGINEER
   ACCOUNTANT
+  HR
   VIEWER
 }
 
@@ -71,16 +73,24 @@ model Company {
   clients               Client[]
   leads                 Lead[]
   mailConfigs           MailIntegrationConfig[]
+  emailAccount          EmailAccount?
+  emailMessages         EmailMessage[]
   enquiries             Enquiry[]
   activities            Activity[]
   inspections           SiteInspection[]
   estimations           Estimation[]
   boqs                  Boq[]
   bors                  Bor[]
+  borSupplierOffers     BorSupplierOffer[]
   estimationVendorQuotes EstimationVendorQuote[]
   supplierRfqLinks      SupplierRfqLink[]
   quotations            Quotation[]
   projects              Project[]
+  projectSchedules       ProjectSchedule[]
+  manpowerRequests       ManpowerRequest[]
+  billingStages       BillingStage[]
+  budgetRequests      BudgetRequest[]
+  dailyReports           DailyReport[]
   workOrders            WorkOrder[]
   drawings              Drawing[]
   tasks                 Task[]
@@ -109,6 +119,8 @@ model Company {
   siteVisits            SiteVisit[]
   dealPortfolios        DealPortfolio[]
   portfolioSync         PortfolioSyncState?
+  alertReads            AlertRead[]
+  deletedRecords DeletedRecord[]
 }
 
 model Branch {
@@ -161,6 +173,7 @@ model User {
   auditLogs           AuditLog[]
   approvalHistories   ApprovalHistory[]
   workflowTransitions WorkflowTransitionLog[]
+  alertReads          AlertRead[]
 }
 
 model Membership {
@@ -390,6 +403,50 @@ model MailIntegrationConfig {
   @@unique([companyId])
 }
 
+/// The company address that emails are sent from. Incoming leads use MailIntegrationConfig instead.
+model EmailAccount {
+  id            String    @id @default(cuid())
+  companyId     String    @unique
+  fromName      String
+  address       String
+  host          String
+  port          Int       @default(465)
+  username      String
+  secret        String // the password, encrypted
+  verifiedAt    DateTime? // the last time the mail server accepted these details
+  updatedByName String
+  updatedAt     DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+}
+
+/// Every email the CRM sent or tried to send, with the exact text.
+model EmailMessage {
+  id            String    @id @default(cuid())
+  companyId     String
+  branchId      String? // empty for invoices and receipts, which belong to the whole company
+  kind          String // quotation | invoice | receipt | assignment
+  entityId      String
+  reference     String
+  toAddress     String
+  ccAddress     String?
+  subject       String
+  message       String
+  html          String
+  attachments   Json      @default("[]") // [{ name, url }]
+  status        String    @default("SENDING") // WAITING | SENDING | SENT | FAILED
+  error         String?
+  createdById   String?
+  createdByName String
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@index([companyId, kind, entityId])
+}
+
 model Lead {
   id              String    @id @default(cuid())
   companyId       String
@@ -414,6 +471,8 @@ model Lead {
   holdReason      String?
   closeReason     String?
   missingFields   String?
+  assignedTo      String?
+  assignedUserId  String?
   enquiryId       String?   @unique
   receivedAt      DateTime  @default(now())
   reviewedBy      String?
@@ -421,8 +480,9 @@ model Lead {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  enquiry Enquiry? @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enquiry    Enquiry?   @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  activities Activity[]
 
   @@unique([companyId, leadNo])
   @@unique([companyId, messageId])
@@ -543,13 +603,28 @@ model EnquiryClarification {
   @@index([enquiryId, status])
 }
 
+/// Alerts are worked out from the records. Only which ones a person has read is stored.
+model AlertRead {
+  id        String   @id @default(cuid())
+  companyId String
+  userId    String
+  key       String
+  readAt    DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, userId, key])
+}
+
 model Activity {
   id             String    @id @default(cuid())
   companyId      String
   clientId       String?
+  leadId         String?
   enquiryId      String?
   quotationId    String?
-  stage          String    @default("ENQUIRY") // ENQUIRY | INSPECTION | REPORT_CREATION | BOR | ESTIMATION | QUOTATION | PO
+  stage          String    @default("ENQUIRY") // LEAD | ENQUIRY | QUOTATION (older rows can hold other stages)
   kind           String    @default("FOLLOW_UP") // FOLLOW_UP | REMINDER | CALLBACK | AMC
   title          String
   notes          String?
@@ -562,12 +637,14 @@ model Activity {
 
   company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   client    Client?       @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  lead      Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
   enquiry   Enquiry?      @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
   quotation Quotation?    @relation(fields: [quotationId], references: [id], onDelete: SetNull)
   logs      FollowUpLog[]
 
   @@index([companyId, status, dueDate])
   @@index([companyId, stage])
+  @@index([leadId])
 }
 
 model FollowUpLog {
@@ -775,15 +852,35 @@ model Bor {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  branch      Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  enquiry     Enquiry?     @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
-  lines       BorLine[]
-  estimations Estimation[]
+  company        Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch         Branch?            @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  enquiry        Enquiry?           @relation(fields: [enquiryId], references: [id], onDelete: SetNull)
+  lines          BorLine[]
+  supplierOffers BorSupplierOffer[]
+  estimations    Estimation[]
 
   @@unique([companyId, borNo])
   @@index([companyId, status])
   @@index([companyId, branchId])
+}
+
+model BorSupplierOffer {
+  id               String    @id @default(cuid())
+  companyId        String
+  borId            String
+  vendorId         String?
+  vendorName       String
+  quoteValue       Decimal   @default(0) @db.Decimal(14, 2)
+  validUntil       DateTime?
+  quotationDocName String?
+  quotationDocUrl  String?
+  notes            String?
+  createdAt        DateTime  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  bor     Bor     @relation(fields: [borId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, borId])
 }
 
 model BorLine {
@@ -880,7 +977,7 @@ model Quotation {
   approvedAt      DateTime?
   rejectionReason String?
   clientStage     String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
-  poStatus        String    @default("NONE")  // NONE | AWAITING_PO | RECEIVED | REVISED
+  poStatus        String    @default("NONE")  // NONE | AWAITING_PO | TO_VERIFY | RECEIVED | REVISED
   poRemarks       String?
   clientPoNumber      String?
   clientPoDate        DateTime?
@@ -917,7 +1014,7 @@ model ApprovalHistory {
   id              String   @id @default(cuid())
   companyId       String
   branchId        String?
-  entityType      String   // ESTIMATION | QUOTATION | ENQUIRY
+  entityType      String // ESTIMATION | QUOTATION | CLIENT_PO | ENQUIRY | SCHEDULE
   entityId        String
   revision        Int      @default(1)
   stage           String   // MANAGER | GENERAL_MANAGER | QUOTATION_APPROVAL
@@ -1062,6 +1159,8 @@ model Project {
   projectEngineerId   String?
   siteEngineerId      String?
   technicalEngineerId String?
+  readinessConfirmedAt DateTime? // people, materials and timing were all confirmed
+  readinessConfirmedBy String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -1074,6 +1173,12 @@ model Project {
   quotation      Quotation?            @relation(fields: [quotationId], references: [id], onDelete: SetNull)
   boqs           Boq[]
   scheduleItems  ProjectScheduleItem[]
+  schedules         ProjectSchedule[]
+  finishedActivities FinishedActivity[]
+  manpowerRequests   ManpowerRequest[]
+  dailyReports       DailyReport[]
+  billingStages      BillingStage[]
+  budgetRequests     BudgetRequest[]
   workOrders     WorkOrder[]
   drawings       Drawing[]
   tasks          Task[]
@@ -1093,6 +1198,7 @@ model Project {
 model ProjectScheduleItem {
   id                 String    @id @default(cuid())
   projectId          String
+  scheduleId         String? // the schedule version this activity belongs to
   phase              String
   activityCode       String?
   activityName       String
@@ -1103,7 +1209,114 @@ model ProjectScheduleItem {
   status             String    @default("PENDING") // PENDING | IN_PROGRESS | DONE
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  schedule ProjectSchedule? @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@index([scheduleId])
 }
+
+/// One version of a project's activity dates: S1, then S2, S3 for each approved change. Older versions are kept.
+model ProjectSchedule {
+  id             String    @id @default(cuid())
+  companyId      String
+  projectId      String
+  version        Int
+  status         String    @default("DRAFT") // DRAFT | PENDING_REVIEW | PENDING_APPROVAL | APPROVED | ACTIVE | SENT_BACK | SUPERSEDED
+  reason         String? // why the dates change, from S2 on
+  documentName   String?
+  documentUrl    String?
+  preparedById   String?
+  preparedByName String
+  submittedAt    DateTime?
+  approvedByName String?
+  approvedAt     DateTime?
+  acceptedByName String?
+  activeAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  company Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  items   ProjectScheduleItem[]
+
+  @@unique([projectId, version])
+  @@index([companyId, status])
+}
+/// An activity that is done, with the day it really finished. The code is the same in every schedule version.
+model FinishedActivity {
+  id             String   @id @default(cuid())
+  projectId      String
+  activityCode   String
+  finishedOn     DateTime
+  recordedByName String
+  createdAt      DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, activityCode])
+}
+
+/// People a project engineer asks for. HR confirms them or asks for a change.
+model ManpowerRequest {
+  id              String    @id @default(cuid())
+  companyId       String
+  projectId       String
+  status          String    @default("PENDING") // PENDING | CONFIRMED | SENT_BACK
+  note            String?
+  requestedById   String?
+  requestedByName String
+  requestedAt     DateTime  @default(now())
+  decidedByName   String?
+  decidedAt       DateTime?
+  answer          String? // what HR wants changed
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  company Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  people  ManpowerPerson[]
+
+  @@index([companyId, status])
+  @@index([projectId])
+}
+
+/// One person on a request, with their own days, so somebody can leave a project early.
+model ManpowerPerson {
+  id         String   @id @default(cuid())
+  requestId  String
+  employeeId String
+  startDate  DateTime
+  finishDate DateTime
+
+  request  ManpowerRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, employeeId])
+  @@index([employeeId])
+}
+
+/// What happened on site on one day. Its attendance is stored with all other attendance.
+model DailyReport {
+  id              String   @id @default(cuid())
+  companyId       String
+  projectId       String
+  reportDate      DateTime
+  workDone        String
+  problems        String?
+  activities      Json     @default("[]") // [{ code, name, progressPct }]
+  files           Json     @default("[]") // [{ name, url, kind }], kind is photo, video, voice or document
+  submittedById   String?
+  submittedByName String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project     Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  attendances Attendance[]
+
+  @@unique([projectId, reportDate])
+  @@index([companyId, reportDate])
+}
+
 
 model WorkOrder {
   id             String    @id @default(cuid())
@@ -1114,7 +1327,14 @@ model WorkOrder {
   quotationId    String? // the received client PO this work order started from
   clientName     String?
   assignedTo     String?
+  engineerName   String?
+  projectEngineerId   String?
+  siteEngineerId      String?
+  technicalEngineerId String?
+  handedOverAt        DateTime? // engineers assigned and documents shared
+  projectDetails String?
   clientPoNumber String?
+  clientPoUrl    String?
   poDate         DateTime?
   commenceDate   DateTime?
   completionDate DateTime?
@@ -1123,6 +1343,8 @@ model WorkOrder {
   scopeOfWorks   String?
   exclusions     String?
   terms          String?
+  termsFileUrl   String?
+  workLines      String?   // JSON array of { description, qty, uom, duration, completionDate }
   status         String    @default("OPEN") // OPEN | IN_PROGRESS | COMPLETED | CANCELLED
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -1132,6 +1354,9 @@ model WorkOrder {
   project    Project?    @relation(fields: [projectId], references: [id], onDelete: Cascade)
   quotation  Quotation?  @relation(fields: [quotationId], references: [id], onDelete: SetNull)
   siteVisits SiteVisit[]
+  projectEngineer   Employee?   @relation("OrderProjectEngineer", fields: [projectEngineerId], references: [id], onDelete: SetNull)
+  siteEngineer      Employee?   @relation("OrderSiteEngineer", fields: [siteEngineerId], references: [id], onDelete: SetNull)
+  technicalEngineer Employee?   @relation("OrderTechnicalEngineer", fields: [technicalEngineerId], references: [id], onDelete: SetNull)
 
   @@unique([companyId, iwoNo])
   @@index([companyId, status])
@@ -1191,6 +1416,9 @@ model Task {
   title        String
   description  String?
   assignedTo   String?
+  assignedUserId String? // the login it is for; older tasks have only a name
+  createdById    String?
+  createdByName  String?
   priority     String    @default("MEDIUM") // LOW | MEDIUM | HIGH
   status       String    @default("TODO")   // TODO | IN_PROGRESS | REVIEW | DONE
   dueDate      DateTime?
@@ -1429,6 +1657,7 @@ model Invoice {
   project  Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
   lines    InvoiceLine[]
   payments Payment[]
+  billingStage BillingStage?
 
   @@unique([companyId, invoiceNo])
   @@index([companyId, status])
@@ -1494,6 +1723,7 @@ model Cheque {
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   client  Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  expense Expense?
 
   @@index([companyId, direction, status])
 }
@@ -1513,15 +1743,63 @@ model Expense {
   totalAmount     Decimal  @default(0) @db.Decimal(14, 2)
   particulars     String?
   createdByName   String?
+  category        String?  // PURCHASE | LABOUR | OVERHEAD | MISC, the part of the project's estimation it belongs to
+  billName        String?
+  billUrl         String?
+  chequeId        String?  @unique // a post-dated cheque pays it: the cost counts now, the account when the cheque clears
   createdAt       DateTime @default(now())
 
   company Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   header  ExpenseHeader     @relation(fields: [expenseHeaderId], references: [id], onDelete: Restrict)
   project Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
   account FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  cheque  Cheque?           @relation(fields: [chequeId], references: [id], onDelete: SetNull)
 
   @@unique([companyId, expenseNo])
   @@index([companyId, expenseDate])
+}
+
+/// One part of the contract value, invoiced when its moment comes: before work, after an activity, or at the end.
+model BillingStage {
+  id           String  @id @default(cuid())
+  companyId    String
+  projectId    String
+  position     Int
+  label        String
+  percent      Decimal @db.Decimal(5, 2)
+  trigger      String // BEFORE_START | ACTIVITY | COMPLETION
+  activityCode String? // the schedule activity, the same code in every version
+  invoiceId    String? @unique
+
+  company Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  invoice Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+
+  @@unique([projectId, position])
+  @@index([companyId])
+}
+
+/// More money for one cost category, asked for when an entry would go over the budget. Approved requests raise it.
+model BudgetRequest {
+  id              String    @id @default(cuid())
+  companyId       String
+  projectId       String
+  category        String // PURCHASE | LABOUR | OVERHEAD | MISC
+  amount          Decimal   @db.Decimal(14, 2)
+  reason          String
+  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  requestedById   String?
+  requestedByName String
+  requestedAt     DateTime  @default(now())
+  decidedByName   String?
+  decidedAt       DateTime?
+  answer          String?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status])
+  @@index([projectId])
 }
 
 // ============================================================================
@@ -1563,10 +1841,14 @@ model Employee {
   leaveRequests     LeaveRequest[]
   payrollLines      PayrollLine[]
   assignments       ProjectAssignment[]
+  manpower          ManpowerPerson[]
   driverAssignments DriverAssignment[]
   projectEngineerOn   Project[] @relation("ProjectEngineer")
   siteEngineerOn      Project[] @relation("SiteEngineer")
   technicalEngineerOn Project[] @relation("TechnicalEngineer")
+  orderProjectEngineerOn   WorkOrder[]         @relation("OrderProjectEngineer")
+  orderSiteEngineerOn      WorkOrder[]         @relation("OrderSiteEngineer")
+  orderTechnicalEngineerOn WorkOrder[]         @relation("OrderTechnicalEngineer")
 
   @@unique([companyId, empCode])
   @@index([companyId, isActive])
@@ -1589,13 +1871,17 @@ model Attendance {
   hourlyRate    Decimal  @default(0) @db.Decimal(10, 2)
   labourCost    Decimal  @default(0) @db.Decimal(14, 2)
   description   String?
+  dailyReportId String?  // written by this site report; cleared once HR corrects the entry
   createdAt     DateTime @default(now())
 
   company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   project  Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
+  dailyReport DailyReport? @relation(fields: [dailyReportId], references: [id], onDelete: SetNull)
+
   @@index([companyId, workDate])
+  @@index([dailyReportId])
 }
 
 model LeaveRequest {
@@ -1722,4 +2008,25 @@ model PoApprovalLevel {
 
   @@unique([companyId, levelNumber])
   @@index([companyId])
+}
+
+/// Deleted records with everything they took with them, so that each can be put back as it was.
+model DeletedRecord {
+  id             String    @id @default(cuid())
+  companyId      String
+  branchId       String?
+  model          String    // Lead | Enquiry | Quotation | Project | Expense | ...
+  recordId       String
+  label          String
+  extraRows      Int       @default(0) // how many linked rows went with it
+  copy           Json
+  deletedById    String?
+  deletedByName  String
+  deletedAt      DateTime  @default(now())
+  restoredAt     DateTime?
+  restoredByName String?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, restoredAt, deletedAt])
 }

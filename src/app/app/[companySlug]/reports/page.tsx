@@ -46,7 +46,7 @@ export default function ReportsPage() {
         actions={
           <>
             <Button variant="secondary" size="sm" onClick={() => window.print()}><Printer className="h-3.5 w-3.5" /> Print</Button>
-            <Button variant="secondary" size="sm" onClick={exportCurrent}><Download className="h-3.5 w-3.5" /> Export CSV</Button>
+            {(tab !== "variance" || data.access.prices) && <Button variant="secondary" size="sm" onClick={exportCurrent}><Download className="h-3.5 w-3.5" /> Export CSV</Button>}
           </>
         }
       />
@@ -64,7 +64,7 @@ export default function ReportsPage() {
         active={tab}
         onChange={(id) => setTab(id as TabId)}
         tabs={[
-          { id: "variance", label: "Cost Variance" },
+          ...(data.access.costs ? [{ id: "variance", label: "Cost Variance" }] : []),
           ...(data.access.finance ? [{ id: "sales_vat", label: "Sales VAT" }] : []),
           ...(data.access.finance ? [{ id: "purchase_vat", label: "Purchase VAT" }] : []),
           ...(data.access.finance ? [{ id: "client_soa", label: "Client SOA" }] : []),
@@ -76,7 +76,9 @@ export default function ReportsPage() {
       />
 
       <Card className="p-4 overflow-x-auto">
-        {tab === "variance" && (
+        {tab === "variance" && !data.access.prices && <p className="text-xs text-slate-500">Cost reports show prices, which your role does not include.</p>}
+        {tab === "variance" && data.access.prices && <p className="mb-2 text-xs text-slate-500">All amounts are without VAT, the same as in Money, Budget &amp; Profit.</p>}
+        {tab === "variance" && data.access.prices && (
           <table className="w-full text-left text-xs">
             <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3">Project</th><th className="py-2 pr-3">Client</th><th className="py-2 pr-3">Quoted</th><th className="py-2 pr-3">Budget</th><th className="py-2 pr-3">Actual</th><th className="py-2 pr-3">Variance</th><th className="py-2">Margin %</th></tr></thead>
             <tbody className="divide-y divide-slate-100">

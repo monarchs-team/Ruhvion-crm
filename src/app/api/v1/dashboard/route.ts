@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, requireTenant } from "@/lib/auth";
 import { handleApiError, num } from "@/lib/api";
-import { canViewAuditTrail, canViewFinance } from "@/lib/permissions";
+import { auditInBranch, byProject, chequesInBranch, followUpsInBranch, paymentsInBranch } from "@/lib/branchScope";
+import { getOwnInspections } from "@/lib/crmAccess";
+import { MONEY_INCLUDE, projectTotals } from "@/lib/projectCosts";
+import { getOwnProjectScope } from "@/lib/projectScope";
+import { visibleTasks } from "@/lib/taskAccess";
+import { listApprovals } from "@/lib/approvals";
+import { canViewAuditTrail, canPerform, canViewBank, canViewCosts, canViewFinance, canViewPrices } from "@/lib/permissions";
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "dashboard", action: "view" });
@@ -10,6 +16,11 @@ export async function GET(req: Request) {
   const { ctx } = auth;
   const { companyId } = ctx;
   const access = {
+    crm: canPerform(ctx.role, "crm", "view"),
+    workforce: canPerform(ctx.role, "workforce", "view"),
+    prices: canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess),
+    costs: canViewCosts(ctx.role, ctx.isSystemAdmin, ctx.extraAccess),
+    bank: canViewBank(ctx.role, ctx.isSystemAdmin),
     finance: canViewFinance(ctx.role, ctx.isSystemAdmin),
     audit: canViewAuditTrail(ctx.role, ctx.isSystemAdmin),
   };
@@ -17,10 +28,11 @@ export async function GET(req: Request) {
   if ("error" in bf) return bf.error;
 
   try {
+    const own = await getOwnProjectScope(ctx);
+    const ownInspections = await getOwnInspections(ctx);
     const [
       company,
       enquiries,
-      estimations,
       quotations,
       projects,
       invoices,
@@ -35,39 +47,31 @@ export async function GET(req: Request) {
       tasks,
       activities,
       auditLogs,
-      notifications,
       cheques,
       bankCount,
       clientCount,
     ] = await Promise.all([
       prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, slug: true, currency: true, defaultTaxRate: true, trnNumber: true, logoUrl: true, onboardingDismissed: true, country: true, planTier: true } }),
-      prisma.enquiry.findMany({ where: { companyId, ...bf.where }, select: { id: true, status: true, enquiryDate: true } }),
-      prisma.estimation.findMany({ where: { companyId, ...bf.where }, select: { id: true, status: true, grandTotal: true } }),
+      prisma.enquiry.findMany({ where: { companyId, ...bf.where, ...(ownInspections ? { inspections: { some: ownInspections } } : {}) }, select: { id: true, status: true, enquiryDate: true } }),
       prisma.quotation.findMany({ where: { companyId, ...bf.where }, select: { id: true, grandTotal: true, approvalStatus: true, clientStage: true, quoteDate: true } }),
       prisma.project.findMany({
-        where: { companyId, ...bf.where },
-        include: {
-          expenses: { select: { totalAmount: true } },
-          purchaseBills: { select: { totalAmount: true } },
-          attendances: { select: { labourCost: true } },
-          stockMovements: { where: { movementType: "ISSUE_TO_PROJECT" }, select: { qty: true, unitCost: true } },
-        },
+        where: { companyId, ...bf.where, ...(own ? { AND: [own.project] } : {}) },
+        include: MONEY_INCLUDE,
         orderBy: { createdAt: "desc" },
       }),
-      prisma.invoice.findMany({ where: { companyId, status: { not: "VOID" } }, select: { id: true, grandTotal: true, paidAmount: true, status: true, dueDate: true, invoiceDate: true } }),
-      prisma.payment.findMany({ where: { companyId, status: "POSTED" }, select: { id: true, paymentType: true, amount: true, paymentDate: true } }),
-      prisma.expense.findMany({ where: { companyId }, select: { id: true, totalAmount: true, expenseDate: true } }),
-      prisma.purchaseBill.findMany({ where: { companyId, status: { not: "VOID" } }, select: { id: true, totalAmount: true, paidAmount: true, status: true } }),
+      prisma.invoice.findMany({ where: { companyId, ...byProject(ctx), status: { not: "VOID" } }, select: { id: true, grandTotal: true, paidAmount: true, status: true, dueDate: true, invoiceDate: true } }),
+      prisma.payment.findMany({ where: { companyId, ...paymentsInBranch(ctx), status: "POSTED" }, select: { id: true, paymentType: true, amount: true, paymentDate: true } }),
+      prisma.expense.findMany({ where: { companyId, ...byProject(ctx) }, select: { id: true, totalAmount: true, expenseDate: true } }),
+      prisma.purchaseBill.findMany({ where: { companyId, ...byProject(ctx), status: { not: "VOID" } }, select: { id: true, totalAmount: true, paidAmount: true, status: true } }),
       prisma.financialAccount.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true, accountType: true, currentBalance: true, currency: true } }),
       prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, fullName: true, visaExpiry: true } }),
       prisma.vehicle.findMany({ where: { companyId, isActive: true }, select: { id: true, brand: true, plateNo: true, mulkiyaExpiry: true, insuranceExpiry: true, licenseExpiry: true } }),
-      prisma.attendance.findMany({ where: { companyId, workDate: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } }, select: { id: true, status: true } }),
+      prisma.attendance.findMany({ where: { companyId, ...byProject(ctx), workDate: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } }, select: { id: true, status: true } }),
       prisma.leaveRequest.findMany({ where: { companyId, status: "PENDING" }, select: { id: true } }),
-      prisma.task.findMany({ where: { companyId, status: { not: "DONE" } }, orderBy: { dueDate: "asc" }, take: 8, include: { project: { select: { projectCode: true } } } }),
-      prisma.activity.findMany({ where: { companyId, status: "OPEN" }, orderBy: { dueDate: "asc" }, take: 8, include: { client: { select: { name: true } } } }),
-      prisma.auditLog.findMany({ where: { companyId }, orderBy: { createdAt: "desc" }, take: 10, include: { user: { select: { fullName: true } } } }),
-      prisma.notification.findMany({ where: { companyId }, orderBy: { createdAt: "desc" }, take: 10 }),
-      prisma.cheque.findMany({ where: { companyId, status: "PENDING" }, select: { id: true, direction: true, amount: true, chequeDate: true, partyName: true, chequeNo: true } }),
+      prisma.task.findMany({ where: { companyId, status: { not: "DONE" }, AND: [await visibleTasks(ctx)] }, orderBy: { dueDate: "asc" }, take: 8, include: { project: { select: { projectCode: true } } } }),
+      prisma.activity.findMany({ where: { companyId, status: "OPEN", ...followUpsInBranch(ctx), ...(ownInspections ? { assignedUserId: ctx.userId } : {}) }, orderBy: { dueDate: "asc" }, take: 8, include: { client: { select: { name: true } } } }),
+      prisma.auditLog.findMany({ where: { companyId, ...auditInBranch(ctx) }, orderBy: { createdAt: "desc" }, take: 10, include: { user: { select: { fullName: true } } } }),
+      prisma.cheque.findMany({ where: { companyId, ...chequesInBranch(ctx), status: "PENDING" }, select: { id: true, direction: true, amount: true, chequeDate: true, partyName: true, chequeNo: true } }),
       prisma.financialAccount.count({ where: { companyId, accountType: "BANK", isActive: true } }),
       prisma.client.count({ where: { companyId, isActive: true } }),
     ]);
@@ -77,10 +81,7 @@ export async function GET(req: Request) {
       .filter((q) => q.clientStage !== "DECLINED")
       .reduce((sum, q) => sum + num(q.grandTotal), 0);
 
-    const pendingApprovals =
-      estimations.filter((e) => e.status === "SUBMITTED").length +
-      quotations.filter((q) => q.approvalStatus === "PENDING").length +
-      leaveRequests.length;
+    const pendingApprovals = (await listApprovals(ctx)).length;
 
     const activeProjects = projects.filter((p) => ["OPEN", "IN_PROGRESS", "ON_HOLD"].includes(p.status));
     const totalRevenueBilled = invoices.reduce((s, i) => s + num(i.grandTotal), 0);
@@ -102,11 +103,7 @@ export async function GET(req: Request) {
     }));
 
     const projectSummaries = projects.slice(0, 6).map((p) => {
-      const actualCost =
-        p.expenses.reduce((s, x) => s + num(x.totalAmount), 0) +
-        p.purchaseBills.reduce((s, x) => s + num(x.totalAmount), 0) +
-        p.attendances.reduce((s, x) => s + num(x.labourCost), 0) +
-        p.stockMovements.reduce((s, x) => s + num(x.qty) * num(x.unitCost), 0);
+      const totals = projectTotals(p);
       return {
         id: p.id,
         projectCode: p.projectCode,
@@ -115,9 +112,9 @@ export async function GET(req: Request) {
         clientName: p.clientName,
         status: p.status,
         progressPct: p.progressPct,
-        quotedValue: num(p.quotedValue),
-        boqBudget: num(p.boqBudget),
-        actualCost,
+        quotedValue: access.prices ? totals.contract : 0,
+        boqBudget: access.costs ? totals.budget : 0,
+        actualCost: access.costs ? totals.actual : 0,
       };
     });
 
@@ -130,10 +127,10 @@ export async function GET(req: Request) {
         expiringDocuments.push({ type, label, expiresAt: dt.toISOString(), daysLeft });
       }
     };
-    for (const emp of employees) {
+    for (const emp of access.workforce ? employees : []) {
       checkExpiry("Employee Visa", emp.fullName, emp.visaExpiry);
     }
-    for (const v of vehicles) {
+    for (const v of access.workforce ? vehicles : []) {
       checkExpiry("Mulkiya", `${v.brand} (${v.plateNo})`, v.mulkiyaExpiry);
       checkExpiry("Vehicle Insurance", `${v.brand} (${v.plateNo})`, v.insuranceExpiry);
       checkExpiry("Vehicle License", `${v.brand} (${v.plateNo})`, v.licenseExpiry);
@@ -179,11 +176,11 @@ export async function GET(req: Request) {
       kpis: {
         openEnquiries: openEnquiries.length,
         totalEnquiries: enquiries.length,
-        pipelineValue,
+        pipelineValue: access.prices ? pipelineValue : 0,
         pendingApprovals,
         pendingQuotesCount: pendingQuotes.length,
         oldestQuoteDays,
-        pendingQuotesValue,
+        pendingQuotesValue: access.prices ? pendingQuotesValue : 0,
         activeProjects: activeProjects.length,
         totalProjects: projects.length,
         totalRevenueBilled: access.finance ? totalRevenueBilled : 0,
@@ -192,13 +189,13 @@ export async function GET(req: Request) {
         totalCollected: access.finance ? totalCollected : 0,
         totalExpenses: access.finance ? totalExpenses : 0,
         totalPayables: access.finance ? totalPayables : 0,
-        cashAndBankBalance: access.finance ? cashAndBankBalance : 0,
+        cashAndBankBalance: access.bank ? cashAndBankBalance : 0,
       },
       monthlyEnquiriesAndWins: monthBuckets,
       expiringDocuments: expiringDocuments.slice(0, 12),
       pipelineStages,
-      projectSummaries,
-      accounts: (access.finance ? accounts : []).map((a) => ({ ...a, currentBalance: num(a.currentBalance) })),
+      projectSummaries: canPerform(ctx.role, "projects", "view") ? projectSummaries : [],
+      accounts: (access.bank ? accounts : []).map((a) => ({ ...a, currentBalance: num(a.currentBalance) })),
       workforce: {
         totalEmployees: employees.length,
         presentToday: attendances.filter((a) => a.status === "PRESENT").length,
@@ -206,10 +203,9 @@ export async function GET(req: Request) {
         expiringDocs30d,
       },
       pendingTasks: tasks,
-      pendingActivities: activities,
-      pendingCheques: (access.finance ? cheques : []).map((c) => ({ ...c, amount: num(c.amount) })),
+      pendingActivities: access.crm ? activities : [],
+      pendingCheques: (access.bank ? cheques : []).map((c) => ({ ...c, amount: num(c.amount) })),
       recentActivity: access.audit ? auditLogs : [],
-      notifications,
       onboardingSteps,
     });
   } catch (err) {

@@ -3,17 +3,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { useHashView } from "@/lib/useHashView";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
+import { canApprovePayroll, canEditEmployees } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
+import { SiteWork } from "@/components/app/SiteWork";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "employees" | "attendance" | "leaves" | "payroll" | "fleet";
+const TABS = ["employees", "attendance", "manpower", "leaves", "payroll", "fleet"] as const;
+type TabId = (typeof TABS)[number];
 
 export default function WorkforcePage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const { apiFetch } = useTenantApi(companySlug);
-  const { can } = usePermissions();
+  const { can, role } = usePermissions();
   const [tab, setTab] = useState<TabId>("employees");
   const [data, setData] = useState<any>(null);
   const [modal, setModal] = useState<string | null>(null);
@@ -22,6 +26,7 @@ export default function WorkforcePage() {
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ entity: string; id: string; title: string; desc: string; label: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [siteOf, setSiteOf] = useState<string | null>(null);
 
   const canCreate = can("workforce", "create");
   const canEdit = can("workforce", "edit");
@@ -36,6 +41,11 @@ export default function WorkforcePage() {
   useEffect(() => {
     load().catch((e) => setFeedback({ type: "error", text: e.message }));
   }, [load]);
+
+  useHashView((view, id) => {
+    setSiteOf(view === "manpower" ? id || null : null);
+    if ((TABS as readonly string[]).includes(view)) setTab(view as TabId);
+  });
 
   async function submit(entity: string, payload: Record<string, any>) {
     setFeedback(null);
@@ -128,7 +138,7 @@ export default function WorkforcePage() {
                 Bulk Attendance
               </Button>
             )}
-            {(tab === "payroll" ? canApprove : canCreate) && (
+            {tab !== "manpower" && (tab === "payroll" ? canApprove : tab === "employees" ? canCreate && canEditEmployees(role) : canCreate) && (
               <Button
                 size="sm"
                 onClick={() => {
@@ -152,6 +162,7 @@ export default function WorkforcePage() {
         tabs={[
           { id: "employees", label: "Employees", count: data.employees.length },
           { id: "attendance", label: "Attendance & Labour", count: data.attendances.length },
+          { id: "manpower", label: "Manpower & Site Reports" },
           { id: "leaves", label: "Leave Management", count: data.leaveRequests.length },
           ...(data.canViewSalaries ? [{ id: "payroll", label: "Payroll", count: data.payrollRuns.length }] : []),
           { id: "fleet", label: "Vehicles & Fleet", count: data.vehicles.length },
@@ -178,7 +189,7 @@ export default function WorkforcePage() {
                       </>}
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1">
-                          {canEdit && <Button size="sm" variant="ghost" aria-label="Edit employee" onClick={() => { setEditingId(e.id); setForm(e); setModal("employee"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
+                          {canEditEmployees(role) && <Button size="sm" variant="ghost" aria-label="Edit employee" onClick={() => { setEditingId(e.id); setForm(e); setModal("employee"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                           {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Archive employee" onClick={() => setConfirm({ entity: "employee", id: e.id, title: "Archive Employee?", desc: `Archive "${e.fullName}"? Payroll & attendance history is preserved.`, label: "Archive" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                         </div>
                       </td>
@@ -217,6 +228,19 @@ export default function WorkforcePage() {
             </table>
           )}
         </Card>
+      )}
+
+      {tab === "manpower" && (
+        <SiteWork
+          apiFetch={apiFetch}
+          openId={siteOf}
+          onOpen={(id) => {
+            setSiteOf(id);
+            if (id) window.location.hash = `manpower/${id}`;
+            else window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          }}
+          onChanged={(text) => { setFeedback({ type: "success", text }); load().catch(() => {}); }}
+        />
       )}
 
       {tab === "leaves" && (
@@ -262,7 +286,7 @@ export default function WorkforcePage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge status={pr.status} />
-                  {canApprove && pr.status === "DRAFT" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "payroll_status", id: pr.id, status: "APPROVED" }, "Payroll approved")}>Approve Run</Button>}
+                  {canApprovePayroll(role) && pr.status === "DRAFT" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "payroll_status", id: pr.id, status: "APPROVED" }, "Payroll approved")}>Approve Run</Button>}
                   {canDelete && pr.status === "DRAFT" && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete draft payroll" onClick={() => setConfirm({ entity: "payroll", id: pr.id, title: "Delete Draft Payroll?", desc: `Delete DRAFT payroll run for ${pr.month}/${pr.year}?`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                 </div>
               </div>

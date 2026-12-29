@@ -7,12 +7,25 @@ import {
   canAssignRole,
   canManageWorkspaceUsers,
   canModifyMember,
+  canPerform,
+  canViewPrices,
+  canViewUserList,
   isPlatformAdmin,
   normalizeExtraAccess,
   resolveNewMembershipBranchPolicy,
   resolveRoleChangePolicy,
 } from "@/lib/permissions";
 import { handleApiError, num } from "@/lib/api";
+
+/** A Project Engineer sees only their own projects, so the login has to say which employee they are. */
+async function checkLinkedEmployee(companyId: string, role: string, extraAccess: { linkedEmployeeId?: string | null }) {
+  const employeeId = extraAccess.linkedEmployeeId;
+  if (!employeeId) {
+    return role === "PROJECT_ENGINEER" ? "Choose the Linked Employee for this Project Engineer, so they see their own projects" : null;
+  }
+  const found = await prisma.employee.count({ where: { id: employeeId, companyId } });
+  return found ? null : "The linked employee was not found in this company";
+}
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req);
@@ -54,11 +67,13 @@ export async function GET(req: Request) {
         prisma.designation.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
       ]);
 
+    const seesUsers = canViewUserList(ctx.role, ctx.isSystemAdmin);
+    const showPrices = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
     return NextResponse.json({
       myProfile: myUser ? { ...myUser, role: ctx.role } : null,
       company: company ? { ...company, defaultTaxRate: num(company.defaultTaxRate) } : null,
       branches,
-      users: memberships.map((m) => ({
+      users: (seesUsers ? memberships : []).map((m) => ({
         membershipId: m.id,
         role: m.role,
         allBranchesAccess: m.allBranchesAccess,
@@ -68,10 +83,10 @@ export async function GET(req: Request) {
         ...m.user,
         isActive: m.isActive && m.user.isActive,
       })),
-      employees,
+      employees: seesUsers ? employees : [],
       taxCodes: taxCodes.map((t) => ({ ...t, rate: num(t.rate) })),
       sequences,
-      services: services.map((s) => ({ ...s, defaultRate: num(s.defaultRate) })),
+      services: services.map((s) => ({ ...s, defaultRate: showPrices ? num(s.defaultRate) : null })),
       expenseHeaders,
       gradeCategories,
       termsTemplates,
@@ -117,6 +132,9 @@ export async function POST(req: Request) {
       if (!canAssignRole(ctx.role, ctx.isSystemAdmin, data.role)) {
         return NextResponse.json({ error: `Your role (${ctx.role}) cannot assign role ${data.role}` }, { status: 403 });
       }
+
+      const linkError = await checkLinkedEmployee(ctx.companyId, data.role, normalizeExtraAccess(data.extraAccess));
+      if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
 
       const requestedBranchIds = data.branchIds ?? [];
       const companyBranches = await prisma.branch.findMany({
@@ -363,13 +381,24 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ error: policy.error }, { status: policy.status });
       }
 
+      // Panels chosen for the old role don't carry over to a new one; the linked employee does.
+      const current = normalizeExtraAccess(targetMembership.extraAccess);
+      const nextAccess =
+        body.extraAccess !== undefined
+          ? normalizeExtraAccess(body.extraAccess)
+          : roleVal !== targetMembership.role
+            ? { linkedEmployeeId: current.linkedEmployeeId }
+            : current;
+      const linkError = await checkLinkedEmployee(ctx.companyId, roleVal, nextAccess);
+      if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
+
       await prisma.membership.update({
         where: { id: targetMembership.id },
         data: {
           role: roleVal,
           allBranchesAccess: policy.allBranchesAccess,
           isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
-          ...(body.extraAccess !== undefined ? { extraAccess: normalizeExtraAccess(body.extraAccess) as any } : {}),
+          extraAccess: nextAccess as any,
         },
       });
 
@@ -406,6 +435,8 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ error: "Branch Admin cannot modify users outside their permitted branches" }, { status: 403 });
       }
       const cleanExtra = normalizeExtraAccess(body.extraAccess);
+      const linkError = await checkLinkedEmployee(ctx.companyId, targetMembership.role, cleanExtra);
+      if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
       await prisma.membership.update({
         where: { id: targetMembership.id },
         data: { extraAccess: cleanExtra as any },

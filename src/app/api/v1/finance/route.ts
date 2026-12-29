@@ -2,27 +2,40 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, nextDocNumber, requireTenant } from "@/lib/auth";
+import { byProject, chequesInBranch, paymentsInBranch, refuseOtherBranch } from "@/lib/branchScope";
+import { deleteWithCopy } from "@/lib/recycleBin";
 import { handleApiError, num, round2 } from "@/lib/api";
+import { refuseOverBudget } from "@/lib/projectCosts";
+import { canViewBank } from "@/lib/permissions";
+import { COST_CATEGORIES, isCategory } from "@/lib/projectMoney";
+
+const billFile = z.string().max(1000).startsWith("/api/v1/files?key=").nullish().or(z.literal(""));
+
+/** What the client reads on an invoice that was entered as one amount. */
+const INVOICE_LINES: Record<string, string> = { STANDARD: "Works as agreed", ADVANCE: "Advance payment", MILESTONE: "Milestone payment", FINAL: "Final payment", CREDIT_NOTE: "Credit" };
 
 export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "finance", action: "view" });
   if ("error" in auth) return auth.error;
-  const { companyId } = auth.ctx;
+  const { ctx } = auth;
+  const { companyId } = ctx;
+  const inBranch = byProject(ctx);
+  const bank = canViewBank(ctx.role, ctx.isSystemAdmin);
 
   try {
     const [invoices, payments, cheques, expenses, accounts, transactions, clients, projects, expenseHeaders, vendors, purchaseBills] =
       await Promise.all([
-        prisma.invoice.findMany({ where: { companyId }, include: { client: { select: { name: true, creditLimit: true } }, project: { select: { projectCode: true } }, lines: true }, orderBy: { createdAt: "desc" } }),
-        prisma.payment.findMany({ where: { companyId }, include: { client: { select: { name: true } }, vendor: { select: { name: true } }, invoice: { select: { invoiceNo: true } }, account: { select: { name: true } } }, orderBy: { paymentDate: "desc" } }),
-        prisma.cheque.findMany({ where: { companyId }, orderBy: { chequeDate: "asc" } }),
-        prisma.expense.findMany({ where: { companyId }, include: { header: { select: { name: true } }, project: { select: { projectCode: true } }, account: { select: { name: true } } }, orderBy: { expenseDate: "desc" } }),
+        prisma.invoice.findMany({ where: { companyId, ...inBranch }, include: { client: { select: { name: true, creditLimit: true } }, project: { select: { projectCode: true } }, lines: true }, orderBy: { createdAt: "desc" } }),
+        prisma.payment.findMany({ where: { companyId, ...paymentsInBranch(ctx) }, include: { client: { select: { name: true } }, vendor: { select: { name: true } }, invoice: { select: { invoiceNo: true } }, account: { select: { name: true } } }, orderBy: { paymentDate: "desc" } }),
+        prisma.cheque.findMany({ where: { companyId, ...chequesInBranch(ctx) }, include: { expense: { select: { expenseNo: true } } }, orderBy: { chequeDate: "asc" } }),
+        prisma.expense.findMany({ where: { companyId, ...inBranch }, include: { header: { select: { name: true } }, project: { select: { projectCode: true } }, account: { select: { name: true } }, cheque: { select: { chequeNo: true, chequeDate: true, status: true } } }, orderBy: { expenseDate: "desc" } }),
         prisma.financialAccount.findMany({ where: { companyId, isActive: true }, orderBy: { createdAt: "asc" } }),
         prisma.accountTransaction.findMany({ where: { companyId }, include: { account: { select: { name: true } } }, orderBy: { txDate: "desc" }, take: 50 }),
         prisma.client.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true, creditLimit: true, creditDays: true, oldBalance: true }, orderBy: { name: "asc" } }),
-        prisma.project.findMany({ where: { companyId }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
+        prisma.project.findMany({ where: { companyId, ...(ctx.allBranchesAccess ? {} : { branchId: { in: ctx.allowedBranchIds } }) }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } }),
         prisma.expenseHeader.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.vendor.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-        prisma.purchaseBill.findMany({ where: { companyId, status: { notIn: ["PAID", "VOID"] } }, select: { id: true, billNo: true, totalAmount: true, paidAmount: true, vendorId: true } }),
+        prisma.purchaseBill.findMany({ where: { companyId, ...inBranch, status: { notIn: ["PAID", "VOID"] } }, select: { id: true, billNo: true, totalAmount: true, paidAmount: true, vendorId: true } }),
       ]);
 
     const receivables = clients.map((c) => {
@@ -45,10 +58,11 @@ export async function GET(req: Request) {
     return NextResponse.json({
       invoices: invoices.map((i) => ({ ...i, subtotal: num(i.subtotal), taxAmount: num(i.taxAmount), grandTotal: num(i.grandTotal), paidAmount: num(i.paidAmount), taxRate: num(i.taxRate) })),
       payments: payments.map((p) => ({ ...p, amount: num(p.amount) })),
-      cheques: cheques.map((c) => ({ ...c, amount: num(c.amount), fineAmount: num(c.fineAmount) })),
+      canViewBank: bank,
+      cheques: (bank ? cheques : []).map((c) => ({ ...c, amount: num(c.amount), fineAmount: num(c.fineAmount) })),
       expenses: expenses.map((e) => ({ ...e, baseAmount: num(e.baseAmount), taxAmount: num(e.taxAmount), totalAmount: num(e.totalAmount) })),
-      accounts: accounts.map((a) => ({ ...a, openingBalance: num(a.openingBalance), currentBalance: num(a.currentBalance), criticalLimit: num(a.criticalLimit) })),
-      transactions: transactions.map((t) => ({ ...t, amount: num(t.amount) })),
+      accounts: (bank ? accounts : []).map((a) => ({ ...a, openingBalance: num(a.openingBalance), currentBalance: num(a.currentBalance), criticalLimit: num(a.criticalLimit) })),
+      transactions: (bank ? transactions : []).map((t) => ({ ...t, amount: num(t.amount) })),
       receivables,
       clients,
       projects,
@@ -69,6 +83,8 @@ export async function POST(req: Request) {
   const entity = String(body.entity || "");
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { projectId: body.projectId, links: { invoice: body.invoiceId, purchase_bill: body.purchaseBillId } });
+    if (elsewhere) return elsewhere;
     if (entity === "invoice") {
       const data = z.object({
         clientId: z.string().min(1),
@@ -107,7 +123,7 @@ export async function POST(req: Request) {
           grandTotal,
           status: "POSTED",
           notes: data.notes || null,
-          lines: { create: [{ description: data.notes || `${data.invoiceType} Billing`, unit: "LOT", qty: 1, unitPrice: data.subtotal, totalAmount: data.subtotal }] },
+          lines: { create: [{ description: data.notes || INVOICE_LINES[data.invoiceType] || INVOICE_LINES.STANDARD, unit: "LOT", qty: 1, unitPrice: data.subtotal, totalAmount: data.subtotal }] },
         },
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Invoice", inv.id, `Created invoice ${inv.invoiceNo} (${ctx.currency} ${grandTotal})`);
@@ -231,18 +247,36 @@ export async function POST(req: Request) {
         baseAmount: z.coerce.number().min(0.01),
         hasVat: z.boolean().optional().default(false),
         particulars: z.string().optional(),
+        category: z.enum(COST_CATEGORIES).optional().or(z.literal("")),
+        billName: z.string().max(300).nullish(),
+        billUrl: billFile,
+        payByCheque: z.boolean().optional().default(false),
+        chequeNo: z.string().trim().optional(),
+        chequeBank: z.string().trim().optional(),
+        chequeDate: z.string().optional(),
       }).parse(body);
+      if (data.projectId && !data.category) return NextResponse.json({ error: "Choose the budget category for this project expense" }, { status: 400 });
+      if (data.projectId && !(await prisma.project.count({ where: { id: data.projectId, companyId: ctx.companyId } }))) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      if (data.payByCheque && (!data.chequeNo || !data.chequeBank || !data.chequeDate)) return NextResponse.json({ error: "Fill in the cheque number, bank and date" }, { status: 400 });
+      const category = data.category || null;
 
       const taxAmount = data.hasVat ? round2((data.baseAmount * ctx.defaultTaxRate) / 100) : 0;
       const totalAmount = round2(data.baseAmount + taxAmount);
       const expenseNo = await nextDocNumber(ctx.companyId, "EXPENSE", "EXP-");
 
       const exp = await prisma.$transaction(async (tx) => {
+        if (category) {
+          const refusal = await refuseOverBudget(tx, ctx.companyId, { projectId: data.projectId || null, category, amount: data.baseAmount }, ctx.currency);
+          if (refusal) return refusal;
+        }
         let accountId = data.accountId || null;
-        if (!accountId) {
+        if (!accountId && !data.payByCheque) {
           const defaultCash = await tx.financialAccount.findFirst({ where: { companyId: ctx.companyId, accountType: "CASH", isDefault: true } });
           accountId = defaultCash?.id ?? null;
         }
+        const cheque = data.payByCheque
+          ? await tx.cheque.create({ data: { companyId: ctx.companyId, direction: "ISSUED", purpose: "EXPENSE", partyName: data.paidTo, chequeNo: data.chequeNo!, bankName: data.chequeBank!, chequeDate: new Date(data.chequeDate!), amount: totalAmount } })
+          : null;
         const created = await tx.expense.create({
           data: {
             companyId: ctx.companyId,
@@ -257,13 +291,19 @@ export async function POST(req: Request) {
             totalAmount,
             particulars: data.particulars || null,
             createdByName: ctx.userName,
+            category,
+            billName: data.billName || null,
+            billUrl: data.billUrl || null,
+            chequeId: cheque?.id,
           },
         });
-        if (accountId) {
+        // A post-dated cheque takes the money from the account on the day it clears.
+        if (accountId && !cheque) {
           await tx.financialAccount.updateMany({ where: { id: accountId, companyId: ctx.companyId }, data: { currentBalance: { decrement: totalAmount } } });
         }
         return created;
       });
+      if ("overBudget" in exp) return NextResponse.json(exp, { status: 409 });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Expense", exp.id, `Recorded expense ${exp.expenseNo} (${ctx.currency} ${totalAmount})`);
       return NextResponse.json(exp, { status: 201 });
     }
@@ -353,6 +393,8 @@ export async function PATCH(req: Request) {
   const { ctx } = auth;
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id, projectId: body.projectId });
+    if (elsewhere) return elsewhere;
     if (entity === "invoice") {
       const updated = await prisma.invoice.updateMany({
         where: { id, companyId: ctx.companyId, status: { not: "VOID" } },
@@ -400,30 +442,55 @@ export async function PATCH(req: Request) {
     }
 
     if (entity === "cheque" || entity === "cheque_status") {
-      const updated = await prisma.cheque.updateMany({
-        where: { id, companyId: ctx.companyId },
-        data: {
-          status: body.status ? String(body.status) : undefined,
-          partyName: body.partyName ? String(body.partyName) : undefined,
-          bankName: body.bankName ? String(body.bankName) : undefined,
-          chequeNo: body.chequeNo ? String(body.chequeNo) : undefined,
-          chequeDate: body.chequeDate ? new Date(body.chequeDate) : undefined,
-          amount: body.amount !== undefined ? num(body.amount) : undefined,
-        },
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cheque:${id}`}))`;
+        const existing = await tx.cheque.findFirst({ where: { id, companyId: ctx.companyId }, include: { expense: true } });
+        const status = body.status ? z.enum(["PENDING", "CLEARED", "BOUNCED", "RETURNED"]).parse(body.status) : existing?.status;
+        if (existing?.expense?.accountId && status !== existing.status && [status, existing.status].includes("CLEARED")) {
+          const amount = num(existing.expense.totalAmount);
+          const cleared = status === "CLEARED";
+          await tx.financialAccount.updateMany({ where: { id: existing.expense.accountId, companyId: ctx.companyId }, data: { currentBalance: cleared ? { decrement: amount } : { increment: amount } } });
+          await tx.accountTransaction.create({
+            data: { companyId: ctx.companyId, accountId: existing.expense.accountId, txType: cleared ? "WITHDRAWAL" : "DEPOSIT", amount, direction: cleared ? "OUT" : "IN", referenceNo: existing.chequeNo, description: `Cheque for ${existing.expense.expenseNo} ${cleared ? "cleared" : "no longer cleared"}` },
+          });
+        }
+        return tx.cheque.updateMany({
+          where: { id, companyId: ctx.companyId },
+          data: {
+            status,
+            partyName: body.partyName ? String(body.partyName) : undefined,
+            bankName: body.bankName ? String(body.bankName) : undefined,
+            chequeNo: body.chequeNo ? String(body.chequeNo) : undefined,
+            chequeDate: body.chequeDate ? new Date(body.chequeDate) : undefined,
+            // The cheque of an expense always has the expense's amount.
+            amount: body.amount !== undefined && !existing?.expense ? num(body.amount) : undefined,
+          },
+        });
       });
       if (updated.count === 0) return NextResponse.json({ error: "Cheque not found" }, { status: 404 });
       return NextResponse.json({ ok: true });
     }
 
     if (entity === "expense") {
-      const existing = await prisma.expense.findFirst({ where: { id, companyId: ctx.companyId } });
+      const existing = await prisma.expense.findFirst({ where: { id, companyId: ctx.companyId }, include: { cheque: { select: { id: true, status: true } } } });
       if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
+      const billUrl = body.billUrl !== undefined ? billFile.parse(body.billUrl) || null : existing.billUrl;
+      const projectId: string | null = body.projectId !== undefined ? String(body.projectId || "") || null : existing.projectId;
+      const category = body.category !== undefined ? (isCategory(body.category) ? body.category : null) : existing.category;
+      if (projectId && projectId !== existing.projectId && !(await prisma.project.count({ where: { id: projectId, companyId: ctx.companyId } }))) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+      if (projectId && projectId !== existing.projectId && !category) return NextResponse.json({ error: "Choose the budget category for this project expense" }, { status: 400 });
       const base = body.baseAmount !== undefined ? num(body.baseAmount) : num(existing.baseAmount);
       const hasVat = body.hasVat !== undefined ? Boolean(body.hasVat) : existing.hasVat;
       const tax = hasVat ? round2((base * ctx.defaultTaxRate) / 100) : 0;
       const total = round2(base + tax);
       const diff = round2(total - num(existing.totalAmount));
-      await prisma.$transaction(async (tx) => {
+      if (diff !== 0 && existing.cheque?.status === "CLEARED") return NextResponse.json({ error: "The cheque for this expense has cleared, so its amount can't change" }, { status: 409 });
+      const refusal = await prisma.$transaction(async (tx) => {
+        // Lowering an amount is always fine, also when the category is already over its budget.
+        if (isCategory(category) && (base > num(existing.baseAmount) || category !== existing.category || projectId !== existing.projectId)) {
+          const over = await refuseOverBudget(tx, ctx.companyId, { projectId, category, amount: base, replaces: { expenseId: existing.id } }, ctx.currency);
+          if (over) return over;
+        }
         await tx.expense.update({
           where: { id: existing.id },
           data: {
@@ -433,15 +500,23 @@ export async function PATCH(req: Request) {
             hasVat,
             taxAmount: tax,
             totalAmount: total,
+            projectId,
+            category,
+            billUrl,
+            billName: body.billName !== undefined ? String(body.billName || "") || null : existing.billName,
           },
         });
-        if (existing.accountId && diff !== 0) {
+        if (existing.cheque) {
+          await tx.cheque.update({ where: { id: existing.cheque.id }, data: { amount: total } });
+        } else if (existing.accountId && diff !== 0) {
           await tx.financialAccount.updateMany({
             where: { id: existing.accountId, companyId: ctx.companyId },
             data: { currentBalance: { decrement: diff } },
           });
         }
+        return null;
       });
+      if (refusal) return NextResponse.json(refusal, { status: 409 });
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Expense", existing.id, `Updated expense ${existing.expenseNo}`);
       return NextResponse.json({ ok: true });
     }
@@ -488,12 +563,15 @@ export async function DELETE(req: Request) {
   if (!entity || !id) return NextResponse.json({ error: "entity and id are required" }, { status: 400 });
 
   try {
+    const elsewhere = await refuseOtherBranch(ctx, { entity, id });
+    if (elsewhere) return elsewhere;
     if (entity === "expense") {
-      const existing = await prisma.expense.findFirst({ where: { id, companyId: ctx.companyId } });
+      const existing = await prisma.expense.findFirst({ where: { id, companyId: ctx.companyId }, include: { cheque: true, project: { select: { branchId: true } } } });
       if (!existing) return NextResponse.json({ error: "Expense not found" }, { status: 404 });
       await prisma.$transaction(async (tx) => {
-        await tx.expense.delete({ where: { id: existing.id } });
-        if (existing.accountId) {
+        const cheque = existing.cheque && existing.cheque.status !== "CLEARED" ? [{ model: "Cheque" as const, id: existing.cheque.id }] : [];
+        await deleteWithCopy(tx, ctx, { model: "Expense", id: existing.id, label: `Expense ${existing.expenseNo}, ${existing.paidTo}`, branchId: existing.project?.branchId, also: cheque });
+        if (existing.accountId && (!existing.cheque || existing.cheque.status === "CLEARED")) {
           await tx.financialAccount.updateMany({
             where: { id: existing.accountId, companyId: ctx.companyId },
             data: { currentBalance: { increment: num(existing.totalAmount) } },
@@ -504,8 +582,10 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true });
     }
     if (entity === "cheque") {
-      const del = await prisma.cheque.deleteMany({ where: { id, companyId: ctx.companyId } });
-      if (del.count === 0) return NextResponse.json({ error: "Cheque not found" }, { status: 404 });
+      if (await prisma.expense.count({ where: { chequeId: id, companyId: ctx.companyId } })) return NextResponse.json({ error: "This cheque pays an expense. Delete the expense instead." }, { status: 409 });
+      const cheque = await prisma.cheque.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!cheque) return NextResponse.json({ error: "Cheque not found" }, { status: 404 });
+      await prisma.$transaction((tx) => deleteWithCopy(tx, ctx, { model: "Cheque", id, label: `Cheque ${cheque.chequeNo}, ${cheque.partyName}` }));
       await logAudit(ctx.companyId, ctx.userId, "DELETE", "Cheque", id, `Deleted cheque ${id}`);
       return NextResponse.json({ ok: true });
     }

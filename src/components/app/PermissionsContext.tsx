@@ -4,9 +4,14 @@ import React, { createContext, useContext } from "react";
 import {
   AppAction,
   AppModule,
+  canApproveAnything,
+  canApproveEstimationStage,
   canPerform,
+  canViewCosts,
+  canViewPrices,
   CrmPanelId,
   getAllowedCrmPanels,
+  needsApprovalReason,
   UserExtraAccess,
 } from "@/lib/permissions";
 
@@ -37,6 +42,11 @@ export function usePermissions() {
     extraAccess,
     allowedPanels,
     canSeeCrmPanel: (panel: CrmPanelId) => allowedPanels.includes(panel),
+    showPrices: canViewPrices(role, false, extraAccess),
+    showCosts: canViewCosts(role, false, extraAccess),
+    canApproveStage: (stage: "MANAGER" | "GENERAL_MANAGER") => canApproveEstimationStage(role, stage),
+    needsReason: needsApprovalReason(role),
+    canApproveAnything: canApproveAnything(role),
     can: (module: AppModule, action: AppAction) => canPerform(role, module, action),
   };
 }

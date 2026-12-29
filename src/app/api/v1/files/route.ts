@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireTenant } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { canViewPrices } from "@/lib/permissions";
 import { handleApiError } from "@/lib/api";
 import { checkRateLimitHybrid } from "@/lib/security";
 import {
@@ -45,6 +47,21 @@ export async function POST(req: Request) {
   }
 }
 
+/** Client POs, work order terms and supplier quotations show prices, wherever the file link was copied from. */
+async function isPricedFile(companyId: string, key: string): Promise<boolean> {
+  const forms = [...new Set([key, encodeURIComponent(key)])];
+  const quoteFile = { OR: forms.flatMap((contains) => [{ quotationDocUrl: { contains } }, { notes: { contains } }]) };
+  const counts = await Promise.all([
+    prisma.quotation.count({ where: { companyId, OR: forms.map((contains) => ({ clientPoUrl: { contains } })) } }),
+    prisma.workOrder.count({ where: { companyId, OR: forms.flatMap((contains) => [{ clientPoUrl: { contains } }, { termsFileUrl: { contains } }]) } }),
+    prisma.estimationVendorQuote.count({ where: { companyId, ...quoteFile } }),
+    prisma.borSupplierOffer.count({ where: { companyId, ...quoteFile } }),
+    prisma.supplierRfqLink.count({ where: { companyId, OR: forms.map((contains) => ({ quotationDocUrl: { contains } })) } }),
+    prisma.expense.count({ where: { companyId, OR: forms.map((contains) => ({ billUrl: { contains } })) } }),
+  ]);
+  return counts.some((n) => n > 0);
+}
+
 export async function GET(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
@@ -61,14 +78,29 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    if (!canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess) && (await isPricedFile(ctx.companyId, key))) {
+      return NextResponse.json({ error: `Your role (${ctx.role}) cannot open documents that show prices` }, { status: 403 });
+    }
+
     const obj = await getHybridStorage().getObject(key);
     if (!obj) {
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
 
-    return new NextResponse(new Uint8Array(obj.body), {
-      status: 200,
+    // Phones play a video only when they can ask for one part of it at a time.
+    const size = obj.body.byteLength;
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") || "");
+    const start = range ? Number(range[1]) : 0;
+    const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (range && (start >= size || start > end)) {
+      return new NextResponse(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    }
+
+    return new NextResponse(new Uint8Array(obj.body.subarray(start, end + 1)), {
+      status: range ? 206 : 200,
       headers: {
+        "Accept-Ranges": "bytes",
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
         "Content-Type": obj.contentType,
         "Content-Disposition": "inline",
         "X-Content-Type-Options": "nosniff",

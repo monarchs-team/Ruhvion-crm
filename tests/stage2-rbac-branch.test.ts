@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Role } from "@prisma/client";
 import {
+  ALL_CRM_PANELS,
+  canViewPrices,
+  canViewSalaries,
+  getAllowedCrmPanels,
+  needsApprovalReason,
   buildPermissionMap,
   canApproveEstimationStage,
   canApproveQuotation,
@@ -9,9 +14,9 @@ import {
   canManageWorkspaceUsers,
   canModifyMember,
   canPerform,
+  canViewDirectory,
   canViewAuditTrail,
   canViewFinance,
-  canViewSalaries,
   hasCompanyWideBranchAccess,
   isPlatformAdmin,
   resolveNewMembershipBranchPolicy,
@@ -87,13 +92,17 @@ test("All 7 required roles enforce expected module permissions and approval gate
     assert.equal(canPerform("SYSTEM_ADMIN", m, "delete"), true);
   }
 
-  // BRANCH_ADMIN: operational create/edit, settings user management, no estimation/quote approval
+  // BRANCH_ADMIN: full access, including both estimation stages and quotation approval, each with a written reason
   assert.equal(canPerform("BRANCH_ADMIN", "crm", "create"), true);
-  assert.equal(canPerform("BRANCH_ADMIN", "crm", "approve"), false);
+  assert.equal(canPerform("BRANCH_ADMIN", "crm", "approve"), true);
   assert.equal(canPerform("BRANCH_ADMIN", "settings", "create"), true);
   assert.equal(canManageWorkspaceUsers("BRANCH_ADMIN"), true);
-  assert.equal(canApproveEstimationStage("BRANCH_ADMIN", "MANAGER"), false);
-  assert.equal(canApproveQuotation("BRANCH_ADMIN"), false);
+  assert.equal(canApproveEstimationStage("BRANCH_ADMIN", "MANAGER"), true);
+  assert.equal(canApproveEstimationStage("BRANCH_ADMIN", "GENERAL_MANAGER"), true);
+  assert.equal(needsApprovalReason("BRANCH_ADMIN"), true);
+  assert.equal(needsApprovalReason("GENERAL_MANAGER"), false);
+  assert.equal(getAllowedCrmPanels("BRANCH_ADMIN", { panels: ["leads"] }).length, ALL_CRM_PANELS.length);
+  assert.equal(canApproveQuotation("BRANCH_ADMIN"), true);
 
   // SITE_INSPECTOR: CRM view/create/edit only (API further limits to inspection/activity), no approve/delete/settings
   assert.equal(canPerform("SITE_INSPECTOR", "crm", "view"), true);
@@ -103,6 +112,11 @@ test("All 7 required roles enforce expected module permissions and approval gate
   assert.equal(canPerform("SITE_INSPECTOR", "crm", "delete"), false);
   assert.equal(canPerform("SITE_INSPECTOR", "settings", "view"), false);
   assert.equal(canApproveQuotation("SITE_INSPECTOR"), false);
+  // Everything after the PO, and the client and vendor lists, stay closed to them.
+  for (const m of ["projects", "procurement", "workforce", "reports", "finance"] as const) assert.equal(canPerform("SITE_INSPECTOR", m, "view"), false);
+  assert.equal(canViewDirectory("SITE_INSPECTOR"), false);
+  assert.equal(canViewDirectory("SALES"), true);
+  assert.equal(canViewDirectory("HR"), false);
 
   // MANAGER: Stage 1 estimation approval + quotation approval
   assert.equal(canApproveEstimationStage("MANAGER", "MANAGER"), true);
@@ -120,7 +134,32 @@ test("All 7 required roles enforce expected module permissions and approval gate
   assert.equal(canPerform("STAFF", "settings", "edit"), false);
   assert.equal(canPerform("VIEWER", "crm", "view"), true);
   assert.equal(canPerform("VIEWER", "crm", "create"), false);
-  assert.equal(canPerform("VIEWER", "reports", "view"), true);
+  assert.equal(canPerform("VIEWER", "projects", "view"), true);
+});
+
+test("Project Engineer and HR open only their own modules and never see prices", () => {
+  const open = (role: string) => Object.entries(buildPermissionMap(role)).filter(([, p]) => p.view).map(([m]) => m);
+  assert.deepEqual(open("PROJECT_ENGINEER"), ["dashboard", "projects"]);
+  assert.deepEqual(open("HR"), ["dashboard", "workforce"]);
+  assert.equal(canPerform("PROJECT_ENGINEER", "projects", "approve"), false);
+  assert.equal(canPerform("HR", "workforce", "delete"), false);
+  assert.equal(canViewSalaries("HR"), true);
+  assert.equal(canViewSalaries("PROJECT_ENGINEER"), false);
+  for (const role of ["PROJECT_ENGINEER", "HR"]) {
+    assert.deepEqual(getAllowedCrmPanels(role, { panels: ["quotations"], extraViews: ["VIEW_ESTIMATION"] }), []);
+    assert.equal(canViewPrices(role, false, { panels: ["quotations"] }), false);
+  }
+  assert.equal(canViewPrices("STAFF"), false);
+  assert.equal(canViewPrices("SITE_INSPECTOR"), false);
+  assert.equal(canViewPrices("STAFF", false, { extraViews: ["VIEW_QUOTATION"] }), true);
+  assert.equal(canViewPrices("BRANCH_ADMIN"), true);
+});
+
+test("An Engineer has no estimations, quotations or prices, whatever panels are saved for them", () => {
+  const saved = { panels: ["estimations" as const, "quotations" as const, "purchase_orders" as const], extraViews: ["VIEW_ESTIMATION" as const, "VIEW_QUOTATION" as const] };
+  assert.deepEqual(getAllowedCrmPanels("ENGINEER"), ["report_creation", "bor", "activities"]);
+  assert.deepEqual(getAllowedCrmPanels("ENGINEER", saved), ["report_creation", "bor", "activities"]);
+  assert.equal(canViewPrices("ENGINEER", false, saved), false);
 });
 
 test("Legacy user memberships remain backward-compatible", () => {

@@ -29,7 +29,7 @@ export function statusTone(status: string): string {
   if (["PENDING", "OPEN", "SCHEDULED", "SENT", "IN_PROGRESS", "PARTIAL", "SUBMITTED", "ISSUED", "REPORT_CREATED", "REVIEW", "RECEIVED", "TODO"].includes(s)) {
     return "bg-blue-50 text-blue-700 border-blue-200";
   }
-  if (["ON_HOLD", "REWORK_REQUIRED", "ESTIMATED", "QUOTED", "PARTIAL", "MEDIUM"].includes(s)) {
+  if (["ON_HOLD", "TO_VERIFY", "REWORK_REQUIRED", "ESTIMATED", "QUOTED", "PARTIAL", "MEDIUM"].includes(s)) {
     return "bg-amber-50 text-amber-700 border-amber-200";
   }
   if (["REJECTED", "CANCELLED", "VOID", "BOUNCED", "DECLINED", "UNPAID", "OVERDUE", "HIGH", "REVERSED"].includes(s)) {

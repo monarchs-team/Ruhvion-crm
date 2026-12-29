@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, Copy, Lock, Search, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Lock, Search, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { cn, formatMoney } from "@/lib/utils";
-import { Button, Card, Skeleton } from "@/components/ui/primitives";
+import { Button, Card, Modal, Skeleton } from "@/components/ui/primitives";
 
 type Outcome = "ACTIVE" | "WON" | "CLOSED";
 type FieldValue = string | number | boolean | null;
@@ -190,8 +190,25 @@ export function PortfolioExplorer({ companySlug, openHash }: { companySlug: stri
     detailRequest.current++;
     setSelectedId(null);
     setDetail(null);
+    // A link to one deal fills the search with its hash; closing it brings every deal back.
+    setQuery((q) => (q === openHash ? "" : q));
     window.history.replaceState(null, "", "#portfolio");
-  }, []);
+  }, [openHash]);
+
+  // While the pop-up is open the page behind stays still, and closing returns to the card that opened it.
+  const popupRef = useRef<HTMLDivElement>(null);
+  const popupOpen = selectedId !== null;
+  useEffect(() => {
+    if (!popupOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    popupRef.current?.focus();
+    return () => {
+      document.body.style.overflow = overflow;
+      opener?.focus();
+    };
+  }, [popupOpen]);
 
   const loadList = useCallback(
     async (skip = 0) => {
@@ -289,67 +306,69 @@ export function PortfolioExplorer({ companySlug, openHash }: { companySlug: stri
         <p role="status" className="text-sm text-stone-600 dark:text-zinc-400">Building hash chains for existing deals. {indexing} left.</p>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className={cn("min-w-0 space-y-2 lg:col-span-4", selectedId && "hidden lg:block")}>
-          {deals === null && !error && Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-28" />)}
-          {deals?.map((d) => <DealCard key={d.id} deal={d} active={d.id === selectedId} onOpen={() => openDeal(d.id)} />)}
-          {deals?.length === 0 && indexing === 0 && (
-            <Card className="p-6 text-sm text-stone-600 dark:text-zinc-400">
-              {query || stage ? "No deal matches. Try part of the client name, or clear the stage filter." : "No deals yet. The first lead or enquiry you add starts a hash chain here."}
-            </Card>
-          )}
-          {deals && deals.length < total && (
-            <Button variant="secondary" className="w-full" onClick={() => loadList(deals.length)}>Show more ({total - deals.length} left)</Button>
-          )}
+      {deals?.length === 0 && indexing === 0 ? (
+        <Card className="p-6 text-sm text-stone-600 dark:text-zinc-400">
+          {query || stage ? "No deal matches. Try part of the client name, or clear the stage filter." : "No deals yet. The first lead or enquiry you add starts a hash chain here."}
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+          {deals === null && !error && Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-56" />)}
+          {deals?.map((d) => <DealCard key={d.id} deal={d} onOpen={() => openDeal(d.id)} />)}
         </div>
-        <div className={cn("min-w-0 lg:col-span-8", !selectedId && "hidden lg:block")}>
-          {!selectedId && (
-            <Card className="flex min-h-64 items-center justify-center p-8 text-center text-sm text-stone-500 dark:text-zinc-400">
-              Choose a deal to see its full status and hash chain.
-            </Card>
-          )}
-          {selectedId && !detail && <Skeleton className="h-96" />}
-          {detail && <DealView key={detail.id} deal={detail} onBack={closeDeal} />}
+      )}
+      {deals && deals.length < total && (
+        <Button variant="secondary" className="w-full" onClick={() => loadList(deals.length)}>Show more ({total - deals.length} left)</Button>
+      )}
+
+      <Modal
+        open={popupOpen}
+        onClose={closeDeal}
+        title={detail?.companyName ?? deals?.find((d) => d.id === selectedId)?.companyName ?? "Portfolio"}
+        maxWidth="max-w-5xl"
+      >
+        <div ref={popupRef} tabIndex={-1} className="focus:outline-none">
+          {detail ? <DealView key={detail.id} deal={detail} /> : <Skeleton className="h-96" />}
         </div>
-      </div>
+      </Modal>
     </div>
   );
 }
 
-function DealCard({ deal, active, onOpen }: { deal: DealSummary; active: boolean; onOpen: () => void }) {
+function DealCard({ deal, onOpen }: { deal: DealSummary; onOpen: () => void }) {
   const reached = new Set(deal.stagesReached);
   return (
     <button
       type="button"
+      aria-haspopup="dialog"
       onClick={onOpen}
-      aria-current={active || undefined}
-      className={cn(
-        "block w-full rounded-2xl border p-4 text-left transition",
-        active
-          ? "border-brand-600 bg-white ring-2 ring-brand-500/20 dark:border-brand-400 dark:bg-zinc-900"
-          : "border-stone-200/80 bg-white/85 hover:border-stone-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/80 dark:hover:border-zinc-700",
-      )}
+      className="flex h-full w-full min-w-0 flex-col rounded-3xl border border-stone-200/80 bg-white/85 p-5 text-left transition hover:-translate-y-0.5 hover:border-brand-600 hover:bg-white hover:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 motion-reduce:transform-none dark:border-zinc-800 dark:bg-zinc-900/80 dark:hover:border-brand-400 dark:hover:bg-zinc-900"
     >
-      <span className="flex items-center justify-between gap-3">
-        <span className="font-mono text-sm font-bold text-brand-700 dark:text-brand-400">{deal.shortHash}</span>
-        <HashMark hash={deal.hash} className="h-4 w-11" />
+      <span className="flex w-full items-center justify-between gap-3">
+        <span className="font-mono text-lg font-bold tracking-tight text-brand-700 dark:text-brand-400">{deal.shortHash}</span>
+        <HashMark hash={deal.hash} className="h-6 w-16" />
       </span>
-      <span className="mt-2 block truncate text-sm font-bold text-slate-900 dark:text-stone-100">{deal.companyName}</span>
-      {deal.title && <span className="mt-0.5 block truncate text-xs text-stone-500 dark:text-zinc-400">{deal.title}</span>}
-      <span className="mt-3 flex gap-0.5" aria-hidden="true">
-        {STAGE_LABELS.map(([id]) => (
-          <span key={id} className={cn("h-1.5 flex-1 rounded-full", reached.has(id) ? "bg-brand-600 dark:bg-brand-400" : "bg-stone-200 dark:bg-zinc-800")} />
-        ))}
-      </span>
-      <span className="mt-2.5 flex items-center justify-between gap-2">
-        <span className="truncate text-xs font-semibold text-slate-700 dark:text-stone-300">{stageLabel(deal.stage)}</span>
-        <OutcomePill outcome={deal.outcome} text={deal.statusText} />
+      <span className="mt-4 block w-full truncate text-base font-bold text-slate-900 dark:text-stone-100">{deal.companyName}</span>
+      {deal.title && <span className="mt-0.5 line-clamp-2 w-full break-words text-sm text-stone-500 dark:text-zinc-400">{deal.title}</span>}
+      <span className="mt-auto block w-full pt-5">
+        <span className="flex items-center justify-between gap-2">
+          <span className="truncate text-sm font-semibold text-slate-700 dark:text-stone-300">{stageLabel(deal.stage)}</span>
+          <OutcomePill outcome={deal.outcome} text={deal.statusText} />
+        </span>
+        <span className="mt-3 flex gap-0.5" aria-hidden="true">
+          {STAGE_LABELS.map(([id]) => (
+            <span key={id} className={cn("h-1.5 flex-1 rounded-full", reached.has(id) ? "bg-brand-600 dark:bg-brand-400" : "bg-stone-200 dark:bg-zinc-800")} />
+          ))}
+        </span>
+        <span className="mt-3 flex items-center justify-between gap-2 text-xs text-stone-500 dark:text-zinc-400">
+          <span>{deal.blockCount} {deal.blockCount === 1 ? "block" : "blocks"}</span>
+          <span className="truncate">{formatWhen(deal.lastChangeAt)}</span>
+        </span>
       </span>
     </button>
   );
 }
 
-function DealView({ deal, onBack }: { deal: DealDetail; onBack: () => void }) {
+function DealView({ deal }: { deal: DealDetail }) {
   const [stageId, setStageId] = useState(deal.stage);
   const [showAll, setShowAll] = useState(!deal.verified);
   const newestFirst = [...deal.blocks].reverse();
@@ -366,13 +385,9 @@ function DealView({ deal, onBack }: { deal: DealDetail; onBack: () => void }) {
     <div className="space-y-4">
       <Card className="overflow-hidden">
         <div className="p-5 sm:p-6">
-          <button type="button" onClick={onBack} className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-stone-600 hover:text-stone-900 lg:hidden dark:text-stone-400">
-            <ArrowLeft className="h-4 w-4" /> All deals
-          </button>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-stone-100">{deal.companyName}</h2>
-              {deal.title && <p className="mt-1 max-w-prose text-sm text-stone-600 dark:text-zinc-400">{deal.title}</p>}
+              {deal.title && <p className="max-w-prose text-sm text-stone-600 dark:text-zinc-400">{deal.title}</p>}
               {(deal.contactName || deal.contactPhone) && (
                 <p className="mt-1 text-sm text-stone-600 dark:text-zinc-400">{[deal.contactName, deal.contactPhone].filter(Boolean).join(", ")}</p>
               )}

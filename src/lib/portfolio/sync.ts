@@ -9,6 +9,7 @@ import {
   STAGES,
   StageId,
 } from "./chain";
+import { isPoReceived } from "../clientPo";
 
 type Tx = Prisma.TransactionClient;
 
@@ -33,17 +34,6 @@ const money = (v: Prisma.Decimal | number | null | undefined) => new Prisma.Deci
 const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
 const text = (v: string | null | undefined) => (v && v.trim() ? v.trim() : null);
 const stageOrder = (stage: string) => STAGES.findIndex((s) => s.id === stage);
-
-export function isPoReceived(q: { poStatus: string; clientStage: string; clientPoNumber: string | null }): boolean {
-  return q.poStatus === "RECEIVED" || (q.poStatus === "NONE" && q.clientStage === "CONFIRMED" && Boolean(q.clientPoNumber));
-}
-
-export const PO_RECEIVED_WHERE: Prisma.QuotationWhereInput = {
-  OR: [
-    { poStatus: "RECEIVED" },
-    { poStatus: "NONE", clientStage: "CONFIRMED", clientPoNumber: { not: null }, NOT: { clientPoNumber: "" } },
-  ],
-};
 
 async function gatherDeal(tx: Tx, companyId: string, seed: { leadId: string | null; enquiryId: string | null; quotationIds: string[]; workOrderIds: string[]; projectIds: string[] }) {
   const enquiry = seed.enquiryId
@@ -269,7 +259,7 @@ export function summarizeDeal(records: Pick<DealRecord, "stage" | "status" | "cr
 function describeEvent(record: DealRecord, previous: Snapshot | null, existing: boolean): string {
   const label = STAGES[stageOrder(record.stage)].label;
   if (!previous && !existing && record.stage === "PURCHASE_ORDER") {
-    return record.status === "RECEIVED" ? "Purchase order: Received" : "Waiting for the client's purchase order";
+    return record.status === "RECEIVED" ? "Purchase order: Received" : record.status === "TO_VERIFY" ? "Purchase order: To verify" : "Waiting for the client's purchase order";
   }
   if (!previous) return existing ? `${label} added from existing records` : `${label} created`;
   if (previous.status !== record.snapshot.status) return `${label}: ${humanize(record.status)}`;

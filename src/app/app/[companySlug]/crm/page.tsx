@@ -1,12 +1,19 @@
 "use client";
 
+import { sellingRates } from "@/lib/quotePricing";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRightCircle, Check, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Languages, Link2, Lock, Mail, MapPin, MessageSquare, Mic, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Square, Trash2, Upload, User, X, XCircle } from "lucide-react";
-import { useTenantApi } from "@/lib/useTenantApi";
+import Link from "next/link";
+import { ArrowLeft, ArrowRightCircle, Check, CheckCircle2, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Languages, Link2, Lock, Mail, MapPin, MessageSquare, Mic, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Square, Trash2, Upload, User, X, XCircle } from "lucide-react";
+import { DocumentButtons } from "@/components/app/DocumentButtons";
+import { EmailDialog } from "@/components/app/EmailDialog";
+import { useHashView } from "@/lib/useHashView";
+import { canApproveQuotation } from "@/lib/permissions";
+import { ApiError, useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
-import { downloadCsv, formatDate, formatMoney } from "@/lib/utils";
+import { amountToWords } from "@/lib/amountToWords";
+import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
 
 type TabId = "leads" | "enquiries" | "inspections" | "report_creation" | "bor" | "estimations" | "quotations" | "purchase_orders" | "activities";
 
@@ -21,6 +28,15 @@ const tabLabels: Record<TabId, string> = {
   purchase_orders: "Purchase Order",
   activities: "Follow-up",
 };
+
+const FOLLOW_UP_TYPES = [
+  { stage: "LEAD", label: "Lead to enquiry", record: "Lead" },
+  { stage: "ENQUIRY", label: "Enquiry to site inspection", record: "Enquiry" },
+  { stage: "QUOTATION", label: "Quotation to PO", record: "Quotation" },
+];
+
+const followUpLabel = (stage?: string | null) =>
+  FOLLOW_UP_TYPES.find((t) => t.stage === stage)?.label ?? `Earlier type: ${(stage || "ENQUIRY").replace(/_/g, " ").toLowerCase()}`;
 
 const VOICE_LANGUAGES = [
   { code: "en", speechLocale: "en-US", label: "English" },
@@ -78,35 +94,44 @@ const IMAP_PRESETS: Record<string, { host: string; port: number; secure: boolean
   },
 };
 
-function amountToWords(amount: number, currencyLabel = "DIRHAMS"): string {
-  const n = Math.floor(Math.abs(amount || 0));
-  if (n === 0) return `ZERO ${currencyLabel} ONLY`;
-  const ones = ["", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"];
-  const tens = ["", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY"];
-  const below1000 = (x: number): string => {
-    if (x === 0) return "";
-    if (x < 20) return ones[x];
-    if (x < 100) return `${tens[Math.floor(x / 10)]}${x % 10 ? " " + ones[x % 10] : ""}`;
-    return `${ones[Math.floor(x / 100)]} HUNDRED${x % 100 ? " " + below1000(x % 100) : ""}`;
-  };
-  const scales = ["", "THOUSAND", "MILLION", "BILLION"];
-  let rem = n;
-  let idx = 0;
-  const parts: string[] = [];
-  while (rem > 0) {
-    const chunk = rem % 1000;
-    if (chunk > 0) parts.unshift(`${below1000(chunk)}${scales[idx] ? " " + scales[idx] : ""}`);
-    rem = Math.floor(rem / 1000);
-    idx++;
-  }
-  return `${parts.join(" ")} ${currencyLabel} ONLY`;
+/** The original name inside a stored file's address. Older records hold only a file name. */
+function storedFileName(url: string): string {
+  if (!url.startsWith("/api/v1/files")) return url;
+  const key = new URLSearchParams(url.split("?")[1]).get("key") || "";
+  return key.split("/").pop()?.replace(/^\d+-[0-9a-f]{24}-/, "") || "View file";
 }
 
 export default function CrmPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const router = useRouter();
-  const { apiFetch } = useTenantApi(companySlug);
-  const { can, canSeeCrmPanel, allowedPanels } = usePermissions();
+  const { apiFetch: sendRequest } = useTenantApi(companySlug);
+  const [noteRequest, setNoteRequest] = useState<{ title: string; message: string; action: string; text: string; resolve: (note: string | null) => void } | null>(null);
+
+  const askForNote = useCallback(async (title: string, message: string, action: string) => {
+    const note = await new Promise<string | null>((resolve) => setNoteRequest({ title, message, action, text: "", resolve }));
+    setNoteRequest(null);
+    return note;
+  }, []);
+
+  /** When a step waits for a client follow-up, asks for the closing note, closes the follow-up and tries the step again. */
+  const apiFetch = useCallback(
+    async (url: string, init?: RequestInit) => {
+      try {
+        return await sendRequest(url, init);
+      } catch (e) {
+        const followUp = e instanceof ApiError ? e.data.followUp : null;
+        if (!followUp) throw e;
+        const remarks = await askForNote(`Client follow-up on ${followUp.label}`, (e as ApiError).message, "Close follow-up and continue");
+        if (!remarks) throw e;
+        await sendRequest("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "followup_close", id: followUp.recordId, stage: followUp.stage, remarks }) });
+        return sendRequest(url, init);
+      }
+    },
+    [sendRequest, askForNote],
+  );
+  const { can, canSeeCrmPanel, allowedPanels, canApproveStage, needsReason, showPrices, role } = usePermissions();
+  // An amount that this person may not see is a dash, not a misleading zero.
+  const formatMoney: typeof money = (value, currency) => (showPrices ? money(value, currency) : "—");
   const [tab, setTab] = useState<TabId>("leads");
   useEffect(() => {
     if (allowedPanels.length > 0 && !allowedPanels.includes(tab as any)) {
@@ -139,12 +164,11 @@ export default function CrmPage() {
   const [poReviseRemarks, setPoReviseRemarks] = useState("");
   const [leadTransferModal, setLeadTransferModal] = useState<{ lead: any } | null>(null);
   const [dailyLogActivity, setDailyLogActivity] = useState<any>(null);
-  const [dailyLogForm, setDailyLogForm] = useState({ stage: "ENQUIRY", logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
+  const [dailyLogForm, setDailyLogForm] = useState({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
   const [followUpFilter, setFollowUpFilter] = useState<{ stage: string; person: string; view: "all" | "today" | "overdue" }>({ stage: "ALL", person: "ALL", view: "all" });
   const [quoteAgingFilter, setQuoteAgingFilter] = useState<number>(0);
   const [inspFilter, setInspFilter] = useState<"all" | "today" | "pending">("all");
   const [emailModalQuote, setEmailModalQuote] = useState<any>(null);
-  const [emailForm, setEmailForm] = useState({ to: "", cc: "", subject: "", message: "" });
   const [inspectorModal, setInspectorModal] = useState(false);
   const [inspectorForm, setInspectorForm] = useState({ fullName: "", designation: "Inspector", phone: "", email: "" });
   const [vendorModal, setVendorModal] = useState<{ slotIdx: number | null; estId?: string } | null>(null);
@@ -234,7 +258,8 @@ export default function CrmPage() {
   const [resolveMap, setResolveMap] = useState<Record<string, { answer: string; channel: "EMAIL" | "PHONE" }>>({});
   const [scopeInsp, setScopeInsp] = useState<any>(null);
   const [scopeForm, setScopeForm] = useState({ reportPdfName: "inspection-report.pdf", decision: "VERIFIED" as "VERIFIED" | "REWORK_REQUIRED", clientConfirmedScope: "", clientConfirmMethod: "Email", clientConfirmNotes: "" });
-  const [rejectModal, setRejectModal] = useState<{ entity: "estimation_reject" | "quotation_status"; id: string; stage?: string; label: string; reason: string } | null>(null);
+  const [reasonRequest, setReasonRequest] = useState<{ text: string; resolve: (reason: string | null) => void } | null>(null);
+  const [rejectModal, setRejectModal] = useState<{ entity: "estimation_reject" | "quotation_status" | "po_verify"; id: string; stage?: string; label: string; reason: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [cacheHydrated, setCacheHydrated] = useState(false);
   const [cachedReportInspId, setCachedReportInspId] = useState<string | null>(null);
@@ -262,6 +287,18 @@ export default function CrmPage() {
       setCacheHydrated(true);
     }
   }, [crmCacheKey]);
+
+  // Runs after the cached tab is restored, so a link to a record wins over it.
+  useHashView((view, id) => {
+    if (view === "follow-ups") return setTab("activities");
+    if (view === "inspections") return setTab("inspections");
+    if (!id) return;
+    if (view === "inspection") { setTab("inspections"); setViewInspectionId(id); }
+    if (view === "estimation") { setTab("estimations"); setViewEstimationId(id); }
+    if (view === "quotation") { setTab("quotations"); setViewQuotationId(id); }
+    if (view === "client-po") { setTab("purchase_orders"); setViewQuotationId(null); }
+    if (view === "enquiry") { setTab("enquiries"); openPortfolio(id); }
+  });
 
   useEffect(() => {
     if (!cacheHydrated || !crmCacheKey) return;
@@ -360,6 +397,14 @@ export default function CrmPage() {
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canApprove = can("crm", "approve");
+  const canVerifyPo = canApprove && canApproveQuotation(role);
+  const canApproveManager = canApproveStage("MANAGER");
+  const canApproveFinal = canApproveStage("GENERAL_MANAGER");
+  // The final approval waits for the Manager's, unless this person may give both or the price is below the floor.
+  const canVerifyEstimation = (e: any) =>
+    canApproveFinal &&
+    e.status !== "APPROVED" &&
+    (canApproveManager || e.status === "MANAGER_APPROVED" || (Number(e.proposedQuoteValue) > 0 && Number(e.proposedQuoteValue) < Number(e.commercialFloor)));
   const canStartWorkOrder = can("projects", "create");
   const canDelete = can("crm", "delete");
 
@@ -625,6 +670,13 @@ export default function CrmPage() {
       }
     }
     return { names: localNames, docs };
+  }
+
+  async function uploadPoFile(files: FileList | null, onStored: (url: string) => void) {
+    if (!files?.length) return;
+    const { docs } = await uploadFilesToServer(files);
+    if (docs[0]) onStored(docs[0].url);
+    else setFeedback({ type: "error", text: "The PO file could not be uploaded. Try again, or save without it." });
   }
 
   async function translateVoiceText(text: string, sourceLang: string) {
@@ -921,8 +973,28 @@ export default function CrmPage() {
     }
   }
 
+  /** The details on the screen go along, so a PO that is changed meanwhile is not verified unseen. */
+  function poDecision(qt: any, decision: "APPROVE" | "SEND_BACK") {
+    return { entity: "po_verify", id: qt.id, decision, clientPoNumber: qt.clientPoNumber || "", clientPoDate: qt.clientPoDate ? String(qt.clientPoDate).slice(0, 10) : "", clientPoUrl: qt.clientPoUrl || "" };
+  }
+
+  /** Steps a Branch Admin takes in place of the Manager or GM. */
+  function isApproval(payload: Record<string, any>) {
+    if (payload.entity === "estimation_approve" || payload.entity === "inspection_confirm_scope") return true;
+    if (payload.entity === "po_verify") return payload.decision === "APPROVE";
+    if (payload.entity === "inspection_update") return ["VERIFIED", "REPORT_VERIFIED"].includes(payload.status);
+    if (payload.entity === "quotation_status") return Boolean(payload.approvalStatus);
+    return payload.entity === "estimation" && payload.action === "FINALIZE" && data.estimations.find((e: any) => e.id === payload.id)?.status !== "APPROVED";
+  }
+
   async function patch(payload: Record<string, any>, successMsg?: string) {
     if (busy) return null;
+    if (needsReason && isApproval(payload) && !payload.comments) {
+      const reason = await new Promise<string | null>((resolve) => setReasonRequest({ text: "", resolve }));
+      setReasonRequest(null);
+      if (!reason) return null;
+      payload = { ...payload, comments: reason };
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -961,6 +1033,13 @@ export default function CrmPage() {
       if (reasons.length > 0) results.push({ client: c, reasons });
     }
     return results.slice(0, 3);
+  }
+
+  async function toggleFollowUp(act: any) {
+    if (act.status !== "OPEN") return patch({ entity: "activity_toggle", id: act.id }, "Follow-up reopened");
+    const remarks = await askForNote(`Close follow-up: ${act.title}`, "The note is kept in the follow-up history.", "Close follow-up");
+    if (!remarks) return null;
+    return patch({ entity: "activity_toggle", id: act.id, remarks }, "Follow-up closed");
   }
 
   function continueToEstimation(enquiryId: string, estObj?: any) {
@@ -1032,7 +1111,7 @@ export default function CrmPage() {
             >
               <Download className="h-3.5 w-3.5" /> Export CSV
             </Button>
-            {canCreate && tab !== "estimations" && tab !== "report_creation" && (
+            {canCreate && role !== "SITE_INSPECTOR" && !["estimations", "report_creation", "bor", "purchase_orders"].includes(tab) && (
               <Button size="sm" onClick={openCreate}>
                 <Plus className="h-3.5 w-3.5" /> New {tabLabels[tab]}
               </Button>
@@ -1086,7 +1165,7 @@ export default function CrmPage() {
             { label: "E. BOR", count: (data.bors || []).length, target: "bor" as TabId },
             { label: "F. Estimate", count: data.estimations.length, target: "estimations" as TabId },
             { label: "G. Quote", count: data.quotations.filter((qt: any) => qt.approvalStatus !== "APPROVED").length, target: "quotations" as TabId },
-            { label: "H. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "RECEIVED").length, target: "purchase_orders" as TabId },
+            { label: "H. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED").length, target: "purchase_orders" as TabId },
           ].filter((st) => canSeeCrmPanel(st.target as any)).map((st) => (
             <button
               key={st.label}
@@ -1113,7 +1192,7 @@ export default function CrmPage() {
             { id: "bor", label: "5. BOR", count: (data.bors || []).length },
             { id: "estimations", label: "6. Estimations", count: (data.estimations || []).length },
             { id: "quotations", label: "7. Quotations", count: data.quotations.length },
-            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED").length },
+            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED").length },
             { id: "activities", label: "9. Follow-ups", count: data.activities.filter((a: any) => a.status === "OPEN").length },
           ].filter((t) => canSeeCrmPanel(t.id as any))}
         />
@@ -1166,7 +1245,7 @@ export default function CrmPage() {
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncingLeads ? "animate-spin" : ""}`} /> Sync Mail
                 </Button>
-                <Button
+                {can("settings", "edit") && <Button
                   size="sm"
                   variant="secondary"
                   aria-label="Mail Service Settings"
@@ -1189,7 +1268,7 @@ export default function CrmPage() {
                   }}
                 >
                   <Settings className="h-3.5 w-3.5" /> Mail Settings
-                </Button>
+                </Button>}
               </div>
             </Card>
 
@@ -1205,6 +1284,7 @@ export default function CrmPage() {
                       <th className="py-2 pr-3">Sender / Company</th>
                       <th className="py-2 pr-3">Subject / Scope</th>
                       <th className="py-2 pr-3">Missing Fields</th>
+                      <th className="py-2 pr-3">Owner</th>
                       <th className="py-2 pr-3">Status</th>
                       <th className="py-2">Actions</th>
                     </tr>
@@ -1238,6 +1318,22 @@ export default function CrmPage() {
                             </div>
                           ) : (
                             <Badge label="Complete" className="bg-emerald-50 text-emerald-700 border-emerald-200" />
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {l.enquiryId || l.status === "CLOSED" || !canEdit ? (
+                            <span className="text-slate-600">{l.assignedTo || "—"}</span>
+                          ) : (
+                            <Select
+                              className="w-36"
+                              aria-label={`Owner of ${l.leadNo}`}
+                              disabled={busy}
+                              value={l.assignedUserId || ""}
+                              onChange={(e) => e.target.value && patch({ entity: "lead", id: l.id, assignedUserId: e.target.value }, `${l.leadNo} assigned`)}
+                            >
+                              <option value="">Not assigned</option>
+                              {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+                            </Select>
                           )}
                         </td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
@@ -1322,6 +1418,7 @@ export default function CrmPage() {
                   <Badge label={lead.source} className={lead.source === "EMAIL" ? "bg-sky-50 text-sky-700 border-sky-200" : ""} />
                   <Badge status={lead.status} />
                   <span className="text-slate-500">Received: {formatDate(lead.receivedAt)}</span>
+                  <span className="text-slate-500">Owner: {lead.assignedTo || "Not assigned"}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {lead.status === "NEW" && canCreate && (
@@ -1471,10 +1568,12 @@ export default function CrmPage() {
         const tl = portfolioData.timeline || [];
         const hasOpenClar = (eq.clarifications || []).some((c: any) => c.status === "OPEN");
         const hasInsp = (eq.inspections || []).length > 0;
-        const isScopeConfirmed = !eq.inspectionRequired || (eq.inspections || []).some((i: any) => i.status === "VERIFIED");
+        const isScopeConfirmed = !eq.inspectionRequired || (eq.inspections || []).some((i: any) => ["VERIFIED", "REPORT_VERIFIED"].includes(i.status));
+        const hasReport = (eq.inspections || []).some((i: any) => i.status === "REPORT_VERIFIED");
         const hasBoq = (eq.boqs || []).length > 0;
         const latestEst = (eq.estimations || [])[0];
-        const hasApprovedEst = (eq.estimations || []).some((e: any) => e.status === "APPROVED");
+        const approvedEst = (eq.estimations || []).find((e: any) => e.status === "APPROVED");
+        const hasApprovedEst = Boolean(approvedEst);
         const latestQuote = (eq.quotations || [])[0];
         const hasApprovedQuote = (eq.quotations || []).some((q: any) => q.approvalStatus === "APPROVED");
         const hasSentQuote = (eq.quotations || []).some((q: any) => q.clientStage === "SENT" || q.clientStage === "CONFIRMED");
@@ -1521,10 +1620,10 @@ export default function CrmPage() {
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {canEdit && (
+                  {canEdit && role !== "SITE_INSPECTOR" && (
                     <Button size="sm" variant="secondary" onClick={() => openEdit("enquiry", eq)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                   )}
-                  {canCreate && eq.inspectionRequired && !hasInsp && (() => {
+                  {canCreate && role !== "SITE_INSPECTOR" && eq.inspectionRequired && !hasInsp && (() => {
                     const isEnquiryComplete = Boolean(
                       eq.companyName?.trim() &&
                         !eq.companyName.startsWith("Pending") &&
@@ -1562,10 +1661,14 @@ export default function CrmPage() {
                     );
                   })()}
                   {canCreate && isScopeConfirmed && !latestEst && (
-                    <Button size="sm" onClick={() => { setEditingId(null); setForm({ enquiryId: eq.id, projectDurationUnit: "DAYS", currency: "AED", profitMarkupPct: 35, provisionRatePct: 9, negotiationMode: "NONE", lines: [] }); setModal("estimation"); }}>+ Create Estimation</Button>
+                    hasInsp && !hasReport ? (
+                      canSeeCrmPanel("report_creation") && <Button size="sm" onClick={() => { setPortfolioId(null); setTab("report_creation"); }}>Go to site report</Button>
+                    ) : (
+                      canSeeCrmPanel("bor") && <Button size="sm" onClick={() => { setPortfolioId(null); setTab("bor"); }}>Go to BOR</Button>
+                    )
                   )}
                   {canCreate && hasApprovedEst && !latestQuote && (
-                    <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: eq.companyName, enquiryId: eq.id, estimationId: latestEst?.id || "", formatType: "OVERVIEW", validityDays: 30, subtotal: Number(latestEst?.proposedQuoteValue || latestEst?.grandTotal || 0), lines: [] })); setModal("quotation"); }}>+ Create Quotation</Button>
+                    <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: eq.companyName, enquiryId: eq.id, estimationId: approvedEst.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(approvedEst.proposedQuoteValue || approvedEst.grandTotal || 0), lines: [] })); setModal("quotation"); }}>+ Create Quotation</Button>
                   )}
                 </div>
               </div>
@@ -1761,7 +1864,7 @@ export default function CrmPage() {
                           <div className="flex items-center gap-1.5">
                             <Badge status={i.status} />
                             {canEdit && !i.reportSentAt && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "inspection_report_send", id: i.id, reportPdfName: `${eq.inquiryNo}-report.pdf` }, "Report sent")}><Send className="h-3 w-3" /> Send Report</Button>}
-                            {canApprove && i.status !== "VERIFIED" && <Button size="sm" variant="secondary" onClick={() => { setScopeInsp({ ...i, enquiry: eq }); setScopeForm({ reportPdfName: i.reportPdfName || `${eq.inquiryNo}-report.pdf`, decision: "VERIFIED", clientConfirmedScope: i.findings || eq.scopeOfWorks, clientConfirmMethod: "Email", clientConfirmNotes: "" }); }}>Confirm Scope</Button>}
+                            {canApprove && !["VERIFIED", "REPORT_VERIFIED"].includes(i.status) && <Button size="sm" variant="secondary" onClick={() => { setScopeInsp({ ...i, enquiry: eq }); setScopeForm({ reportPdfName: i.reportPdfName || `${eq.inquiryNo}-report.pdf`, decision: "VERIFIED", clientConfirmedScope: i.findings || eq.scopeOfWorks, clientConfirmMethod: "Email", clientConfirmNotes: "" }); }}>Confirm Scope</Button>}
                           </div>
                         </div>
                       ))}
@@ -1773,19 +1876,19 @@ export default function CrmPage() {
                         <div className="space-y-2">
                           {(eq.boqs || []).map((b: any) => (
                             <div key={b.id} className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5 text-xs">
-                              <div><span className="font-mono font-bold text-brand-700">{b.boqNo}</span> ({b.docType}) · Total {formatMoney(b.grandTotal, "")}</div>
+                              <div><span className="font-mono font-bold text-brand-700">{b.boqNo}</span> ({b.docType}){showPrices && <> · Total {formatMoney(b.grandTotal, "")}</>}</div>
                               <Badge status={b.status} />
                             </div>
                           ))}
                           {(eq.estimations || []).map((est: any) => (
                             <div key={est.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5 text-xs">
                               <div>
-                                <span className="font-mono font-bold text-brand-700">{est.estNo}</span> v{est.version} · Cost {formatMoney(est.grandTotal, "")} · Floor {formatMoney(est.commercialFloor || est.grandTotal, "")} · Quote <strong>{formatMoney(est.proposedQuoteValue || est.grandTotal, "")}</strong>
+                                <span className="font-mono font-bold text-brand-700">{est.estNo}</span> v{est.version}{showPrices && <> · Cost {formatMoney(est.grandTotal, "")} · Floor {formatMoney(est.commercialFloor || est.grandTotal, "")} · Quote <strong>{formatMoney(est.proposedQuoteValue || est.grandTotal, "")}</strong></>}
                               </div>
                               <div className="flex items-center gap-1.5">
                                 <Badge status={est.status} />
-                                {canApprove && (est.status === "SUBMITTED" || est.status === "REVISED" || est.status === "DRAFT") && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "Manager approved")}>Mgr Approve</Button>}
-                                {canApprove && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "GM approved")}>GM Approve</Button>}
+                                {canApproveManager && (est.status === "SUBMITTED" || est.status === "REVISED" || est.status === "DRAFT") && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "Manager approved")}>Mgr Approve</Button>}
+                                {canApproveFinal && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "GM approved")}>GM Approve</Button>}
                               </div>
                             </div>
                           ))}
@@ -1798,13 +1901,13 @@ export default function CrmPage() {
                       {!(eq.quotations?.length) ? <p className="text-xs text-slate-500">No quotations generated yet.</p> : eq.quotations.map((qt: any) => (
                         <div key={qt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-2.5 text-xs">
                           <div>
-                            <span className="font-mono font-bold text-brand-700">{qt.quoteNo}</span> ({qt.formatType}) · Grand Total <strong>{formatMoney(qt.grandTotal, "")}</strong>
+                            <span className="font-mono font-bold text-brand-700">{qt.quoteNo}</span> ({qt.formatType}){showPrices && <> · Grand Total <strong>{formatMoney(qt.grandTotal, "")}</strong></>}
                           </div>
                           <div className="flex items-center gap-1.5">
                             <Badge status={qt.approvalStatus} />
                             <Badge status={qt.clientStage} />
                             {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
-                            {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_send", id: qt.id }, "Quotation sent")}><Send className="h-3 w-3" /> Send</Button>}
+                            {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send</Button>}
                           </div>
                         </div>
                       ))}
@@ -2014,7 +2117,7 @@ export default function CrmPage() {
                               </Button>
                             );
                           })()}
-                          {canEdit && (
+                          {canEdit && role !== "SITE_INSPECTOR" && (
                             <Button
                               size="sm"
                               variant="secondary"
@@ -2029,7 +2132,7 @@ export default function CrmPage() {
                               )}
                             </Button>
                           )}
-                          {canEdit && (
+                          {canEdit && role !== "SITE_INSPECTOR" && (
                             <Button size="sm" variant="ghost" className="w-7 justify-center px-0" aria-label="Edit enquiry" onClick={() => openEdit("enquiry", e)}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
@@ -2102,7 +2205,7 @@ export default function CrmPage() {
                     <Upload className="h-3.5 w-3.5" /> {(insp.reportPdfName || insp.findings || ["REPORT_CREATED", "COMPLETED", "VERIFIED"].includes(insp.status)) ? "Edit Report" : "Add / Upload Report"}
                   </Button>
                 )}
-                {canEdit && insp.status === "COMPLETED" && (
+                {canApprove && insp.status === "COMPLETED" && (
                   <Button
                     size="sm"
                     onClick={() => patch({ entity: "inspection_update", id: insp.id, status: "VERIFIED" }, "Site inspection verified — ready to move to Report Creation")}
@@ -2110,6 +2213,7 @@ export default function CrmPage() {
                     <Check className="h-3.5 w-3.5" /> Verify
                   </Button>
                 )}
+                <DocumentButtons type="site-report" id={insp.id} number={insp.enquiry?.inquiryNo || ""} label="Print report" />
                 {insp.status === "VERIFIED" && tab !== "report_creation" && (
                   <Button size="sm" variant="secondary" onClick={() => { setViewInspectionId(null); setTab("report_creation"); }}>
                     <ArrowRightCircle className="h-3.5 w-3.5 text-emerald-600" /> Move to Report Creation
@@ -2241,7 +2345,7 @@ export default function CrmPage() {
                             <Upload className="h-3 w-3" /> {(i.reportPdfName || i.findings || ["REPORT_CREATED", "COMPLETED", "VERIFIED"].includes(i.status)) ? "Edit Report" : "Add Report"}
                           </Button>
                         )}
-                        {canEdit && i.status === "COMPLETED" && (
+                        {canApprove && i.status === "COMPLETED" && (
                           <Button
                             size="sm"
                             disabled={busy}
@@ -2301,7 +2405,7 @@ export default function CrmPage() {
                 <Button size="sm" variant="secondary" onClick={() => exportEstimationAsImage(est)}><ImageIcon className="h-3.5 w-3.5" /> Image</Button>
                 <Button size="sm" variant="secondary" onClick={() => exportEstimationAsPdf(est)}><Printer className="h-3.5 w-3.5" /> PDF</Button>
                 <Button size="sm" variant="secondary" onClick={() => downloadCsv(`${est.estNo}.csv`, ["Head", "Description", "Unit", "Duration", "Qty", "Rate", "Total"], (est.lines || []).map((l: any) => [l.head, l.description, l.unit, l.duration || "", l.qty, l.unitCost, l.totalCost]))}><Download className="h-3.5 w-3.5" /> Excel</Button>
-                {canEdit && est.status !== "APPROVED" && (
+                {canVerifyEstimation(est) && (
                   <Button size="sm" onClick={() => patch({ entity: "estimation", id: est.id, action: "FINALIZE" }, `${est.estNo} verified`)}><Check className="h-3.5 w-3.5" /> Verify</Button>
                 )}
                 {canCreate && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation", id: est.id, action: "REVISE" }, `${est.estNo} moved to Revised`)}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>}
@@ -2496,7 +2600,12 @@ export default function CrmPage() {
                             <RefreshCcw className="h-3 w-3" /> Revise
                           </Button>
                         )}
-                        {preEstDone && canEdit && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
+                        {preEstDone && canApproveManager && !canApproveFinal && ["COMPLETED", "SUBMITTED"].includes(e.status) && (
+                          <Button size="sm" disabled={busy} onClick={() => patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved, waiting for the GM")}>
+                            <Check className="h-3 w-3" /> Approve
+                          </Button>
+                        )}
+                        {preEstDone && canVerifyEstimation(e) && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
                           <Button
                             size="sm"
                             disabled={busy}
@@ -2537,17 +2646,17 @@ export default function CrmPage() {
                                 </button>
                               </>
                             )}
-                            {preEstDone && canApprove && (e.status === "COMPLETED" || e.status === "SUBMITTED") && (
+                            {preEstDone && canApproveManager && (e.status === "COMPLETED" || e.status === "SUBMITTED") && (
                               <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved — pending GM"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
                                 <Check className="h-3.5 w-3.5" /> Mgr Approve
                               </button>
                             )}
-                            {preEstDone && canApprove && e.status === "MANAGER_APPROVED" && (
+                            {preEstDone && canApproveFinal && e.status === "MANAGER_APPROVED" && (
                               <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "GENERAL_MANAGER" }, "GM approved — ready for quotation"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
                                 <Check className="h-3.5 w-3.5" /> GM Approve
                               </button>
                             )}
-                            {preEstDone && canApprove && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
+                            {preEstDone && (e.status === "MANAGER_APPROVED" ? canApproveFinal : canApproveManager) && ["COMPLETED", "SUBMITTED", "MANAGER_APPROVED"].includes(e.status) && (
                               <button type="button" onClick={() => { setEstMenuId(null); setRejectModal({ entity: "estimation_reject", id: e.id, stage: e.status === "MANAGER_APPROVED" ? "GENERAL_MANAGER" : "MANAGER", label: e.estNo, reason: "" }); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-600 hover:bg-rose-50">
                                 <XCircle className="h-3.5 w-3.5" /> Return
                               </button>
@@ -2857,10 +2966,11 @@ export default function CrmPage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <Button size="sm" variant="secondary" onClick={() => setViewInspectionId(i.id)}><Eye className="h-3.5 w-3.5" /> View Details</Button>
+                        <DocumentButtons type="site-report" id={i.id} number={i.enquiry?.inquiryNo || ""} label="Print report" />
                         {i.externalReportName && (
                           <Button size="sm" variant="secondary" onClick={() => openDocPreview(i.externalReportName, "External Report", undefined, i.externalReportUrl)}><FileText className="h-3.5 w-3.5" /> Preview Report</Button>
                         )}
-                        {canEdit && i.externalReportName && i.status !== "REPORT_VERIFIED" && (
+                        {canApprove && i.externalReportName && i.status !== "REPORT_VERIFIED" && (
                           <Button
                             size="sm"
                             disabled={busy}
@@ -2966,6 +3076,7 @@ export default function CrmPage() {
                     projectTitle: "",
                     notes: "",
                     lines: [{ itemName: "", description: "", unit: "NOS", qty: 1, unitPrice: 0 }],
+                    supplierOffers: [],
                   })
                 }
               >
@@ -2983,6 +3094,7 @@ export default function CrmPage() {
                   <th className="py-2 pr-3">Company</th>
                   <th className="py-2 pr-3">Project / Scope</th>
                   <th className="py-2 pr-3">Items</th>
+                  <th className="py-2 pr-3">Supplier Offers</th>
                   <th className="py-2 pr-3">Total Value</th>
                   <th className="py-2 pr-3">Rev</th>
                   <th className="py-2 pr-3">Status</th>
@@ -2996,6 +3108,7 @@ export default function CrmPage() {
                     <td className="py-2.5 pr-3 font-semibold">{b.companyName}<div className="text-[10px] text-slate-400">{b.enquiry?.inquiryNo || ""}</div></td>
                     <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{b.projectTitle || "—"}</td>
                     <td className="py-2.5 pr-3">{(b.lines || []).length}</td>
+                    <td className="py-2.5 pr-3">{(b.supplierOffers || []).length || "None"}</td>
                     <td className="py-2.5 pr-3 font-mono font-bold">{formatMoney(b.totalAmount || 0, "AED")}</td>
                     <td className="py-2.5 pr-3">Rev {b.revision || 1}</td>
                     <td className="py-2.5 pr-3"><Badge status={b.status} /></td>
@@ -3580,8 +3693,10 @@ export default function CrmPage() {
             }}
           >
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="Link Enquiry">
+              <Field label="Enquiry" required>
                 <Select
+                  required
+                  disabled={Boolean(borModal.id)}
                   value={borModal.enquiryId || ""}
                   onChange={(e) => {
                     const enq = (data.enquiries || []).find((x: any) => x.id === e.target.value);
@@ -3593,7 +3708,7 @@ export default function CrmPage() {
                     });
                   }}
                 >
-                  <option value="">-- optional --</option>
+                  <option value="">Select</option>
                   {(data.enquiries || []).map((enq: any) => (
                     <option key={enq.id} value={enq.id}>{enq.inquiryNo} — {enq.companyName}</option>
                   ))}
@@ -3796,6 +3911,67 @@ export default function CrmPage() {
               </button>
             </div>
 
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold uppercase text-slate-500">Supplier Offers</span>
+                <span className="text-[11px] text-slate-400">Copied into the estimation when this BOR is verified</span>
+              </div>
+              {(borModal.supplierOffers || []).map((offer: any, idx: number) => {
+                const setOffer = (changes: Record<string, any>) =>
+                  setBorModal((prev: any) => prev && { ...prev, supplierOffers: prev.supplierOffers.map((o: any, i: number) => (i === idx ? { ...o, ...changes } : o)) });
+                return (
+                  <div key={idx} className="grid grid-cols-1 items-end gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-2 sm:grid-cols-12">
+                    <div className="sm:col-span-3"><Field label="Supplier" required>
+                      <Input
+                        required
+                        list="crm-bor-suppliers-list"
+                        value={offer.vendorName || ""}
+                        onChange={(e) => {
+                          const vendor = (data.vendors || []).find((v: any) => v.name.toLowerCase() === e.target.value.trim().toLowerCase());
+                          setOffer({ vendorName: e.target.value, vendorId: vendor?.id || null });
+                        }}
+                      />
+                    </Field></div>
+                    <div className="sm:col-span-2"><Field label="Offer Value">
+                      <Input type="number" min="0" step="0.01" value={offer.quoteValue ?? ""} onChange={(e) => setOffer({ quoteValue: e.target.value })} />
+                    </Field></div>
+                    <div className="sm:col-span-2"><Field label="Valid Until">
+                      <Input type="date" value={offer.validUntil ? String(offer.validUntil).slice(0, 10) : ""} onChange={(e) => setOffer({ validUntil: e.target.value })} />
+                    </Field></div>
+                    <div className="sm:col-span-2"><Field label="Offer File">
+                      {offer.quotationDocUrl ? (
+                        <span className="flex items-center gap-1 text-[11px]">
+                          <button type="button" className="truncate text-brand-700 hover:underline" onClick={() => openDocPreview(offer.quotationDocName || "Supplier offer", offer.vendorName || "Supplier offer", undefined, offer.quotationDocUrl)}>{offer.quotationDocName || "View file"}</button>
+                          <button type="button" aria-label="Remove offer file" onClick={() => setOffer({ quotationDocName: "", quotationDocUrl: "" })} className="rounded p-0.5 text-slate-400 hover:text-rose-600"><X className="h-3 w-3" /></button>
+                        </span>
+                      ) : (
+                        <input
+                          type="file"
+                          accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
+                          className="w-full text-[11px]"
+                          onChange={async (e) => {
+                            const { docs } = await uploadFilesToServer(e.target.files);
+                            if (docs[0]) setOffer({ quotationDocName: docs[0].name, quotationDocUrl: docs[0].url });
+                            else setFeedback({ type: "error", text: "The offer file could not be uploaded" });
+                          }}
+                        />
+                      )}
+                    </Field></div>
+                    <div className="sm:col-span-2"><Field label="Notes">
+                      <Input value={offer.notes || ""} onChange={(e) => setOffer({ notes: e.target.value })} />
+                    </Field></div>
+                    <button type="button" aria-label="Remove supplier offer" className="mb-2 justify-self-center rounded p-0.5 text-rose-500 hover:bg-rose-50 sm:col-span-1" onClick={() => setBorModal({ ...borModal, supplierOffers: borModal.supplierOffers.filter((_: any, i: number) => i !== idx) })}><X className="h-3.5 w-3.5" /></button>
+                  </div>
+                );
+              })}
+              <datalist id="crm-bor-suppliers-list">
+                {(data.vendors || []).map((v: any) => <option key={v.id} value={v.name} />)}
+              </datalist>
+              <Button type="button" size="sm" variant="secondary" onClick={() => setBorModal({ ...borModal, supplierOffers: [...(borModal.supplierOffers || []), { vendorName: "", quoteValue: "", validUntil: "", notes: "" }] })}>
+                <Plus className="h-3.5 w-3.5" /> Add Supplier Offer
+              </Button>
+            </div>
+
             <Field label="Notes">
               <Textarea rows={2} value={borModal.notes || ""} onChange={(e) => setBorModal({ ...borModal, notes: e.target.value })} />
             </Field>
@@ -3878,7 +4054,7 @@ export default function CrmPage() {
                 )}
                 {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
                 {canEdit && qt.approvalStatus === "APPROVED" && (
-                  <Button size="sm" variant="secondary" onClick={() => { setEmailModalQuote(qt); setEmailForm({ to: "", cc: "", subject: `${qt.quoteNo} — ${qt.subject || qt.companyName}`, message: `Please find attached our commercial quotation ${qt.quoteNo}.` }); }}><Send className="h-3.5 w-3.5" /> Send by Email</Button>
+                  <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3.5 w-3.5" /> Send by Email</Button>
                 )}
                 {canStartWorkOrder && qt.poStatus === "RECEIVED" && <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Work Order</Button>}
                 {canDelete && (
@@ -4006,7 +4182,7 @@ export default function CrmPage() {
                                     <thead>
                                       <tr className={`border-b text-[11px] uppercase ${isDarkPage ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-500"}`}>
                                         <th className="py-1.5 pr-2">Description</th>
-                                        <th className="py-1.5 pr-2">Vendor</th>
+                                        <th className="no-print py-1.5 pr-2">Vendor</th>
                                         <th className="py-1.5 pr-2">Duration</th>
                                         <th className="py-1.5 pr-2">Qty</th>
                                         <th className="py-1.5 pr-2">Unit Rate</th>
@@ -4017,7 +4193,7 @@ export default function CrmPage() {
                                       {qt.lines.map((l: any, lIdx: number) => (
                                         <tr key={l.id} className="break-inside-avoid">
                                           <td className="py-2 pr-2 font-medium">{l.description}</td>
-                                          <td className={`py-2 pr-2 text-[11px] ${mutedTextCls}`}>{resolveLineVendor(l, lIdx)}</td>
+                                          <td className={`no-print py-2 pr-2 text-[11px] ${mutedTextCls}`}>{resolveLineVendor(l, lIdx)}</td>
                                           <td className="py-2 pr-2">{l.duration || "—"}</td>
                                           <td className="py-2 pr-2">{Number(l.qty)}</td>
                                           <td className="py-2 pr-2">{formatMoney(l.unitPrice, "")}</td>
@@ -4171,7 +4347,7 @@ export default function CrmPage() {
                       onClick={() => openDocPreview(qt.clientPoUrl, `Quotation ${qt.quoteNo} · Client PO`, qt.clientPoNumber ? `PO #: ${qt.clientPoNumber}` : undefined)}
                       className="inline-flex items-center gap-1 text-brand-700 hover:underline truncate max-w-full"
                     >
-                      <Eye className="h-3 w-3 shrink-0" /> PO File: {qt.clientPoUrl}
+                      <Eye className="h-3 w-3 shrink-0" /> PO File: {storedFileName(qt.clientPoUrl)}
                     </button>
                   )}
                 </div>
@@ -4288,9 +4464,9 @@ export default function CrmPage() {
                           </Button>
                         )}
                         {canEdit && qt.approvalStatus === "APPROVED" && (!qt.poStatus || qt.poStatus === "NONE" || qt.poStatus === "REVISED") && (
-                          <Button size="sm" variant="secondary" onClick={() => { setEmailModalQuote(qt); setEmailForm({ to: "", cc: "", subject: `${qt.quoteNo} — ${qt.subject || qt.companyName}`, message: `Please find attached our commercial quotation ${qt.quoteNo}.` }); }}><Send className="h-3 w-3" /> Send to Client</Button>
+                          <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send to Client</Button>
                         )}
-                        {(qt.poStatus === "AWAITING_PO" || qt.poStatus === "RECEIVED") && (
+                        {(qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED") && (
                           <Button size="sm" variant="secondary" onClick={() => setTab("purchase_orders")}>Open PO</Button>
                         )}
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit quotation" onClick={() => openEdit("quotation", qt)}><Pencil className="h-3.5 w-3.5" /></Button>}
@@ -4346,11 +4522,11 @@ export default function CrmPage() {
               </div>
               {canEdit && <Button size="sm" variant="secondary" onClick={() => openEdit("client", cl)}><Pencil className="h-3.5 w-3.5" /> Edit Client</Button>}
             </Card>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            {showPrices && <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <Card className="p-3"><div className="text-slate-500">Credit Limit</div><div className="text-base font-bold">{formatMoney(cl.creditLimit, "AED")} ({cl.creditDays}d)</div></Card>
               <Card className="p-3"><div className="text-slate-500">Old Balance</div><div className="text-base font-bold">{formatMoney(cl.oldBalance, "AED")}</div></Card>
               <Card className="p-3"><div className="text-slate-500">Current Exposure</div><div className="text-base font-bold text-brand-700">{formatMoney(cl.currentExposure, "AED")}</div></Card>
-            </div>
+            </div>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <Card className="p-4 space-y-2">
                 <div className="font-semibold uppercase text-slate-500">Enquiries ({clEnqs.length})</div>
@@ -4373,16 +4549,27 @@ export default function CrmPage() {
       {/* PURCHASE ORDERS (PO) PANEL */}
       {tab === "purchase_orders" && (() => {
         const poQuotes = (data.quotations || []).filter((qt: any) =>
-          (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED") &&
+          (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED") &&
           (!q || qt.quoteNo.toLowerCase().includes(q) || qt.companyName.toLowerCase().includes(q) || (qt.clientPoNumber || "").toLowerCase().includes(q)),
         );
+        const receivedPoCount = (data.quotations || []).filter((qt: any) => qt.poStatus === "RECEIVED").length;
         return (
           <Card className="p-4 overflow-x-auto space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Purchase Orders (Client PO Tracking)</h3>
-                <p className="text-[11px] text-slate-500">Quotations marked as Sent appear here. Upload received PO or Revise back to Estimation with remarks.</p>
+                <p className="text-[11px] text-slate-500">Quotations marked as Sent appear here. Upload the client&apos;s PO, then a Manager verifies it and the work order can start. Revise sends it back to Estimation with remarks.</p>
               </div>
+              <Link
+                href={`/app/${companySlug}/projects?tab=handover`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+              >
+                <ArrowRightCircle className="h-3.5 w-3.5" />
+                <span>Switch to Project Panel</span>
+                <span className="rounded-full bg-brand-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                  {receivedPoCount}
+                </span>
+              </Link>
             </div>
             {poQuotes.length === 0 ? <EmptyState title="No quotations in PO stage yet" description="Mark an approved quotation as Sent to move it into Purchase Orders." /> : (
               <table className="w-full text-left text-xs">
@@ -4405,11 +4592,11 @@ export default function CrmPage() {
                       </td>
                       <td className="py-2.5 pr-3 font-semibold">{qt.companyName}</td>
                       <td className="py-2.5 pr-3 font-bold">{formatMoney(qt.grandTotal, "")}</td>
-                      <td className="py-2.5 pr-3"><Badge status={qt.poStatus || "AWAITING_PO"} /></td>
+                      <td className="py-2.5 pr-3"><Badge status={qt.poStatus || "AWAITING_PO"} label={qt.poStatus === "TO_VERIFY" ? "To verify" : undefined} /></td>
                       <td className="py-2.5 pr-3">
                         {qt.clientPoNumber ? (
                           <div className="space-y-0.5">
-                            <div className="font-mono font-semibold text-emerald-700">{qt.clientPoNumber}</div>
+                            <div className="flex items-center gap-1 font-mono font-semibold text-emerald-700">{qt.clientPoNumber} <DocumentButtons type="purchase-order" id={qt.id} number={qt.clientPoNumber} /></div>
                             {qt.clientPoDate && <div className="text-[10px] text-slate-500">{formatDate(qt.clientPoDate)}</div>}
                             {qt.clientPoUrl && (
                               <button type="button" onClick={() => openDocPreview(qt.clientPoUrl, `PO — ${qt.quoteNo}`)} className="inline-flex items-center gap-1 text-[11px] text-brand-700 hover:underline">
@@ -4431,11 +4618,11 @@ export default function CrmPage() {
                                   clientPoNumber: qt.clientPoNumber || "",
                                   clientPoDate: qt.clientPoDate ? String(qt.clientPoDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
                                   clientPoUrl: qt.clientPoUrl || "",
-                                  poRemarks: qt.poRemarks || "",
+                                  poRemarks: qt.poRemarks?.startsWith("Sent back by") ? "" : qt.poRemarks || "",
                                 });
                               }}
                             >
-                              <Upload className="h-3 w-3" /> PO Received
+                              <Upload className="h-3 w-3" /> {qt.poStatus === "TO_VERIFY" ? "Change PO" : "PO Received"}
                             </Button>
                           )}
                           {canEdit && (
@@ -4450,10 +4637,15 @@ export default function CrmPage() {
                               <RefreshCcw className="h-3 w-3" /> Revise → Est
                             </Button>
                           )}
-                          {canStartWorkOrder && qt.poStatus === "RECEIVED" && (
-                            <Button size="sm" onClick={() => openWorkOrder(qt.id)}>
-                              <ArrowRightCircle className="h-3 w-3" /> Work Order
-                            </Button>
+                          {canVerifyPo && qt.poStatus === "TO_VERIFY" && (
+                            <>
+                              <Button size="sm" onClick={() => patch(poDecision(qt, "APPROVE"), `Client PO for ${qt.quoteNo} verified. The work order can start.`)}>
+                                <CheckCircle2 className="h-3 w-3" /> Verify PO
+                              </Button>
+                              <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setRejectModal({ entity: "po_verify", id: qt.id, label: `the client PO for ${qt.quoteNo}`, reason: "" })}>
+                                <XCircle className="h-3 w-3" /> Send back
+                              </Button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -4493,11 +4685,9 @@ export default function CrmPage() {
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Select className="w-40" value={followUpFilter.stage} onChange={(e) => setFollowUpFilter({ ...followUpFilter, stage: e.target.value })}>
-                  <option value="ALL">All Stages</option>
-                  {["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"].map((s) => (
-                    <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                  ))}
+                <Select className="w-52" value={followUpFilter.stage} onChange={(e) => setFollowUpFilter({ ...followUpFilter, stage: e.target.value })}>
+                  <option value="ALL">All follow-ups</option>
+                  {FOLLOW_UP_TYPES.map((t) => <option key={t.stage} value={t.stage}>{t.label}</option>)}
                 </Select>
                 <Select className="w-40" value={followUpFilter.person} onChange={(e) => setFollowUpFilter({ ...followUpFilter, person: e.target.value })}>
                   <option value="ALL">All Assignees</option>
@@ -4511,10 +4701,9 @@ export default function CrmPage() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                    <th className="py-2 pr-3">Stage</th>
                     <th className="py-2 pr-3">Type</th>
                     <th className="py-2 pr-3">Title</th>
-                    <th className="py-2 pr-3">Enquiry / Quote / Client</th>
+                    <th className="py-2 pr-3">Lead / Enquiry / Quote</th>
                     <th className="py-2 pr-3">Assigned Person</th>
                     <th className="py-2 pr-3 whitespace-nowrap">Due Date</th>
                     <th className="py-2 pr-3">Daily Logs</th>
@@ -4527,14 +4716,21 @@ export default function CrmPage() {
                     const logs: any[] = a.logs || [];
                     return (
                       <tr key={a.id}>
-                        <td className="py-2.5 pr-3"><Badge label={(a.stage || "ENQUIRY").replace(/_/g, " ")} className="bg-brand-50 text-brand-800 border-brand-200" /></td>
-                        <td className="py-2.5 pr-3"><Badge label={a.kind.replace(/_/g, " ")} /></td>
+                        <td className="py-2.5 pr-3"><Badge label={followUpLabel(a.stage)} className="bg-brand-50 text-brand-800 border-brand-200" /></td>
                         <td className="py-2.5 pr-3 font-semibold">
                           <button type="button" className="text-left text-brand-700 hover:underline" onClick={() => setViewActivityId(a.id)}>
                             {a.title}
                           </button>
                         </td>
-                        <td className="py-2.5 pr-3">{a.quotation?.quoteNo || a.enquiry?.inquiryNo || a.client?.name || "—"}</td>
+                        <td className="py-2.5 pr-3">
+                          {a.stage === "LEAD" && a.leadId ? (
+                            <button type="button" className="text-brand-700 hover:underline" onClick={() => setViewLeadId(a.leadId)}>{a.lead?.leadNo}</button>
+                          ) : a.stage === "QUOTATION" && a.quotationId ? (
+                            <button type="button" className="text-brand-700 hover:underline" onClick={() => setViewQuotationId(a.quotationId)}>{a.quotation?.quoteNo}</button>
+                          ) : a.enquiryId ? (
+                            <button type="button" className="text-brand-700 hover:underline" onClick={() => { setTab("enquiries"); openPortfolio(a.enquiryId); }}>{a.enquiry?.inquiryNo}</button>
+                          ) : a.client?.name || "—"}
+                        </td>
                         <td className="py-2.5 pr-3 font-medium">{a.assignedTo || "—"}</td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(a.dueDate)}</td>
                         <td className="py-2.5 pr-3">
@@ -4552,15 +4748,15 @@ export default function CrmPage() {
                                 size="sm"
                                 onClick={() => {
                                   setDailyLogActivity(a);
-                                  setDailyLogForm({ stage: a.stage || "ENQUIRY", logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
+                                  setDailyLogForm({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
                                 }}
                               >
                                 Log Daily
                               </Button>
                             )}
-                            {canEdit && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "activity_toggle", id: a.id }, "Follow-up updated")}>{a.status === "DONE" ? "Reopen" : "Done"}</Button>}
+                            {canEdit && <Button size="sm" variant="secondary" onClick={() => toggleFollowUp(a)}>{a.status === "OPEN" ? "Close" : "Reopen"}</Button>}
                             {canEdit && <Button size="sm" variant="ghost" aria-label="Edit follow-up" onClick={() => openEdit("activity", a)}><Pencil className="h-3.5 w-3.5" /></Button>}
-                            {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete follow-up" onClick={() => setConfirm({ entity: "activity", id: a.id, label: a.title })}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                            {canDelete && a.status === "OPEN" && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Cancel follow-up" onClick={() => setConfirm({ entity: "activity", id: a.id, label: `Follow-up: ${a.title}`, isArchive: true })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                           </div>
                         </td>
                       </tr>
@@ -4752,6 +4948,12 @@ export default function CrmPage() {
               </Select>
             </Field>
           </div>
+          <Field label="Owner">
+            <Select value={form.assignedUserId || ""} onChange={(e) => setForm({ ...form, assignedUserId: e.target.value })}>
+              <option value="">Me</option>
+              {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+            </Select>
+          </Field>
           <Field label="Scope of Works"><Textarea rows={3} value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} /></Field>
           <Field label="Optional Attachments (PDF / Drawings / Images)">
             <Input
@@ -4985,9 +5187,9 @@ export default function CrmPage() {
           </div>
           <Field label="Address"><Textarea rows={2} value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} /></Field>
           <div className="grid grid-cols-3 gap-3">
-            <Field label="Credit Limit" required><Input type="number" required value={form.creditLimit ?? 0} onChange={(e) => setForm({ ...form, creditLimit: e.target.value })} /></Field>
+            {showPrices && <Field label="Credit Limit" required><Input type="number" required value={form.creditLimit ?? 0} onChange={(e) => setForm({ ...form, creditLimit: e.target.value })} /></Field>}
             <Field label="Credit Days" required><Input type="number" required value={form.creditDays ?? 30} onChange={(e) => setForm({ ...form, creditDays: e.target.value })} /></Field>
-            <Field label="Old Balance"><Input type="number" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>
+            {showPrices && <Field label="Old Balance"><Input type="number" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Registration Date" required><Input type="date" required value={form.registrationDate || ""} onChange={(e) => setForm({ ...form, registrationDate: e.target.value })} /></Field>
@@ -6995,7 +7197,7 @@ export default function CrmPage() {
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Link Enquiry (Optional)"><Select value={form.enquiryId || ""} onChange={(e) => setForm({ ...form, enquiryId: e.target.value })}><option value="">None</option>{data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}</Select></Field>
-                <Field label="Link Estimation (Optional)"><Select value={form.estimationId || ""} onChange={(e) => setForm({ ...form, estimationId: e.target.value })}><option value="">None</option>{data.estimations.map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
+                <Field label={editingId ? "Linked Estimation" : "Approved Estimation"} required={!editingId}><Select required={!editingId} value={form.estimationId || ""} onChange={(e) => setForm({ ...form, estimationId: e.target.value })}><option value="">{editingId ? "None" : "Choose an approved estimation"}</option>{data.estimations.filter((e: any) => e.status === "APPROVED" || e.id === form.estimationId).map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
               </div>
               {(() => {
                 const linkedEst = (data.estimations || []).find((x: any) => x.id === form.estimationId);
@@ -7159,15 +7361,12 @@ export default function CrmPage() {
             <Input
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
-              onChange={(e) => {
-                const name = registerFiles(e.target.files);
-                if (name) setForm({ ...form, clientPoUrl: name });
-              }}
+              onChange={(e) => uploadPoFile(e.target.files, (clientPoUrl) => setForm((prev) => ({ ...prev, clientPoUrl })))}
             />
             {form.clientPoUrl && (
               <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
   <button type="button" onClick={() => openDocPreview(form.clientPoUrl, "Quotation PO")} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
-                  <Eye className="h-3 w-3" /> Preview PO File: {form.clientPoUrl}
+                  <Eye className="h-3 w-3" /> Preview PO File: {storedFileName(form.clientPoUrl)}
                 </button>
   <button type="button" aria-label="Cancel PO file" title="Remove attached PO file" onClick={() => setForm({ ...form, clientPoUrl: "" })} className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
                   <X className="h-3 w-3" />
@@ -7301,50 +7500,44 @@ export default function CrmPage() {
         </form>
       </Modal>
 
-      <Modal open={modal === "activity"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Follow-up" : "New Follow-up / Reminder"}>
+      <Modal open={modal === "activity"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Follow-up" : "New Follow-up"}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submitForm("activity", form); }}>
-          <div className="grid grid-cols-3 gap-3">
-            <Field label="Stage">
-              <Select value={form.stage || "ENQUIRY"} onChange={(e) => setForm({ ...form, stage: e.target.value })}>
-                {["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"].map((s) => (
-                  <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                ))}
+          {!editingId && (() => {
+            const stage = form.stage || "LEAD";
+            const records: Array<{ id: string; label: string }> =
+              stage === "LEAD"
+                ? (data.leads || []).filter((l: any) => !l.enquiryId && l.status !== "CLOSED").map((l: any) => ({ id: l.id, label: `${l.leadNo} — ${l.companyName || l.senderName || "Unknown"}` }))
+                : stage === "ENQUIRY"
+                  ? (data.enquiries || []).map((e: any) => ({ id: e.id, label: `${e.inquiryNo} — ${e.companyName}` }))
+                  : (data.quotations || []).filter((x: any) => x.clientStage === "SENT").map((x: any) => ({ id: x.id, label: `${x.quoteNo} — ${x.companyName}` }));
+            return (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Type">
+                  <Select value={stage} onChange={(e) => setForm({ ...form, stage: e.target.value, recordId: "" })}>
+                    {FOLLOW_UP_TYPES.map((t) => <option key={t.stage} value={t.stage}>{t.label}</option>)}
+                  </Select>
+                </Field>
+                <Field label={FOLLOW_UP_TYPES.find((t) => t.stage === stage)?.record || "Record"} required>
+                  <Select required value={form.recordId || ""} onChange={(e) => setForm({ ...form, stage, recordId: e.target.value })}>
+                    <option value="">Select</option>
+                    {records.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+                  </Select>
+                </Field>
+              </div>
+            );
+          })()}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Assigned To">
+              <Select value={form.assignedUserId || ""} onChange={(e) => setForm({ ...form, assignedUserId: e.target.value })}>
+                <option value="">{editingId ? form.assignedTo || "Not assigned" : "Me"}</option>
+                {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
               </Select>
             </Field>
-            <Field label="Type"><Select value={form.kind || "FOLLOW_UP"} onChange={(e) => setForm({ ...form, kind: e.target.value })}><option value="FOLLOW_UP">Follow-up</option><option value="REMINDER">Reminder</option><option value="CALLBACK">Callback</option><option value="AMC">AMC Renewal</option></Select></Field>
             <Field label="Due Date" required><Input type="date" required value={form.dueDate || ""} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} /></Field>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Title" required><Input required value={form.title || ""} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field>
-            <Field label="Assigned Follow-up Person">
-              <Select value={form.assignedTo || ""} onChange={(e) => setForm({ ...form, assignedTo: e.target.value })}>
-                <option value="">Current User (Auto)</option>
-                {(data.users || []).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName}</option>)}
-              </Select>
-            </Field>
-          </div>
-          <Field label="Enquiry" required>
-            <Select
-              required
-              value={form.enquiryId || ""}
-              onChange={(e) => {
-                const enqId = e.target.value;
-                const enq = (data.enquiries || []).find((x: any) => x.id === enqId);
-                const linkedQt = (data.quotations || []).find((qt: any) => qt.enquiryId === enqId);
-                setForm({
-                  ...form,
-                  enquiryId: enqId,
-                  clientId: enq?.clientId || "",
-                  quotationId: linkedQt?.id || "",
-                });
-              }}
-            >
-              <option value="">Select enquiry</option>
-              {data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}
-            </Select>
-          </Field>
+          <Field label="Title" required={Boolean(editingId)}><Input required={Boolean(editingId)} value={form.title || ""} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Leave empty to use the record's name" /></Field>
           <Field label="Notes"><Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
-          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
+          <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit" disabled={busy}>Save</Button></div>
         </form>
       </Modal>
 
@@ -7447,11 +7640,12 @@ export default function CrmPage() {
               } else {
                 const res = await patch(
                   { entity: "inspection_confirm_scope", id: scopeInsp.id, ...scopeForm },
-                  "Inspection verified — moved to Estimation",
+                  "Inspection verified — moved to Report Creation",
                 );
                 if (res?.ok) {
-                  continueToEstimation(scopeInsp.enquiryId, res.estimation);
-                  return;
+                  setViewInspectionId(null);
+                  setPortfolioId(null);
+                  setTab("report_creation");
                 }
               }
               setScopeInsp(null);
@@ -7518,11 +7712,55 @@ export default function CrmPage() {
         )}
       </Modal>
 
+      {/* BRANCH ADMIN APPROVAL REASON */}
+      <Modal open={Boolean(reasonRequest)} onClose={() => reasonRequest?.resolve(null)} title="Reason for approval" zIndexClass="z-[70]">
+        {reasonRequest && (
+          <form
+            className="space-y-3"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              reasonRequest.resolve(reasonRequest.text.trim());
+            }}
+          >
+            <p className="text-xs text-slate-600">You are approving in place of the Manager or GM. Your name and reason are kept in the approval history.</p>
+            <Field label="Reason" required>
+              <Textarea rows={3} required minLength={3} autoFocus value={reasonRequest.text} onChange={(e) => setReasonRequest({ ...reasonRequest, text: e.target.value })} placeholder="For example: Manager on leave, client needs the quotation today" />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" type="button" onClick={() => reasonRequest.resolve(null)}>Cancel</Button>
+              <Button type="submit" disabled={reasonRequest.text.trim().length < 3}>Approve</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* CLIENT FOLLOW-UP CLOSING NOTE */}
+      <Modal open={Boolean(noteRequest)} onClose={() => noteRequest?.resolve(null)} title={noteRequest?.title || ""} zIndexClass="z-[80]">
+        {noteRequest && (
+          <form
+            className="space-y-3"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              noteRequest.resolve(noteRequest.text.trim());
+            }}
+          >
+            <p className="text-xs text-slate-600">{noteRequest.message}</p>
+            <Field label="What did the client say?" required>
+              <Textarea rows={3} required minLength={3} autoFocus value={noteRequest.text} onChange={(e) => setNoteRequest({ ...noteRequest, text: e.target.value })} placeholder="For example: Called the client, they agreed to go ahead" />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" type="button" onClick={() => noteRequest.resolve(null)}>Cancel</Button>
+              <Button type="submit" disabled={noteRequest.text.trim().length < 3}>{noteRequest.action}</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
       {/* MANDATORY RETURN / REJECTION REASON MODAL (EST-03 / QUO-02) */}
       <Modal
         open={Boolean(rejectModal)}
         onClose={() => setRejectModal(null)}
-        title={`Return ${rejectModal?.label || ""} for Revision`}
+        title={rejectModal?.entity === "po_verify" ? `Send back ${rejectModal.label}` : `Return ${rejectModal?.label || ""} for Revision`}
       >
         <form
           className="space-y-3"
@@ -7531,6 +7769,9 @@ export default function CrmPage() {
             if (!rejectModal) return;
             if (rejectModal.entity === "estimation_reject") {
               await patch({ entity: "estimation_reject", id: rejectModal.id, stage: rejectModal.stage, rejectionReason: rejectModal.reason }, "Returned to BA for revision");
+            } else if (rejectModal.entity === "po_verify") {
+              const qt = data.quotations.find((x: any) => x.id === rejectModal.id);
+              if (qt) await patch({ ...poDecision(qt, "SEND_BACK"), comments: rejectModal.reason }, "Client PO sent back");
             } else {
               await patch({ entity: "quotation_status", id: rejectModal.id, approvalStatus: "REJECTED", comments: rejectModal.reason }, "Quotation returned to BA");
             }
@@ -7543,12 +7784,12 @@ export default function CrmPage() {
               required
               value={rejectModal?.reason || ""}
               onChange={(e) => rejectModal && setRejectModal({ ...rejectModal, reason: e.target.value })}
-              placeholder="Specify required cost, scope, or pricing corrections..."
+              placeholder={rejectModal?.entity === "po_verify" ? "For example: the amount on the PO is lower than our quotation" : "Specify required cost, scope, or pricing corrections..."}
             />
           </Field>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" type="button" onClick={() => setRejectModal(null)}>Cancel</Button>
-            <Button type="submit" variant="danger">Return for Rework</Button>
+            <Button type="submit" variant="danger">{rejectModal?.entity === "po_verify" ? "Send back" : "Return for Rework"}</Button>
           </div>
         </form>
       </Modal>
@@ -7584,19 +7825,22 @@ export default function CrmPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!poModalQuote) return;
-            const saved = await patch({ entity: "po_receive", id: poModalQuote.id, ...poForm }, `PO Received for ${poModalQuote.quoteNo}`);
+            const saved = await patch({ entity: "po_receive", id: poModalQuote.id, ...poForm });
             setPoModalQuote(null);
-            if (saved && canStartWorkOrder) openWorkOrder(poModalQuote.id);
+            if (!saved) return;
+            const verified = saved.poStatus === "RECEIVED";
+            setFeedback({ type: "success", text: verified ? `Client PO for ${poModalQuote.quoteNo} received and verified` : `Client PO for ${poModalQuote.quoteNo} saved. It now waits for a Manager to verify it.` });
+            if (verified && canStartWorkOrder) openWorkOrder(poModalQuote.id);
           }}
         >
           <Field label="PO Number" required><Input required value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
           <Field label="PO Date"><Input type="date" value={poForm.clientPoDate} onChange={(e) => setPoForm({ ...poForm, clientPoDate: e.target.value })} /></Field>
           <Field label="PO Document (PDF / JPG / PNG)">
-            <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { const n = registerFiles(e.target.files); if (n) setPoForm({ ...poForm, clientPoUrl: n }); }} />
+            <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => uploadPoFile(e.target.files, (clientPoUrl) => setPoForm((prev) => ({ ...prev, clientPoUrl })))} />
             {poForm.clientPoUrl && (
               <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
   <button type="button" onClick={() => openDocPreview(poForm.clientPoUrl, `PO — ${poModalQuote?.quoteNo || ""}`)} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
-                  <Eye className="h-3 w-3" /> Preview: {poForm.clientPoUrl}
+                  <Eye className="h-3 w-3" /> Preview: {storedFileName(poForm.clientPoUrl)}
                 </button>
   <button type="button" aria-label="Cancel PO file" title="Remove attached PO file" onClick={() => setPoForm({ ...poForm, clientPoUrl: "" })} className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
                   <X className="h-3 w-3" />
@@ -7607,7 +7851,7 @@ export default function CrmPage() {
           <Field label="Remarks"><Textarea rows={2} value={poForm.poRemarks} onChange={(e) => setPoForm({ ...poForm, poRemarks: e.target.value })} placeholder="Optional notes on received PO" /></Field>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoModalQuote(null)}>Cancel</Button>
-            <Button type="submit">Confirm PO Received</Button>
+            <Button type="submit">Save PO</Button>
           </div>
         </form>
       </Modal>
@@ -7704,13 +7948,13 @@ export default function CrmPage() {
               <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge label={(act.stage || "ENQUIRY").replace(/_/g, " ")} className="bg-brand-50 text-brand-800 border-brand-200" />
-                    <Badge label={(act.kind || "FOLLOW_UP").replace(/_/g, " ")} />
+                    <Badge label={followUpLabel(act.stage)} className="bg-brand-50 text-brand-800 border-brand-200" />
                     <Badge status={act.status} />
                   </div>
                   <h3 className="text-base font-bold text-slate-900">{act.title}</h3>
                   <div className="text-[11px] text-slate-600">
                     Assigned: <strong>{act.assignedTo || "—"}</strong> · Due: <strong>{formatDate(act.dueDate)}</strong>
+                    {act.lead?.leadNo && <> · Lead: <strong className="font-mono text-brand-700">{act.lead.leadNo}</strong></>}
                     {act.enquiry?.inquiryNo && <> · Enquiry: <strong className="font-mono text-brand-700">{act.enquiry.inquiryNo}</strong></>}
                     {act.quotation?.quoteNo && <> · Quote: <strong className="font-mono text-brand-700">{act.quotation.quoteNo}</strong></>}
                   </div>
@@ -7722,8 +7966,8 @@ export default function CrmPage() {
                     </Button>
                   )}
                   {canEdit && (
-                    <Button size="sm" variant="secondary" onClick={() => patch({ entity: "activity_toggle", id: act.id }, "Follow-up status updated")}>
-                      {act.status === "DONE" ? "Reopen" : "Mark Done"}
+                    <Button size="sm" variant="secondary" onClick={() => toggleFollowUp(act)}>
+                      {act.status === "OPEN" ? "Close follow-up" : "Reopen"}
                     </Button>
                   )}
                   {canEdit && (
@@ -7750,20 +7994,13 @@ export default function CrmPage() {
                       method: "POST",
                       body: JSON.stringify({ entity: "followup_daily_log", activityId: act.id, ...dailyLogForm }),
                     });
-                    setDailyLogForm({ stage: act.stage || "ENQUIRY", logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
+                    setDailyLogForm({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
                     await load();
                     setFeedback({ type: "success", text: "Logged daily follow-up update" });
                   }}
                 >
                   <div className="font-semibold uppercase text-slate-500">Add Daily Follow-up Log</div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <Field label="Stage">
-                      <Select value={dailyLogForm.stage} onChange={(e) => setDailyLogForm({ ...dailyLogForm, stage: e.target.value })}>
-                        {["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"].map((s) => (
-                          <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                        ))}
-                      </Select>
-                    </Field>
+                  <div className="grid grid-cols-2 gap-2">
                     <Field label="Date" required>
                       <Input type="date" required value={dailyLogForm.logDate} onChange={(e) => setDailyLogForm({ ...dailyLogForm, logDate: e.target.value })} />
                     </Field>
@@ -7786,7 +8023,7 @@ export default function CrmPage() {
                   logs.map((lg: any) => (
                     <div key={lg.id} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-900">{lg.loggedByName || "Staff"} · <Badge label={(lg.stage || "ENQUIRY").replace(/_/g, " ")} /></span>
+                        <span className="font-semibold text-slate-900">{lg.loggedByName || "Staff"} · <Badge label={followUpLabel(lg.stage)} /></span>
                         <span className="text-slate-500">{formatDate(lg.logDate)}</span>
                       </div>
                       <p className="text-slate-700">{lg.remarks}</p>
@@ -7817,14 +8054,7 @@ export default function CrmPage() {
                 setFeedback({ type: "success", text: "Logged daily follow-up update" });
               }}
             >
-              <div className="grid grid-cols-3 gap-2">
-                <Field label="Stage">
-                  <Select value={dailyLogForm.stage} onChange={(e) => setDailyLogForm({ ...dailyLogForm, stage: e.target.value })}>
-                    {["ENQUIRY", "INSPECTION", "REPORT_CREATION", "BOR", "ESTIMATION", "QUOTATION", "PO"].map((s) => (
-                      <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                    ))}
-                  </Select>
-                </Field>
+              <div className="grid grid-cols-2 gap-2">
                 <Field label="Log Date" required>
                   <Input type="date" required value={dailyLogForm.logDate} onChange={(e) => setDailyLogForm({ ...dailyLogForm, logDate: e.target.value })} />
                 </Field>
@@ -7846,7 +8076,7 @@ export default function CrmPage() {
                 (dailyLogActivity.logs || []).map((lg: any) => (
                   <div key={lg.id} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-900">{lg.loggedByName || "Staff"} · <Badge label={(lg.stage || "ENQUIRY").replace(/_/g, " ")} /></span>
+                      <span className="font-semibold text-slate-900">{lg.loggedByName || "Staff"} · <Badge label={followUpLabel(lg.stage)} /></span>
                       <span className="text-slate-500">{formatDate(lg.logDate)}</span>
                     </div>
                     <p className="text-slate-700">{lg.remarks}</p>
@@ -7859,42 +8089,39 @@ export default function CrmPage() {
         )}
       </Modal>
 
-      {/* SEND QUOTATION BY EMAIL MODAL */}
-      <Modal open={Boolean(emailModalQuote)} onClose={() => setEmailModalQuote(null)} title={`Send Quotation — ${emailModalQuote?.quoteNo || ""}`}>
-        <form
-          className="space-y-3"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!emailModalQuote) return;
-            await patch({ entity: "quotation_send", id: emailModalQuote.id, ...emailForm }, `${emailModalQuote.quoteNo} sent — moved to Purchase Orders`);
+      {emailModalQuote && (
+        <EmailDialog
+          key={emailModalQuote.id}
+          type="quotation"
+          id={emailModalQuote.id}
+          onClose={() => setEmailModalQuote(null)}
+          onSent={(text) => {
             setEmailModalQuote(null);
             setViewQuotationId(null);
             setTab("purchase_orders");
+            load().then(() => setFeedback({ type: "success", text }));
           }}
-        >
-          <Field label="To (Client Email)" required><Input type="email" required value={emailForm.to} onChange={(e) => setEmailForm({ ...emailForm, to: e.target.value })} placeholder="client@company.com" /></Field>
-          <Field label="CC"><Input value={emailForm.cc} onChange={(e) => setEmailForm({ ...emailForm, cc: e.target.value })} placeholder="team@starfabtech.com" /></Field>
-          <Field label="Subject" required><Input required value={emailForm.subject} onChange={(e) => setEmailForm({ ...emailForm, subject: e.target.value })} /></Field>
-          <Field label="Message"><Textarea rows={3} value={emailForm.message} onChange={(e) => setEmailForm({ ...emailForm, message: e.target.value })} /></Field>
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setEmailModalQuote(null)}>Cancel</Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={async () => {
-                if (!emailModalQuote) return;
-                await patch({ entity: "quotation_send", id: emailModalQuote.id }, `${emailModalQuote.quoteNo} marked Sent — moved to Purchase Orders`);
-                setEmailModalQuote(null);
-                setViewQuotationId(null);
-                setTab("purchase_orders");
-              }}
-            >
-              Mark Sent → PO
-            </Button>
-            <Button type="submit"><Send className="h-3.5 w-3.5" /> Send &amp; Open PO</Button>
-          </div>
-        </form>
-      </Modal>
+          extra={
+            emailModalQuote.clientStage === "OPEN" && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="mr-auto"
+                disabled={busy}
+                onClick={async () => {
+                  const done = await patch({ entity: "quotation_send", id: emailModalQuote.id }, `${emailModalQuote.quoteNo} is marked as sent. No email went out.`);
+                  setEmailModalQuote(null);
+                  if (!done) return;
+                  setViewQuotationId(null);
+                  setTab("purchase_orders");
+                }}
+              >
+                I sent it another way
+              </Button>
+            )
+          }
+        />
+      )}
 
       {/* ADD / UPLOAD SITE INSPECTION REPORT FORM MODAL */}
       <Modal
@@ -8508,10 +8735,16 @@ export default function CrmPage() {
           const sels = parseEstSelections(est);
           const estLines: any[] = Array.isArray(est.lines) ? est.lines : [];
 
+          const costLines = estLines.map((ln: any, idx: number) => {
+            const chosen = Number(sels[String(idx)]?.unitRate) || 0;
+            return { qty: Number(ln.qty || 1) || 1, unitRate: Math.round((chosen > 0 ? chosen : Number(ln.unitCost || 0)) * 100) / 100 };
+          });
+          const rates = sellingRates(costLines, Number(est.proposedQuoteValue || 0));
+
           const overallItems = estLines.map((ln: any, idx: number) => {
             const sel = sels[String(idx)];
-            const qty = Number(ln.qty || 1) || 1;
-            const unitRate = sel?.unitRate && Number(sel.unitRate) > 0 ? Math.round(Number(sel.unitRate) * 100) / 100 : Math.round(Number(ln.unitCost || 0) * 100) / 100;
+            const { qty } = costLines[idx];
+            const unitRate = rates[idx];
             const total = Math.round(qty * unitRate * 100) / 100;
             return {
               idx,
@@ -8656,7 +8889,7 @@ export default function CrmPage() {
       <ConfirmDialog
         open={Boolean(confirm)}
         title={confirm?.isArchive ? "Archive Record?" : "Delete Record?"}
-        description={confirm ? `Are you sure you want to ${confirm.isArchive ? "archive" : "permanently delete"} "${confirm.label}"? This action is logged in the company audit trail.` : ""}
+        description={confirm ? `Are you sure you want to ${confirm.isArchive ? "archive" : "delete"} "${confirm.label}"? An Admin or Branch Admin can restore it in Settings, Deleted records.` : ""}
         confirmLabel={confirm?.isArchive ? "Archive" : "Delete"}
         busy={busy}
         onCancel={() => setConfirm(null)}

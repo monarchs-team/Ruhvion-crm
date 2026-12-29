@@ -21,11 +21,14 @@ import {
 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { Badge, Button, Card, EmptyState, KpiTile, PageRecordsSkeleton, Tabs } from "@/components/ui/primitives";
+import { usePermissions } from "@/components/app/PermissionsContext";
 import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
+import { RoleHome } from "@/components/app/RoleHome";
+import { canViewDirectory, hasOwnHome } from "@/lib/permissions";
 import { formatDate, formatMoney } from "@/lib/utils";
 
 interface DashboardData {
-  access: { finance: boolean; audit: boolean };
+  access: { finance: boolean; audit: boolean; crm: boolean; workforce: boolean; prices: boolean; costs: boolean; bank: boolean };
   company: { name: string; slug: string; currency: string; country: string; defaultTaxRate: number; onboardingDismissed: boolean };
   currentUser?: { id: string; fullName: string };
   kpis: {
@@ -59,9 +62,15 @@ interface DashboardData {
   onboardingSteps: { key: string; label: string; done: boolean }[];
 }
 
-/** Overview has two views. The address decides: #portfolio, or #portfolio/7F3A-91C2 for one deal. */
+/**
+ * Overview. The address decides the view: #portfolio, or #portfolio/7F3A-91C2 for one deal, and #figures for the
+ * company's numbers where the role starts with its own work.
+ */
 export default function OverviewPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
+  const { role } = usePermissions();
+  const ownHome = hasOwnHome(role);
+  const canSeeDeals = canViewDirectory(role);
   const [hash, setHash] = useState<string | null>(null);
 
   useEffect(() => {
@@ -74,25 +83,31 @@ export default function OverviewPage() {
   if (hash === null) return <PageRecordsSkeleton kpiCount={4} rows={6} columns={5} />;
   const inPortfolio = hash === "#portfolio" || hash.startsWith("#portfolio/");
 
+  const today = ownHome ? <RoleHome companySlug={companySlug} /> : <TodayView companySlug={companySlug} />;
+  if (!canSeeDeals) return today;
+  const inFigures = ownHome && hash === "#figures";
+
   return (
     <div className="space-y-4">
       <Tabs
-        active={inPortfolio ? "portfolio" : "today"}
+        active={inPortfolio ? "portfolio" : inFigures ? "figures" : "today"}
         onChange={(id) => {
-          window.location.hash = id === "portfolio" ? "portfolio" : "";
+          window.location.hash = id === "today" ? "" : id;
         }}
         tabs={[
           { id: "today", label: "Today" },
+          ...(ownHome ? [{ id: "figures", label: "Figures" }] : []),
           { id: "portfolio", label: "#portfolio" },
         ]}
       />
-      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.split("/")[1] ?? "") || null} /> : <TodayView companySlug={companySlug} />}
+      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.split("/")[1] ?? "") || null} /> : inFigures ? <TodayView companySlug={companySlug} /> : today}
     </div>
   );
 }
 
 function TodayView({ companySlug }: { companySlug: string }) {
   const { apiFetch } = useTenantApi(companySlug);
+  const { can, role } = usePermissions();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -115,17 +130,9 @@ function TodayView({ companySlug }: { companySlug: string }) {
   }, [load]);
 
   async function toggleTask(id: string) {
-    await apiFetch("/api/v1/projects", {
+    await apiFetch("/api/v1/tasks", {
       method: "PATCH",
-      body: JSON.stringify({ entity: "task_status", id, status: "DONE" }),
-    });
-    load();
-  }
-
-  async function toggleActivity(id: string) {
-    await apiFetch("/api/v1/crm", {
-      method: "PATCH",
-      body: JSON.stringify({ entity: "activity_toggle", id }),
+      body: JSON.stringify({ id, status: "DONE" }),
     });
     load();
   }
@@ -179,7 +186,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
     data.kpis.overdueReceivables > 0
       ? `${formatMoney(data.kpis.overdueReceivables, cur)} in overdue invoices requires follow-up.`
       : data.kpis.pendingApprovals > 0
-      ? `${data.kpis.pendingApprovals} pending approvals waiting in CRM & Workforce.`
+      ? `${data.kpis.pendingApprovals} ${data.kpis.pendingApprovals === 1 ? "approval is" : "approvals are"} waiting for you.`
       : "Portfolio cashflow, approvals, and schedules are running smoothly.";
 
   // Mini Calendar dates for current month
@@ -205,7 +212,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
   return (
     <div className="space-y-4">
       {/* Onboarding Checklist */}
-      {!data.company.onboardingDismissed && incompleteSteps.length > 0 && (
+      {can("settings", "edit") && !data.company.onboardingDismissed && incompleteSteps.length > 0 && (
         <Card className="border-emerald-200/80 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -257,17 +264,29 @@ function TodayView({ companySlug }: { companySlug: string }) {
                     {greeting}, {(data.currentUser?.fullName || data.company.name).split(" ")[0]}
                   </h1>
                   <p className="mt-1.5 text-sm text-stone-600 dark:text-zinc-400">
-                    {data.kpis.activeProjects} active projects, {data.kpis.pendingApprovals} pending approvals, and{" "}
-                    {data.kpis.openEnquiries} open enquiries in your pipeline.
+                    {can("crm", "view") ? (
+                      <>
+                        {data.kpis.activeProjects} active projects and {data.kpis.openEnquiries} open enquiries in your pipeline.{" "}
+                        {data.kpis.pendingApprovals > 0 && (
+                          <Link href={`${base}/approvals`} className="font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+                            {data.kpis.pendingApprovals} waiting for your approval
+                          </Link>
+                        )}
+                      </>
+                    ) : can("projects", "view") ? (
+                      <>You have {data.kpis.activeProjects} active projects and {data.pendingTasks.length} open tasks.</>
+                    ) : (
+                      <>{data.workforce.totalEmployees} active staff and {data.workforce.pendingLeaves} leave requests waiting.</>
+                    )}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
                     <span className="h-2 w-2 rounded-full bg-emerald-500" /> Live · {data.company.country}
                   </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
+                  {data.access.prices && <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
                     Pipeline: {formatMoney(data.kpis.pipelineValue, cur)}
-                  </span>
+                  </span>}
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-stone-50 px-3 py-1 text-xs font-semibold text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-stone-200">
                     {data.workforce.presentToday}/{data.workforce.totalEmployees} Staff On-Site
                   </span>
@@ -308,19 +327,19 @@ function TodayView({ companySlug }: { companySlug: string }) {
                 <div className="mt-3 rounded-xl bg-white/10 px-3 py-2 text-[11px] text-emerald-50">
                   <span className="font-bold text-emerald-300">Key insight:</span> {keyInsight}
                 </div>
-                <Link
+                {can("reports", "view") && <Link
                   href={`${base}/reports`}
                   className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/15 py-2 text-xs font-bold text-white transition hover:bg-white/25"
                 >
                   View full reports <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+                </Link>}
               </div>
             </div>
           </Card>
 
           {/* 6 Sunrow Soft Pastel KPI Tiles */}
           <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 items-stretch">
-            <Link href={`${base}/crm`} className="block h-full">
+            {data.access.crm && <Link href={`${base}/crm`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
                 tone="mint"
@@ -329,8 +348,8 @@ function TodayView({ companySlug }: { companySlug: string }) {
                 sub={`${data.kpis.totalEnquiries} total`}
                 icon={TrendingUp}
               />
-            </Link>
-            <Link href={`${base}/projects`} className="block h-full">
+            </Link>}
+            {can("projects", "view") && <Link href={`${base}/projects`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
                 tone="frost"
@@ -339,7 +358,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                 sub={`${data.kpis.totalProjects} total jobs`}
                 icon={Briefcase}
               />
-            </Link>
+            </Link>}
             {data.access.finance && <Link href={`${base}/finance`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
@@ -360,17 +379,17 @@ function TodayView({ companySlug }: { companySlug: string }) {
                 icon={Receipt}
               />
             </Link>}
-            <Link href={`${base}/crm`} className="block h-full">
+            {data.access.crm && <Link href={`${base}/crm`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
                 tone={data.kpis.pendingApprovals > 0 || (data.kpis.pendingQuotesCount || 0) > 0 ? "amber" : "frost"}
                 label="Pending Quotes"
                 value={String(data.kpis.pendingQuotesCount ?? data.kpis.pendingApprovals)}
-                sub={`${data.kpis.oldestQuoteDays || 0}d oldest · ${formatMoney(data.kpis.pendingQuotesValue || 0, cur)}`}
+                sub={`${data.kpis.oldestQuoteDays || 0}d oldest${data.access.prices ? ` · ${formatMoney(data.kpis.pendingQuotesValue || 0, cur)}` : ""}`}
                 icon={ClipboardCheck}
               />
-            </Link>
-            {data.access.finance && <Link href={`${base}/finance`} className="block h-full">
+            </Link>}
+            {data.access.bank && <Link href={`${base}/finance`} className="block h-full">
               <KpiTile
                 className="h-full flex flex-col justify-between"
                 tone="frost"
@@ -383,9 +402,9 @@ function TodayView({ companySlug }: { companySlug: string }) {
           </div>
 
           {/* 3-Card Sunrow Analytics Row */}
-          {((data.expiringDocuments?.length ?? 0) > 0 || (data.monthlyEnquiriesAndWins?.length ?? 0) > 0) && (
+          {(data.access.crm || data.access.workforce) && ((data.expiringDocuments?.length ?? 0) > 0 || (data.monthlyEnquiriesAndWins?.length ?? 0) > 0) && (
             <div className="grid gap-4 md:grid-cols-12">
-              {(data.monthlyEnquiriesAndWins?.length ?? 0) > 0 && (
+              {data.access.crm && (data.monthlyEnquiriesAndWins?.length ?? 0) > 0 && (
                 <Card className="p-4 md:col-span-7 space-y-3">
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Enquiries vs Wins (6 Months)</h2>
@@ -411,7 +430,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                   </div>
                 </Card>
               )}
-              <Card className="p-4 md:col-span-5 space-y-2.5">
+              {data.access.workforce && <Card className="p-4 md:col-span-5 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Documents About to Expire (30d)</h2>
                   <Badge status={(data.expiringDocuments?.length ?? 0) > 0 ? "PENDING" : "ACTIVE"} />
@@ -430,7 +449,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                     ))}
                   </div>
                 )}
-              </Card>
+              </Card>}
             </div>
           )}
 
@@ -481,7 +500,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
             </Card>)}
 
             {/* Sales Pipeline Chart */}
-            <Card className="p-5 flex flex-col justify-between h-full">
+            {data.access.crm && <Card className="p-5 flex flex-col justify-between h-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Sales Pipeline</h2>
                 <Link href={`${base}/crm`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -504,10 +523,10 @@ function TodayView({ companySlug }: { companySlug: string }) {
                   </div>
                 ))}
               </div>
-            </Card>
+            </Card>}
 
             {/* Site / Project Performance */}
-            <Card className="p-5 flex flex-col h-full">
+            {can("projects", "view") && <Card className="p-5 flex flex-col h-full">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">Project Performance</h2>
                 <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
@@ -529,7 +548,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                           </div>
                           <div className="text-right shrink-0">
                             <p className="text-xs font-extrabold tabular-nums">{p.progressPct}%</p>
-                            <span
+                            {data.access.costs && <span
                               className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                 overBudget
                                   ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
@@ -537,7 +556,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                               }`}
                             >
                               {overBudget ? "Over budget" : "On track"}
-                            </span>
+                            </span>}
                           </div>
                         </div>
                       </div>
@@ -545,7 +564,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                   })
                 )}
               </div>
-            </Card>
+            </Card>}
           </div>
         </div>
 
@@ -589,7 +608,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
             </div>
 
             {/* Upcoming Pending Cheques / Deadlines */}
-            {data.access.finance && (<div className="mt-4 border-t border-stone-200/70 pt-3 dark:border-zinc-800">
+            {data.access.bank && (<div className="mt-4 border-t border-stone-200/70 pt-3 dark:border-zinc-800">
               <p className="text-xs font-bold text-slate-900 dark:text-stone-100">
                 Upcoming & Cheques ({data.pendingCheques.length})
               </p>
@@ -614,7 +633,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
           <Card className="p-5 flex-1 flex flex-col">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900 dark:text-stone-100">My Tasks & Follow-ups</h2>
-              <Link href={`${base}/projects`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
+              <Link href={`${base}/tasks`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-emerald-400">
                 View all →
               </Link>
             </div>
@@ -633,9 +652,9 @@ function TodayView({ companySlug }: { companySlug: string }) {
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <Badge status={t.priority} />
-                        <Button size="sm" variant="secondary" onClick={() => toggleTask(t.id)}>
+                        {role !== "VIEWER" && <Button size="sm" variant="secondary" onClick={() => toggleTask(t.id)}>
                           Done
-                        </Button>
+                        </Button>}
                       </div>
                     </div>
                   ))}
@@ -647,9 +666,9 @@ function TodayView({ companySlug }: { companySlug: string }) {
                           {a.client?.name || a.kind} · {formatDate(a.dueDate)}
                         </p>
                       </div>
-                      <Button size="sm" variant="secondary" onClick={() => toggleActivity(a.id)}>
-                        Done
-                      </Button>
+                      <Link href={`/app/${companySlug}/crm#follow-ups`} className="text-xs font-semibold text-brand-700 hover:underline">
+                        Open
+                      </Link>
                     </div>
                   ))}
                 </>
@@ -661,7 +680,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
 
       {/* Bottom Row: Cash Accounts + Workforce + Recent Audit Trail */}
       <div className="grid gap-4 lg:grid-cols-3 items-stretch">
-        {data.access.finance && (<Card className="p-5 h-full">
+        {data.access.bank && (<Card className="p-5 h-full">
           <h2 className="mb-3 text-sm font-bold text-slate-900 dark:text-stone-100">Cash & Bank Accounts</h2>
           <div className="space-y-2">
             {data.accounts.map((acc) => (

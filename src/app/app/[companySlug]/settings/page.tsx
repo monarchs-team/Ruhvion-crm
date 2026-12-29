@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { useHashView } from "@/lib/useHashView";
 import { useTenantApi } from "@/lib/useTenantApi";
+import { DeletedRecords } from "@/components/app/DeletedRecords";
+import { EmailSettings } from "@/components/app/EmailSettings";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import {
   ALL_CRM_PANELS,
@@ -15,11 +18,28 @@ import {
   getAllowedCrmPanels,
   isCompanyWideRole,
   ROLE_LABELS,
+  canViewUserList,
 } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 
-type TabId = "profile" | "company" | "users" | "tax" | "masters";
+const TABS = ["profile", "company", "users", "tax", "masters", "email", "deleted"] as const;
+type TabId = (typeof TABS)[number];
+
+/** Admins and Branch Admins always have every CRM panel; Project Engineers and HR have none. */
+function hasFixedPanels(role: string) {
+  return ["ADMIN", "SYSTEM_ADMIN", "BRANCH_ADMIN", "PROJECT_ENGINEER", "HR"].includes(role);
+}
+
+function FixedPanelsNote({ role }: { role: string }) {
+  const text =
+    role === "PROJECT_ENGINEER"
+      ? "Sees only their own projects, with no prices. No CRM panels."
+      : role === "HR"
+        ? "Sees Workforce only: employees, attendance, leave and payroll. No CRM panels."
+        : "Has full access to every CRM panel, so there is nothing to choose here.";
+  return <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">{text}</p>;
+}
 
 export default function SettingsPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
@@ -48,6 +68,8 @@ export default function SettingsPage() {
   const canEdit = can("settings", "edit");
   const canCreate = can("settings", "create");
   const canDelete = can("settings", "delete");
+  const canRestore = (["crm", "projects", "procurement", "finance", "workforce", "settings"] as const).some((m) => can(m, "delete"));
+  useHashView((view) => { if ((TABS as readonly string[]).includes(view)) setTab(view as TabId); });
   const isAdmin = role === "ADMIN";
   const canManageUsers = canManageWorkspaceUsers(role);
 
@@ -191,13 +213,19 @@ export default function SettingsPage() {
           ...(canViewSettings
             ? [
                 { id: "company", label: "Company & Branches" },
-                { id: "users", label: "Users & Roles", count: data.users.length },
+                ...(canViewUserList(role) ? [{ id: "users", label: "Users & Roles", count: data.users.length }] : []),
                 { id: "tax", label: "Tax & Numbering" },
                 { id: "masters", label: "Services & Masters", count: data.services.length },
+                ...(canEdit ? [{ id: "email", label: "Email" }] : []),
               ]
             : []),
+          ...(canRestore ? [{ id: "deleted", label: "Deleted records" }] : []),
         ]}
       />
+
+      {tab === "deleted" && canRestore && <DeletedRecords apiFetch={apiFetch} />}
+
+      {tab === "email" && canEdit && <EmailSettings apiFetch={apiFetch} companyName={data.company?.legalName || data.company?.name || ""} />}
 
       {tab === "profile" && (
         <Card className="p-5 max-w-3xl">
@@ -332,7 +360,7 @@ export default function SettingsPage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Workspace Users &amp; Role-Based Panel Control</h3>
-              <p className="text-[11px] text-slate-500">Branch Admin &amp; Admin can assign roles (Branch Admin, Manager, Sales, Engineer, Accountant, Project Manager) and control each user&apos;s CRM panels &amp; extra view access.</p>
+              <p className="text-[11px] text-slate-500">Branch Admin &amp; Admin can assign roles (Branch Admin, Manager, Sales, Engineer, Accountant, Project Manager, Project Engineer, HR) and control each user&apos;s CRM panels &amp; extra view access.</p>
             </div>
             {canManageUsers && (
               <Button
@@ -357,7 +385,7 @@ export default function SettingsPage() {
             <tbody className="divide-y divide-slate-100">
               {data.users.map((u: any) => {
                 const userPanels = getAllowedCrmPanels(u.role, u.extraAccess);
-                const assignableRoles = ["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "STAFF", "VIEWER", "GENERAL_MANAGER", "ADMIN", "SYSTEM_ADMIN"].filter(
+                const assignableRoles = ["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "PROJECT_ENGINEER", "HR", "ESTIMATOR", "SITE_INSPECTOR", "STAFF", "VIEWER", "GENERAL_MANAGER", "ADMIN", "SYSTEM_ADMIN"].filter(
                   (r) => r === u.role || canAssignRole(role, false, r),
                 );
                 return (
@@ -564,7 +592,7 @@ export default function SettingsPage() {
                   });
                 }}
               >
-                {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
+                {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "PROJECT_ENGINEER", "HR", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
                   .filter((r) => canAssignRole(role, false, r))
                   .map((r) => (
                     <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>
@@ -572,8 +600,9 @@ export default function SettingsPage() {
               </Select>
             </Field>
           </div>
-          <Field label="Linked Employee (Optional)">
+          <Field label={form.role === "PROJECT_ENGINEER" ? "Linked Employee (their projects are found by this)" : "Linked Employee (Optional)"} required={form.role === "PROJECT_ENGINEER"}>
             <Select
+              required={form.role === "PROJECT_ENGINEER"}
               value={form.extraAccess?.linkedEmployeeId || ""}
               onChange={(e) => setForm({ ...form, extraAccess: { ...(form.extraAccess || {}), linkedEmployeeId: e.target.value || null } })}
             >
@@ -583,6 +612,7 @@ export default function SettingsPage() {
               ))}
             </Select>
           </Field>
+          {hasFixedPanels(form.role || "SALES") ? <FixedPanelsNote role={form.role} /> : (<>
           <Field label="Assigned CRM Panels (Role Defaults — Customize Anytime)">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 p-2.5">
               {ALL_CRM_PANELS.map((p) => {
@@ -629,6 +659,7 @@ export default function SettingsPage() {
               })}
             </div>
           </Field>
+          </>)}
           {!isCompanyWideRole(form.role || "SALES") && (
             <Field label="Assigned Branches" required>
               <div className="max-h-32 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-2.5">
@@ -717,15 +748,16 @@ export default function SettingsPage() {
                     });
                   }}
                 >
-                  {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
+                  {["BRANCH_ADMIN", "MANAGER", "SALES", "ENGINEER", "ACCOUNTANT", "PROJECT_MANAGER", "PROJECT_ENGINEER", "HR", "ESTIMATOR", "SITE_INSPECTOR", "VIEWER", "GENERAL_MANAGER", "ADMIN"]
                     .filter((r) => r === accessModalUser.role || canAssignRole(role, false, r))
                     .map((r) => (
                       <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>
                     ))}
                 </Select>
               </Field>
-              <Field label="Linked Employee">
+              <Field label="Linked Employee" required={accessForm.role === "PROJECT_ENGINEER"}>
                 <Select
+                  required={accessForm.role === "PROJECT_ENGINEER"}
                   value={accessForm.linkedEmployeeId}
                   onChange={(e) => setAccessForm({ ...accessForm, linkedEmployeeId: e.target.value })}
                 >
@@ -736,6 +768,7 @@ export default function SettingsPage() {
                 </Select>
               </Field>
             </div>
+            {hasFixedPanels(accessForm.role) ? <FixedPanelsNote role={accessForm.role} /> : (<>
             <Field label="CRM Panels Allowed (Branch Admin Control)">
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-lg border border-slate-200 p-3">
                 {ALL_CRM_PANELS.map((p) => {
@@ -784,6 +817,7 @@ export default function SettingsPage() {
                 })}
               </div>
             </Field>
+          </>)}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" type="button" onClick={() => setAccessModalUser(null)}>Cancel</Button>
               <Button type="submit">Save Panels &amp; Access</Button>

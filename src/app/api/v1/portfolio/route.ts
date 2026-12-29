@@ -3,8 +3,9 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireTenant, TenantContext } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
-import { canPerform, getAllowedCrmPanels } from "@/lib/permissions";
+import { canViewCosts, canPerform, canViewDirectory, canViewPrices, getAllowedCrmPanels } from "@/lib/permissions";
 import { orderFields, parseHashQuery, shortHash, Snapshot, STAGES, StageId, verifyChain } from "@/lib/portfolio/chain";
+import { isPortfolioCostField, isPortfolioPriceField } from "@/lib/redact";
 import { catchUpPortfolios } from "@/lib/portfolio/sync";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ export async function GET(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "view" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
+  if (!canViewDirectory(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: "You see your own inspections in CRM & Sales" }, { status: 403 });
   const params = new URL(req.url).searchParams;
   const readable = readableStages(ctx);
 
@@ -100,6 +102,9 @@ async function getOne(ctx: TenantContext, id: string, readable: Set<string>) {
   const chain = deal.blocks.map((b) => ({ ...b, snapshot: orderFields(b.snapshot as Snapshot) }));
   const check = verifyChain(chain, deal);
 
+  const showPrices = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
+  const showCosts = canViewCosts(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
+  const visible = (key: string) => (showPrices || !isPortfolioPriceField(key)) && (showCosts || !isPortfolioCostField(key));
   const previous = new Map<string, Snapshot>();
   const blocks = chain.map((b) => {
     const key = `${b.entityType}:${b.entityId}`;
@@ -118,8 +123,8 @@ async function getOne(ctx: TenantContext, id: string, readable: Set<string>) {
       shortHash: shortHash(b.hash),
       prevHash: b.prevHash,
       restricted: !open,
-      fields: open ? b.snapshot : null,
-      changed: open && before ? Object.keys(b.snapshot).filter((k) => b.snapshot[k] !== before[k]) : [],
+      fields: open ? Object.fromEntries(Object.entries(b.snapshot).filter(([k]) => visible(k))) : null,
+      changed: open && before ? Object.keys(b.snapshot).filter((k) => visible(k) && b.snapshot[k] !== before[k]) : [],
     };
   });
 
