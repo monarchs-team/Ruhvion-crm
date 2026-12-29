@@ -3,6 +3,13 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --font-urbanist: "Urbanist", sans-serif;
+    --font-mark: "Syne", sans-serif;
+    --font-display: "Outfit", sans-serif;
+    --font-body: "Instrument Sans", sans-serif;
+    --font-mono: "JetBrains Mono", monospace;
+  }
   html,
   body {
     @apply bg-[#f0eee9] text-slate-900 antialiased transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100;
