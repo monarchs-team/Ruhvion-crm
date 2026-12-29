@@ -7,7 +7,7 @@ const envSchema = z.object({
   JWT_SECRET: z
     .string()
     .min(32, "JWT_SECRET must be at least 32 characters long and must not use a hardcoded fallback"),
-  APP_URL: z.string().url().optional(),
+  APP_URL: z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), z.string().url().optional()),
 
   // Hybrid Cache (Cloudflare KV + Memory)
   CACHE_PROVIDER: z.enum(["auto", "cloudflare-kv", "memory"]).default("auto"),

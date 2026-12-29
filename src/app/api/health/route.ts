@@ -13,9 +13,16 @@ export async function GET() {
       storage: getHybridStorage().providerName,
       timestamp: new Date().toISOString(),
     });
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown";
+    const code = typeof err === "object" && err !== null && "code" in err ? String((err as { code?: string }).code) : undefined;
+    const hint = msg.startsWith("[ENV INVARIANT VIOLATION]")
+      ? msg
+      : code
+        ? `Prisma ${code}`
+        : msg.slice(0, 120);
     return NextResponse.json(
-      { status: "error", db: "disconnected" },
+      { status: "error", db: "disconnected", hint },
       { status: 503 },
     );
   }
