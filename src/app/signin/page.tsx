@@ -43,8 +43,18 @@ export default function SignInPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password, remember: true }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Sign in failed");
+      const raw = await res.text();
+      let json: any = null;
+      if (raw) {
+        try {
+          json = JSON.parse(raw);
+        } catch {
+          throw new Error(`Server returned an invalid response (HTTP ${res.status})`);
+        }
+      }
+      if (!res.ok || !json) {
+        throw new Error(json?.error || `Sign in failed (HTTP ${res.status})`);
+      }
       window.location.href = `/app/${json.company.slug}/dashboard`;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign in failed");
