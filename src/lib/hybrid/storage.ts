@@ -135,7 +135,7 @@ export function assertSafeObjectKey(key: string): string {
 
 class LocalDiskStorageAdapter implements StorageAdapter {
   readonly providerName = "local" as const;
-  private readonly rootDir = path.resolve(process.cwd(), "storage");
+  private readonly rootDir = path.resolve(process.env.VERCEL ? "/tmp" : process.cwd(), "storage");
 
   private resolvePath(key: string): string {
     const safeKey = assertSafeObjectKey(key);
