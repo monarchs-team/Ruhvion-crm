@@ -32,6 +32,7 @@ import { useInbox } from "@/lib/useInbox";
 import { AlertRow } from "@/components/app/AlertRow";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
+import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
 import { canApproveAnything, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
@@ -48,6 +49,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   const [pwdOpen, setPwdOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [portfolioOpen, setPortfolioOpen] = useState(false);
   const [jumpQuery, setJumpQuery] = useState("");
   const [dark, setDark] = useState(false);
   const navRef = useRef<HTMLElement>(null);
@@ -406,6 +408,22 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
           >
             <Plus className="h-4 w-4" />
           </button>
+          {canViewDirectory(user.role) && (
+            <button
+              type="button"
+              title="#portfolio — Search & Open Full Deal Flow"
+              aria-label="Open #portfolio search"
+              onClick={() => setPortfolioOpen(true)}
+              className={cn(
+                "flex h-9 w-9 items-center justify-center rounded-full transition",
+                portfolioOpen
+                  ? "bg-white text-zinc-950"
+                  : "text-stone-300 hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <Link2 className="h-4 w-4" />
+            </button>
+          )}
           <Link
             href={`${base}/settings`}
             title="Company Settings"
@@ -492,6 +510,16 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               </Link>
             ))}
           </div>
+        </Modal>
+
+        {/* #portfolio Quick Search & Full Flow Modal */}
+        <Modal
+          open={portfolioOpen}
+          onClose={() => setPortfolioOpen(false)}
+          title="#portfolio — Full Deal Flow & Hash Search"
+          maxWidth="max-w-5xl"
+        >
+          {portfolioOpen && <PortfolioExplorer companySlug={company.slug} openHash={null} />}
         </Modal>
 
         {/* Change Password Modal */}
