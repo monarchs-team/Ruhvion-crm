@@ -19,6 +19,12 @@ export function handleApiError(err: unknown) {
     if (code === "P2025") {
       return NextResponse.json({ error: "Record not found" }, { status: 404 });
     }
+    if (code === "P2021" || code === "P2022") {
+      return NextResponse.json({ error: "Database schema out of sync (run prisma db push)" }, { status: 503 });
+    }
+    if (code === "P1001" || code === "P1000") {
+      return NextResponse.json({ error: "Database unreachable or invalid credentials" }, { status: 503 });
+    }
   }
   const traceId = crypto.randomUUID();
   console.error(
