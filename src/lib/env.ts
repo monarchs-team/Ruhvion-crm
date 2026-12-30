@@ -46,5 +46,10 @@ export function getEnv(): AppEnv {
 
 export function getActiveDatabaseUrl(): string {
   const env = getEnv();
-  return env.HYPERDRIVE_DATABASE_URL?.trim() || env.DATABASE_URL;
+  const raw = env.HYPERDRIVE_DATABASE_URL?.trim() || env.DATABASE_URL;
+  if (process.env.VERCEL && !raw.includes("connection_limit=")) {
+    const sep = raw.includes("?") ? "&" : "?";
+    return `${raw}${sep}connection_limit=1&pool_timeout=20`;
+  }
+  return raw;
 }

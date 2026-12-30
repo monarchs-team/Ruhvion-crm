@@ -5,6 +5,7 @@ import { requireTenant, type TenantContext } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
 import { listAlerts } from "@/lib/alerts";
 import { listApprovals } from "@/lib/approvals";
+import { getHybridCache } from "@/lib/hybrid/cache";
 
 const readKeys = async (ctx: TenantContext) =>
   new Set((await prisma.alertRead.findMany({ where: { companyId: ctx.companyId, userId: ctx.userId }, select: { key: true } })).map((r) => r.key));
@@ -14,8 +15,14 @@ export async function GET(req: Request) {
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
   try {
+    const cacheKey = `alerts:${ctx.companyId}:${ctx.userId}:${ctx.role}`;
+    const cached = await getHybridCache().get<{ alerts: unknown[]; approvals: number }>(cacheKey).catch(() => null);
+    if (cached) return NextResponse.json(cached);
+
     const [alerts, read, approvals] = await Promise.all([listAlerts(ctx), readKeys(ctx), listApprovals(ctx)]);
-    return NextResponse.json({ alerts: alerts.map((a) => ({ ...a, isRead: read.has(a.key) })), approvals: approvals.length });
+    const payload = { alerts: alerts.map((a) => ({ ...a, isRead: read.has(a.key) })), approvals: approvals.length };
+    await getHybridCache().set(cacheKey, payload, 25).catch(() => {});
+    return NextResponse.json(payload);
   } catch (err) {
     return handleApiError(err);
   }
@@ -35,6 +42,7 @@ export async function POST(req: Request) {
       prisma.alertRead.deleteMany({ where: { ...mine, key: { notIn: [...current] } } }),
       prisma.alertRead.createMany({ data: keys.filter((key) => current.has(key)).map((key) => ({ ...mine, key })), skipDuplicates: true }),
     ]);
+    await getHybridCache().delete(`alerts:${ctx.companyId}:${ctx.userId}:${ctx.role}`).catch(() => {});
     return NextResponse.json({ ok: true });
   } catch (err) {
     return handleApiError(err);

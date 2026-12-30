@@ -16,6 +16,7 @@ import {
 import { verifySameOrigin } from "./security";
 
 import { getEnv } from "./env";
+import { getHybridCache } from "./hybrid/cache";
 
 export const SESSION_COOKIE_NAME = "ruvian_session";
 
@@ -131,6 +132,12 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
     const cid = typeof payload.cid === "string" ? payload.cid : "";
     if (!sid || !uid || !cid) return null;
 
+    const cacheKey = `ctx:${sid}:${expectedSlug || "*"}`;
+    const cached = await getHybridCache().get<TenantContext>(cacheKey).catch(() => null);
+    if (cached && cached.userId === uid && cached.companyId === cid) {
+      return cached;
+    }
+
     const session = await prisma.session.findUnique({
       where: { id: sid },
       include: {
@@ -173,7 +180,7 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       membership.allBranchesAccess,
     );
 
-    return {
+    const tenantCtx: TenantContext = {
       userId: session.user.id,
       userEmail: session.user.email,
       userName: session.user.fullName,
@@ -191,6 +198,8 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       defaultBranchId: defaultBranch?.id ?? null,
       sessionId: session.id,
     };
+    await getHybridCache().set(cacheKey, tenantCtx, 30).catch(() => {});
+    return tenantCtx;
   } catch {
     return null;
   }
