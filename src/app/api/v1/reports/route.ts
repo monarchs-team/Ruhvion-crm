@@ -38,7 +38,7 @@ export async function GET(req: Request) {
         prisma.vendor.findMany({ where: { companyId }, orderBy: { name: "asc" } }),
         prisma.payment.findMany({ where: { companyId, ...paymentsInBranch(ctx), status: "POSTED" }, include: { client: { select: { name: true } }, vendor: { select: { name: true } }, account: { select: { name: true } } }, orderBy: { paymentDate: "desc" } }),
         prisma.attendance.findMany({ where: { companyId, ...byProject(ctx) }, include: { employee: { select: { fullName: true } }, project: { select: { projectCode: true } } }, orderBy: { workDate: "desc" } }),
-        prisma.auditLog.findMany({ where: { companyId, ...auditInBranch(ctx) }, include: { user: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 100 }),
+        prisma.auditLog.findMany({ where: { companyId, ...auditInBranch(ctx), action: { not: "LOGIN_FAILED" } }, omit: { metadata: true }, include: { user: { select: { fullName: true } } }, orderBy: { createdAt: "desc" }, take: 100 }),
       ]);
 
     const costVariance = projects.map((p) => {

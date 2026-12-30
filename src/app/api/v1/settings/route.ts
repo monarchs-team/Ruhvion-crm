@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -16,6 +17,7 @@ import {
   resolveRoleChangePolicy,
 } from "@/lib/permissions";
 import { handleApiError, num } from "@/lib/api";
+import { setMemberActive } from "@/lib/memberStatus";
 
 /** A Project Engineer sees only their own projects, so the login has to say which employee they are. */
 async function checkLinkedEmployee(companyId: string, role: string, extraAccess: { linkedEmployeeId?: string | null }) {
@@ -97,7 +99,7 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "settings", action: "create" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -269,7 +271,9 @@ export async function POST(req: Request) {
   }
 }
 
-export async function PATCH(req: Request) {
+export const POST = logged(postHandler);
+
+async function patchHandler(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
 
@@ -397,7 +401,6 @@ export async function PATCH(req: Request) {
         data: {
           role: roleVal,
           allBranchesAccess: policy.allBranchesAccess,
-          isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
           extraAccess: nextAccess as any,
         },
       });
@@ -510,7 +513,9 @@ export async function PATCH(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const PATCH = logged(patchHandler);
+
+async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "settings", action: "delete" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -528,26 +533,8 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     if (entity === "user") {
-      if (!canManageWorkspaceUsers(ctx.role, ctx.isSystemAdmin)) {
-        return NextResponse.json({ error: "Insufficient permissions to deactivate users" }, { status: 403 });
-      }
-      const m = await prisma.membership.findFirst({
-        where: { id, companyId: ctx.companyId },
-        include: { branchAssignments: { select: { branchId: true } }, user: { select: { isSystemAdmin: true } } },
-      });
-      if (!m) return NextResponse.json({ error: "User not found" }, { status: 404 });
-      if (m.userId === ctx.userId) return NextResponse.json({ error: "You cannot deactivate your own admin account" }, { status: 400 });
-      if (!canModifyMember(ctx.role, ctx.isSystemAdmin, m.role, m.user.isSystemAdmin)) {
-        return NextResponse.json({ error: `Your role (${ctx.role}) cannot deactivate a member with role ${m.role}` }, { status: 403 });
-      }
-      if (!ctx.allBranchesAccess) {
-        const targetBranches = m.branchAssignments.map((b) => b.branchId);
-        if (m.allBranchesAccess || targetBranches.some((bid) => !ctx.allowedBranchIds.includes(bid))) {
-          return NextResponse.json({ error: "Branch Admin cannot deactivate users outside their permitted branches" }, { status: 403 });
-        }
-      }
-      await prisma.membership.update({ where: { id: m.id }, data: { isActive: false } });
-      await logAudit(ctx.companyId, ctx.userId, "ARCHIVE", "Membership", m.id, `Deactivated user membership ${m.id}`);
+      const refusal = await setMemberActive(ctx, id, false);
+      if (refusal) return NextResponse.json({ error: refusal.error }, { status: refusal.status });
       return NextResponse.json({ ok: true, mode: "archived" });
     }
     if (entity === "tax_code") {
@@ -581,3 +568,5 @@ export async function DELETE(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const DELETE = logged(deleteHandler);

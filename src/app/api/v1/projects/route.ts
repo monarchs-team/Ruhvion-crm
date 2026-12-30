@@ -1,4 +1,5 @@
 import { after, NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prepareAssignments, sendAssignments } from "@/lib/assignmentEmail";
 import { prisma } from "@/lib/prisma";
@@ -137,7 +138,7 @@ export async function GET(req: Request) {
   }
 }
 
-export const POST = withPortfolio(postHandler);
+export const POST = logged(withPortfolio(postHandler));
 
 async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "create" });
@@ -449,7 +450,7 @@ async function postHandler(req: Request) {
   }
 }
 
-export const PATCH = withPortfolio(patchHandler);
+export const PATCH = logged(withPortfolio(patchHandler));
 
 async function patchHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "edit" });
@@ -601,7 +602,7 @@ async function patchHandler(req: Request) {
   }
 }
 
-export const DELETE = withPortfolio(deleteHandler);
+export const DELETE = logged(withPortfolio(deleteHandler));
 
 async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "delete" });

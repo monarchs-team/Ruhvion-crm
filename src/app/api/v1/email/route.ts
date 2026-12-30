@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, requireTenant, type TenantContext } from "@/lib/auth";
@@ -80,7 +81,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("remove_account") }),
 ]);
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -154,6 +155,8 @@ export async function POST(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const POST = logged(postHandler);
 
 /** Sends the message now and moves the quotation on when it was one. */
 async function finish(ctx: TenantContext, messageId: string) {

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -166,7 +167,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reopen_activity"), projectId: id, code: id }),
 ]);
 
-export const PATCH = withPortfolio(async (req: Request) => {
+export const PATCH = logged(withPortfolio(async (req: Request) => {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -338,7 +339,7 @@ export const PATCH = withPortfolio(async (req: Request) => {
   } catch (err) {
     return handleApiError(err);
   }
-});
+}));
 
 /** Keeps the project's percentage in step with its activities. Without a schedule it stays as typed in. */
 async function updateProgress(tx: Tx, projectId: string) {

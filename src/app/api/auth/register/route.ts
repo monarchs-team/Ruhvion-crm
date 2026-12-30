@@ -91,8 +91,9 @@ export async function POST(req: Request) {
     await seedNewCompanyDefaults(company.id, company.currency, Number(company.defaultTaxRate), docCode);
     await logAudit(company.id, user.id, "REGISTER", "Company", company.id, `Registered company ${company.name} (${company.slug})`);
 
-    const { jwt, expiresAt } = await createSession(user.id, company.id, true);
+    const { jwt, expiresAt, session } = await createSession(user.id, company.id, true);
     await setSessionCookie(jwt, expiresAt);
+    await logAudit(company.id, user.id, "LOGIN", "User", user.id, `${user.fullName} signed in`, session.id);
 
     return NextResponse.json(
       {

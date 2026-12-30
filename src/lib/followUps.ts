@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { TenantContext } from "@/lib/auth";
 
-/** The three client follow-ups. Each one must be closed before its deal moves to the next stage. */
+/** The three client follow-ups. The one on an enquiry is optional. An open one must be closed before its deal moves to the next stage. */
 export const FOLLOW_UP_STAGES = ["LEAD", "ENQUIRY", "QUOTATION"] as const;
 export type FollowUpStage = (typeof FOLLOW_UP_STAGES)[number];
 
@@ -103,6 +103,13 @@ export async function closeFollowUp(ctx: TenantContext, record: FollowUpRecord, 
       },
     });
   });
+}
+
+/** For a stage where a follow-up is optional: without one the step may go on, but an open one has to be closed first. */
+export async function refuseWhileFollowUpOpen(companyId: string, stage: FollowUpStage, id: string, nextStep: string) {
+  const record = await findFollowUpRecord(companyId, stage, id);
+  if (record && !(await prisma.activity.count({ where: { ...record.where, status: "OPEN" } }))) return null;
+  return refuseUntilFollowedUp(companyId, stage, id, nextStep);
 }
 
 /** For a record that will not go further, such as a closed lead. The follow-up stays in the history. */

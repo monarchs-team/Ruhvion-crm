@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowUpRight, Moon, Sun } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Eye, EyeOff, Moon, Sun } from "lucide-react";
 
 export default function SignInPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [nvTheme, setNvTheme] = useState<"dark" | "light">("dark");
@@ -144,19 +145,32 @@ export default function SignInPage() {
               <label className="nv-mono mb-1.5 block text-[11px] uppercase tracking-wider" style={{ color: "var(--nv-muted)" }}>
                 Password <span style={{ color: "var(--nv-acc)" }}>*</span>
               </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl px-4 py-3 text-sm outline-none transition focus:ring-2 focus:ring-[#f45d22]/50"
-                style={{
-                  background: "var(--nv-nbox)",
-                  border: "1px solid var(--nv-line-2)",
-                  color: "var(--nv-ink)",
-                }}
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-xl px-4 py-3 pr-12 text-sm outline-none transition focus:ring-2 focus:ring-[#f45d22]/50"
+                  style={{
+                    background: "var(--nv-nbox)",
+                    border: "1px solid var(--nv-line-2)",
+                    color: "var(--nv-ink)",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((shown) => !shown)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  title={showPassword ? "Hide password" : "Show password"}
+                  className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-xl transition hover:text-[var(--nv-acc)]"
+                  style={{ color: "var(--nv-muted)" }}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
 
             <button

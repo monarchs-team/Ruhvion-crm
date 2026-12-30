@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { createSession, getTenantContext, setSessionCookie } from "@/lib/auth";
+import { createSession, endSessions, getTenantContext, logAudit, setSessionCookie } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
 import { verifySameOrigin } from "@/lib/security";
 
@@ -28,9 +28,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Access denied to requested company" }, { status: 403 });
     }
 
-    await prisma.session.deleteMany({ where: { id: ctx.sessionId } }).catch(() => {});
-    const { jwt, expiresAt } = await createSession(ctx.userId, membership.company.id, true);
+    await endSessions({ id: ctx.sessionId }).catch(() => {});
+    await logAudit(ctx.companyId, ctx.userId, "LOGOUT", "User", ctx.userId, `${ctx.userName} left for another company`, ctx.sessionId);
+    const { jwt, expiresAt, session } = await createSession(ctx.userId, membership.company.id, true);
     await setSessionCookie(jwt, expiresAt);
+    await logAudit(membership.company.id, ctx.userId, "SWITCH_COMPANY", "User", ctx.userId, `${ctx.userName} signed in from another company`, session.id);
 
     return NextResponse.json({
       ok: true,

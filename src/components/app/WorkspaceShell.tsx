@@ -25,6 +25,7 @@ import {
   Settings,
   Sun,
   TrendingUp,
+  UserCog,
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -33,7 +34,7 @@ import { AlertRow } from "@/components/app/AlertRow";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
 import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
-import { canApproveAnything, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
+import { canApproveAnything, canOpenPage, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
   company: { id: string; name: string; slug: string; currency: string; country: string; defaultTaxRate: number; logoUrl?: string | null };
@@ -99,6 +100,9 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
     { href: `${base}/workforce`, label: "Workforce", fullLabel: "Workforce, Attendance & Payroll", icon: Users },
     { href: `${base}/reports`, label: "Insights", fullLabel: "Reports, VAT & Analytics", icon: BarChart3 },
   ].filter((item) => allowed(item.href, "view"));
+  if (canOpenPage(user.role, "users")) {
+    nav.push({ href: `${base}/users`, label: "Users", fullLabel: "Active users, sign-ins, devices & activity log", icon: UserCog });
+  }
   if (canApproveAnything(user.role)) {
     nav.splice(1, 0, { href: `${base}/approvals`, label: "Approvals", fullLabel: "Everything waiting for your decision", icon: ClipboardCheck });
   }

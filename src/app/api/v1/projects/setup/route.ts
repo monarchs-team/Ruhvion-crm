@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, requireTenant } from "@/lib/auth";
@@ -106,7 +107,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("withdraw"), scheduleId: z.string().min(1) }),
 ]);
 
-export const PATCH = withPortfolio(async (req: Request) => {
+export const PATCH = logged(withPortfolio(async (req: Request) => {
   const auth = await requireTenant(req, undefined, { module: "projects", action: "edit" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -273,4 +274,4 @@ export const PATCH = withPortfolio(async (req: Request) => {
   } catch (err) {
     return handleApiError(err);
   }
-});
+}));

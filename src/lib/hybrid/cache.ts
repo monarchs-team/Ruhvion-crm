@@ -121,7 +121,8 @@ class CloudflareKvAdapter implements CacheAdapter {
   }
 }
 
-let singletonCache: CacheAdapter | null = null;
+/** One cache for the whole server. Next.js can load this file once per route, and each copy would keep its own entries. */
+const shared = globalThis as unknown as { crmCache?: CacheAdapter };
 
 /**
  * Hybrid Cache Factory:
@@ -129,18 +130,18 @@ let singletonCache: CacheAdapter | null = null;
  * with automatic local LRU memory failover so no single vendor outage halts the CRM.
  */
 export function getHybridCache(): CacheAdapter {
-  if (singletonCache) return singletonCache;
+  if (shared.crmCache) return shared.crmCache;
   const env = getEnv();
   const hasKv = Boolean(env.CF_ACCOUNT_ID && env.CF_KV_NAMESPACE_ID && env.CF_API_TOKEN);
 
   if (env.CACHE_PROVIDER !== "memory" && hasKv) {
-    singletonCache = new CloudflareKvAdapter(
+    shared.crmCache = new CloudflareKvAdapter(
       env.CF_ACCOUNT_ID!,
       env.CF_KV_NAMESPACE_ID!,
       env.CF_API_TOKEN!,
     );
   } else {
-    singletonCache = new MemoryCacheAdapter();
+    shared.crmCache = new MemoryCacheAdapter();
   }
-  return singletonCache;
+  return shared.crmCache;
 }

@@ -12,6 +12,12 @@ const loginSchema = z.object({
   remember: z.boolean().optional().default(true),
 });
 
+/** Notes a refused sign-in on an existing account, in each company it belongs to. The visitor's answer stays the same. */
+async function noteRefused(userId: string, fullName: string, reason: string) {
+  const memberships = await prisma.membership.findMany({ where: { userId }, select: { companyId: true } });
+  for (const m of memberships) await logAudit(m.companyId, userId, "LOGIN_FAILED", "User", userId, `Sign-in refused for ${fullName}: ${reason}`);
+}
+
 export async function POST(req: Request) {
   const csrf = verifySameOrigin(req);
   if (csrf) return csrf;
@@ -32,15 +38,18 @@ export async function POST(req: Request) {
     });
 
     if (!user || !user.isActive) {
+      if (user) await noteRefused(user.id, user.fullName, "the account is inactive");
       return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     }
 
     const valid = await verifyPassword(data.password, user.passwordHash);
     if (!valid) {
+      await noteRefused(user.id, user.fullName, "wrong password");
       return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     }
 
     if (user.memberships.length === 0) {
+      await noteRefused(user.id, user.fullName, "the account is inactive");
       return NextResponse.json({ error: "No active company workspace assigned to this account" }, { status: 403 });
     }
 
@@ -53,9 +62,9 @@ export async function POST(req: Request) {
     }
 
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    const { jwt, expiresAt } = await createSession(user.id, selected.company.id, data.remember);
+    const { jwt, expiresAt, session } = await createSession(user.id, selected.company.id, data.remember);
     await setSessionCookie(jwt, expiresAt);
-    await logAudit(selected.company.id, user.id, "LOGIN", "User", user.id, `${user.fullName} signed in`);
+    await logAudit(selected.company.id, user.id, "LOGIN", "User", user.id, `${user.fullName} signed in`, session.id);
 
     return NextResponse.json({
       ok: true,

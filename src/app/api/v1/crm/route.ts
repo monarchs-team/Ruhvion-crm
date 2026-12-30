@@ -1,12 +1,13 @@
 import { sellingRates } from "@/lib/quotePricing";
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 
 export const dynamic = "force-dynamic";
 import { z } from "zod";
 import { Enquiry, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite, TenantContext } from "@/lib/auth";
-import { canApproveEstimationStage, canApproveQuotation, canViewDirectory, canViewUserList, canViewPrices, isFullAccessApprover, needsApprovalReason } from "@/lib/permissions";
+import { canApproveEstimationStage, canApproveQuotation, canViewDirectory, canViewUserList, canViewPrices, isFullAccessApprover, needsApprovalReason, normalizeExtraAccess } from "@/lib/permissions";
 import { followUpsInBranch } from "@/lib/branchScope";
 import { getOwnInspections, mayReadList, panelsOf, refuseOtherPanel, refuseOtherRecords } from "@/lib/crmAccess";
 import { deleteWithCopy, type BinModel } from "@/lib/recycleBin";
@@ -17,9 +18,11 @@ import { hasClientPo, isPoReceived, poDetailsChanged } from "@/lib/clientPo";
 import { isBelowFloor } from "@/lib/approvals";
 import {
   cancelFollowUps, closeFollowUp, findFollowUpRecord, findMember, FOLLOW_UP_STAGES, FollowUpStage, followUpTitle, isFollowUpStage,
-  openFollowUp, refuseUntilFollowedUp,
+  openFollowUp, refuseUntilFollowedUp, refuseWhileFollowUpOpen,
 } from "@/lib/followUps";
 import { markQuotationSent } from "@/lib/quotationSent";
+import { missingForInspection } from "@/lib/enquiryReady";
+import { canVisitSites, crmJobsOf, isVisitingJob } from "@/lib/nameLists";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
 
 /** Records that carry amounts. People who cannot see prices cannot change them either. */
@@ -69,32 +72,34 @@ function canGiveFinalApproval(ctx: TenantContext, est: { status: string; propose
   return est.status === "MANAGER_APPROVED" || isFullAccessApprover(ctx.role, ctx.isSystemAdmin) || isBelowFloor(est);
 }
 
-/** What an enquiry still needs before an inspector can be sent. */
-function missingForInspection(enq: Pick<Enquiry, "companyName" | "pocName" | "pocMobile" | "location" | "address" | "scopeOfWorks">): string[] {
-  const missing: string[] = [];
-  if (!enq.companyName?.trim() || enq.companyName.startsWith("Pending")) missing.push("Company Name");
-  if (!enq.pocName?.trim() || enq.pocName.startsWith("Pending")) missing.push("POC Name");
-  if (!enq.pocMobile?.trim() || enq.pocMobile === "TBD") missing.push("POC Mobile");
-  if (!enq.location?.trim()) missing.push("Region / Location");
-  if (!enq.address?.trim()) missing.push("Site Address");
-  if (!enq.scopeOfWorks?.trim() || enq.scopeOfWorks.startsWith("TBD")) missing.push("Scope of Works");
-  return missing;
-}
-
 async function refuseInspectionStart(companyId: string, enq: Enquiry) {
   const missing = missingForInspection(enq);
   if (missing.length > 0) {
     return NextResponse.json({ error: `Complete enquiry details before assigning inspection: ${missing.join(", ")}` }, { status: 400 });
   }
-  return refuseUntilFollowedUp(companyId, "ENQUIRY", enq.id, "assign the site inspection");
+  if (await prisma.enquiryClarification.count({ where: { companyId, enquiryId: enq.id, status: "OPEN" } })) {
+    return NextResponse.json({ error: `Resolve the open client clarification on ${enq.inquiryNo} before you assign the site inspection` }, { status: 409 });
+  }
+  return refuseWhileFollowUpOpen(companyId, "ENQUIRY", enq.id, "assign the site inspection");
 }
 
-/** A BOR needs an approved site report. An enquiry that needs no inspection needs its client follow-up closed instead. */
+/** Takes "Clarification required" off an enquiry once nothing is missing or unanswered, unless its work already started. */
+async function settleClarification(enquiryId: string) {
+  await prisma.enquiry.updateMany({
+    where: {
+      id: enquiryId, status: "CLARIFICATION_REQUIRED", missingFields: null, isFinalized: false,
+      clarifications: { none: { status: "OPEN" } }, inspections: { none: {} }, boqs: { none: {} }, estimations: { none: {} }, quotations: { none: {} },
+    },
+    data: { status: "RECEIVED" },
+  });
+}
+
+/** A BOR needs an approved site report. Without an inspection, an open client follow-up has to be closed first. */
 async function refuseBorStart(companyId: string, enquiryId: string | null) {
   const enq = enquiryId ? await prisma.enquiry.findFirst({ where: { id: enquiryId, companyId }, include: { inspections: true } }) : null;
   if (!enq) return NextResponse.json({ error: "Choose the enquiry this BOR is for" }, { status: 400 });
   if (enq.inspections.some((i) => i.status === "REPORT_VERIFIED")) return null;
-  if (!enq.inspectionRequired && enq.inspections.length === 0) return refuseUntilFollowedUp(companyId, "ENQUIRY", enq.id, "start the BOR");
+  if (!enq.inspectionRequired && enq.inspections.length === 0) return refuseWhileFollowUpOpen(companyId, "ENQUIRY", enq.id, "start the BOR");
   return NextResponse.json({ error: `The site report for ${enq.inquiryNo} must be uploaded and approved in Report Creation first` }, { status: 409 });
 }
 
@@ -522,12 +527,12 @@ export async function GET(req: Request) {
     const [clients, leads, mailConfig, enquiries, activities, inspections, estimations, boqs, bors, quotations, services, gradeCategories, invoices, branches, memberships, employees, vendors, existingQuoteTemplates] =
       await Promise.all([
         prisma.client.findMany({ where: { companyId, isActive: true }, include: { gradeCategory: true }, orderBy: { updatedAt: "desc" } }),
-        listed("leads", () => prisma.lead.findMany({ where: { companyId, ...(ctx.allBranchesAccess ? {} : { OR: [{ branchId: null }, bf.where] }) }, include: { enquiry: { select: { id: true, inquiryNo: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("leads", () => prisma.lead.findMany({ where: { companyId, ...(ctx.allBranchesAccess ? {} : { OR: [{ branchId: null }, bf.where] }) }, include: { enquiry: { select: { id: true, inquiryNo: true } }, activities: { where: { stage: "LEAD", status: { not: "CANCELLED" } }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.mailIntegrationConfig.findUnique({
           where: { companyId },
           select: { id: true, provider: true, host: true, port: true, secure: true, username: true, mailbox: true, syncIntervalMin: true, autoSyncEnabled: true, lastSyncAt: true, lastSyncStatus: true, lastSyncError: true },
         }),
-        prisma.enquiry.findMany({ where: { companyId, ...bf.where, ...ownEnquiries }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } }, drawings: true }, orderBy: { updatedAt: "desc" } }),
+        prisma.enquiry.findMany({ where: { companyId, ...bf.where, ...ownEnquiries }, include: { client: { select: { name: true } }, branch: { select: { id: true, name: true, code: true } }, clarifications: { orderBy: { sentAt: "desc" } }, drawings: true, activities: { where: { stage: "ENQUIRY", status: "OPEN" }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } }),
         listed("activities", () => prisma.activity.findMany({
           where: { companyId, ...followUpsInBranch(ctx), ...(ownInspections ? { assignedUserId: ctx.userId } : {}) },
           include: {
@@ -553,7 +558,7 @@ export async function GET(req: Request) {
         })),
         listed("boqs", () => prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } })),
         listed("bors", () => prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, supplierOffers: { orderBy: { createdAt: "asc" } }, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } })),
-        listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } }, activities: { where: { stage: "QUOTATION", status: "OPEN" }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.invoice.findMany({ where: { companyId, status: { not: "VOID" } }, select: { clientId: true, grandTotal: true, paidAmount: true } }),
@@ -627,17 +632,18 @@ export async function GET(req: Request) {
       fullName: m.user.fullName,
       email: m.user.email,
       role: m.role,
+      jobs: crmJobsOf(m.role, normalizeExtraAccess(m.extraAccess)),
     }));
 
     const seenInspectorNames = new Set<string>();
     const inspectors: Array<{ id: string; fullName: string; designation?: string | null; phone?: string | null; email?: string | null }> = [];
-    for (const emp of employees) {
+    for (const emp of employees.filter((e) => isVisitingJob(e.designation))) {
       const key = emp.fullName.trim().toLowerCase();
       if (!key || seenInspectorNames.has(key)) continue;
       seenInspectorNames.add(key);
       inspectors.push({ id: emp.id, fullName: emp.fullName, designation: emp.designation, phone: emp.phone, email: emp.email });
     }
-    for (const u of users) {
+    for (const u of users.filter((x) => canVisitSites(x.role))) {
       const key = u.fullName.trim().toLowerCase();
       if (!key || seenInspectorNames.has(key)) continue;
       seenInspectorNames.add(key);
@@ -774,7 +780,7 @@ export async function GET(req: Request) {
   }
 }
 
-export const POST = withPortfolio(postHandler);
+export const POST = logged(withPortfolio(postHandler));
 
 async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "create" });
@@ -900,8 +906,6 @@ async function postHandler(req: Request) {
           status: "NEW",
         },
       });
-      const followUpRecord = await findFollowUpRecord(ctx.companyId, "LEAD", lead.id);
-      if (followUpRecord) await openFollowUp(ctx, followUpRecord, owner);
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Lead", lead.id, `Created manual lead ${lead.leadNo}`);
       return NextResponse.json(lead, { status: 201 });
     }
@@ -911,7 +915,9 @@ async function postHandler(req: Request) {
       const lead = await prisma.lead.findFirst({ where: { id: leadId, companyId: ctx.companyId } });
       if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
       if (lead.enquiryId) return NextResponse.json({ error: "Lead already moved to an enquiry" }, { status: 409 });
-      const waiting = await refuseUntilFollowedUp(ctx.companyId, "LEAD", lead.id, "turn it into an enquiry");
+      // A lead that nobody follows up yet may go straight to an enquiry. Once a follow-up exists, it has to be closed first.
+      const isDirect = body.direct === true && !(await prisma.activity.count({ where: { companyId: ctx.companyId, stage: "LEAD", leadId: lead.id, status: { not: "CANCELLED" } } }));
+      const waiting = isDirect ? null : await refuseUntilFollowedUp(ctx.companyId, "LEAD", lead.id, "turn it into an enquiry");
       if (waiting) return waiting;
 
       const missingFields = computeEnquiryMissingFields({
@@ -998,13 +1004,10 @@ async function postHandler(req: Request) {
           toStage: enq.status,
           changedById: ctx.userId,
           changedBy: ctx.userName,
-          comments: `Confirmed from ${lead.leadNo}`,
+          comments: isDirect ? `Direct enquiry from ${lead.leadNo}, without a lead follow-up` : `Confirmed from ${lead.leadNo}`,
         },
       });
-      const followUpRecord = await findFollowUpRecord(ctx.companyId, "ENQUIRY", enq.id);
-      const owner = lead.assignedUserId ? await findMember(ctx.companyId, lead.assignedUserId) : null;
-      if (followUpRecord) await openFollowUp(ctx, followUpRecord, owner);
-      await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Lead", lead.id, `Confirmed ${lead.leadNo} → ${enq.inquiryNo}`);
+      await logAudit(ctx.companyId, ctx.userId, "CONVERT", "Lead", lead.id, `${isDirect ? "Direct enquiry:" : "Confirmed"} ${lead.leadNo} → ${enq.inquiryNo}`);
       return NextResponse.json({ enquiry: enq, missingFields }, { status: 201 });
     }
 
@@ -1138,8 +1141,6 @@ async function postHandler(req: Request) {
           changedBy: ctx.userName,
         },
       });
-      const followUpRecord = await findFollowUpRecord(ctx.companyId, "ENQUIRY", enq.id);
-      if (followUpRecord) await openFollowUp(ctx, followUpRecord);
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "Enquiry", enq.id, `Created enquiry ${enq.inquiryNo} — ${enq.companyName}`);
       return NextResponse.json(enq, { status: 201 });
     }
@@ -1201,6 +1202,13 @@ async function postHandler(req: Request) {
           assignedUserId: assignee?.id ?? ctx.userId,
         },
       });
+      // A lead from email has no owner until someone follows it up.
+      if (data.stage === "LEAD") {
+        await prisma.lead.updateMany({
+          where: { id: data.recordId, companyId: ctx.companyId, assignedUserId: null },
+          data: { assignedTo: activity.assignedTo, assignedUserId: activity.assignedUserId },
+        });
+      }
       return NextResponse.json(activity, { status: 201 });
     }
 
@@ -1874,7 +1882,7 @@ async function postHandler(req: Request) {
 /** A lead without a branch is shared by the whole company until it becomes an enquiry. */
 const isSharedLead = (stage: string, branchId: string | null) => stage === "LEAD" && !branchId;
 
-export const PATCH = withPortfolio(patchHandler);
+export const PATCH = logged(withPortfolio(patchHandler));
 
 async function patchHandler(req: Request) {
   const body = await req.json();
@@ -1996,12 +2004,10 @@ async function patchHandler(req: Request) {
         },
       });
       if (owner && lead.status !== "CLOSED") {
-        const record = await findFollowUpRecord(ctx.companyId, "LEAD", lead.id);
-        const followedUp = await prisma.activity.count({ where: { ...record!.where, status: "DONE" } });
-        if (!followedUp) {
-          const followUp = await openFollowUp(ctx, record!, owner);
-          await prisma.activity.update({ where: { id: followUp.id }, data: { assignedTo: owner.fullName, assignedUserId: owner.id } });
-        }
+        await prisma.activity.updateMany({
+          where: { companyId: ctx.companyId, stage: "LEAD", leadId: lead.id, status: "OPEN" },
+          data: { assignedTo: owner.fullName, assignedUserId: owner.id },
+        });
       }
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Lead", lead.id, `Updated lead ${lead.leadNo}${owner ? `, owner ${owner.fullName}` : ""}`);
       return NextResponse.json(lead);
@@ -2134,6 +2140,7 @@ async function patchHandler(req: Request) {
           inspectionDate: data.inspectionDate === "" ? null : data.inspectionDate ? new Date(data.inspectionDate) : undefined,
         },
       });
+      await settleClarification(existing.id);
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Enquiry", id, `Updated enquiry ${data.companyName || id}`);
       return NextResponse.json({ ok: true });
     }
@@ -2181,6 +2188,7 @@ async function patchHandler(req: Request) {
           resolvedAt: new Date(),
         },
       });
+      await settleClarification(clar.enquiryId);
       return NextResponse.json({ ok: true });
     }
 
@@ -2225,7 +2233,7 @@ async function patchHandler(req: Request) {
       const required = Boolean(body.inspectionRequired);
       const notReady = required
         ? await refuseInspectionStart(ctx.companyId, existing)
-        : await refuseUntilFollowedUp(ctx.companyId, "ENQUIRY", existing.id, "skip the site inspection");
+        : await refuseWhileFollowUpOpen(ctx.companyId, "ENQUIRY", existing.id, "skip the site inspection");
       if (notReady) return notReady;
       const deferredReason = body.deferredReason ? String(body.deferredReason) : null;
       await prisma.enquiry.update({
@@ -3632,7 +3640,7 @@ async function patchHandler(req: Request) {
   }
 }
 
-export const DELETE = withPortfolio(deleteHandler);
+export const DELETE = logged(withPortfolio(deleteHandler));
 
 async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "crm", action: "delete" });

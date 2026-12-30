@@ -49,7 +49,7 @@ interface DashboardData {
     totalPayables: number;
     cashAndBankBalance: number;
   };
-  monthlyEnquiriesAndWins?: { month: string; enquiries: number; wins: number }[];
+  monthlyEnquiriesAndWins?: { key: string; month: string; enquiries: number; wins: number }[];
   expiringDocuments?: { type: string; label: string; expiresAt: string; daysLeft: number }[];
   pipelineStages: { stage: string; count: number }[];
   projectSummaries: { id: string; projectCode: string; name: string; jobType: string; clientName: string; status: string; progressPct: number; quotedValue: number; boqBudget: number; actualCost: number }[];
@@ -418,7 +418,7 @@ function TodayView({ companySlug }: { companySlug: string }) {
                       const rows = data.monthlyEnquiriesAndWins || [];
                       const maxVal = Math.max(1, ...rows.map((m) => Math.max(m.enquiries, m.wins)));
                       return rows.map((m) => (
-                        <div key={m.month} className="flex flex-col items-center gap-1 h-full justify-end">
+                        <div key={m.key} className="flex flex-col items-center gap-1 h-full justify-end">
                           <div className="flex items-end gap-1 h-20 w-full justify-center">
                             <div className="w-3 rounded-t bg-brand-500/80" style={{ height: `${Math.max(8, (m.enquiries / maxVal) * 100)}%` }} title={`${m.enquiries} enquiries`} />
                             <div className="w-3 rounded-t bg-emerald-500" style={{ height: `${Math.max(4, (m.wins / maxVal) * 100)}%` }} title={`${m.wins} won`} />

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { requireTenant } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewPrices } from "@/lib/permissions";
@@ -11,7 +12,7 @@ import {
   validateUploadFile,
 } from "@/lib/hybrid/storage";
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -46,6 +47,8 @@ export async function POST(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const POST = logged(postHandler);
 
 /** Client POs, work order terms and supplier quotations show prices, wherever the file link was copied from. */
 async function isPricedFile(companyId: string, key: string): Promise<boolean> {

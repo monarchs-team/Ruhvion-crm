@@ -9,6 +9,8 @@ import { DocumentButtons } from "@/components/app/DocumentButtons";
 import { EmailDialog } from "@/components/app/EmailDialog";
 import { useHashView } from "@/lib/useHashView";
 import { canApproveQuotation } from "@/lib/permissions";
+import { hasOpenClarification, leadStep, missingForInspection } from "@/lib/enquiryReady";
+import type { NameListJob } from "@/lib/nameLists";
 import { ApiError, useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
@@ -162,7 +164,7 @@ export default function CrmPage() {
   const [poForm, setPoForm] = useState({ clientPoNumber: "", clientPoDate: "", clientPoUrl: "", poRemarks: "" });
   const [poReviseQuote, setPoReviseQuote] = useState<any>(null);
   const [poReviseRemarks, setPoReviseRemarks] = useState("");
-  const [leadTransferModal, setLeadTransferModal] = useState<{ lead: any } | null>(null);
+  const [leadTransferModal, setLeadTransferModal] = useState<{ lead: any; direct: boolean } | null>(null);
   const [dailyLogActivity, setDailyLogActivity] = useState<any>(null);
   const [dailyLogForm, setDailyLogForm] = useState({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
   const [followUpFilter, setFollowUpFilter] = useState<{ stage: string; person: string; view: "all" | "today" | "overdue" }>({ stage: "ALL", person: "ALL", view: "all" });
@@ -1042,6 +1044,158 @@ export default function CrmPage() {
     return patch({ entity: "activity_toggle", id: act.id, remarks }, "Follow-up closed");
   }
 
+  async function moveLeadToEnquiry(lead: any, direct: boolean, includeAttachments: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: lead.id, direct, includeAttachments }) });
+      await load();
+      setViewLeadId(null);
+      setFeedback({ type: "success", text: `${lead.leadNo} is now enquiry ${res.enquiry?.inquiryNo}${res.missingFields ? ` (still missing: ${res.missingFields})` : ""}` });
+      if (res.enquiry?.id && canSeeCrmPanel("enquiries")) {
+        setTab("enquiries");
+        openPortfolio(res.enquiry.id);
+      }
+    } catch (e) {
+      setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  type FollowUpOn = { stage: "LEAD" | "ENQUIRY" | "QUOTATION"; id: string; label: string; assignedUserId?: string | null; openFollowUp?: { id: string; title?: string } };
+
+  /** The follow-up pop-up, on the page the person is on: a new follow-up, or the next log entry on the one that is open. */
+  function followUp(on: FollowUpOn) {
+    if (on.openFollowUp) {
+      const open = on.openFollowUp;
+      return logFollowUp((data.activities || []).find((a: any) => a.id === open.id) || open);
+    }
+    const person = peopleFor("followup").find((u: any) => u.id === on.assignedUserId);
+    setEditingId(null);
+    setForm({ stage: on.stage, recordId: on.id, recordLabel: on.label, assignedUserId: person?.id || "", dueDate: new Date().toISOString().slice(0, 10) });
+    setModal("activity");
+  }
+
+  function logFollowUp(activity: any) {
+    setDailyLogForm({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
+    setDailyLogActivity(activity);
+  }
+
+  /** An enquiry's own window lists the follow-ups on its quotations as well, so the stage counts. */
+  const openFollowUpOf = (record: any, stage: FollowUpOn["stage"] = "ENQUIRY") =>
+    (record.activities || []).find((a: any) => a.status === "OPEN" && (!a.stage || a.stage === stage));
+
+  /** One icon per row: a phone to start a follow-up, or "Log +" while one is open. */
+  function followUpIcon(on: FollowUpOn) {
+    if (!canCreate || role === "SITE_INSPECTOR") return null;
+    return on.openFollowUp ? (
+      <Button size="sm" variant="secondary" disabled={busy} title={`Add a log to the follow-up on ${on.label}`} aria-label={`Add a log to the follow-up on ${on.label}`} onClick={() => followUp(on)}>
+        <Phone className="h-3 w-3 text-amber-600" /> Log +
+      </Button>
+    ) : (
+      <Button size="sm" variant="secondary" disabled={busy} title={`New follow-up on ${on.label}`} aria-label={`New follow-up on ${on.label}`} onClick={() => followUp(on)}>
+        <Phone className="h-3 w-3" />
+      </Button>
+    );
+  }
+
+  const enquiryFollowUp = (e: any) => followUpIcon({ stage: "ENQUIRY", id: e.id, label: `${e.inquiryNo} (${e.companyName})`, openFollowUp: openFollowUpOf(e) });
+
+  /** From the day a quotation is sent until the client's PO is in. Quotations made from one estimation share a follow-up. */
+  function quotationFollowUp(qt: any) {
+    if (qt.clientStage !== "SENT" || ["TO_VERIFY", "RECEIVED"].includes(qt.poStatus)) return null;
+    const shared = qt.estimationId ? (data.quotations || []).filter((x: any) => x.estimationId === qt.estimationId) : [qt];
+    return followUpIcon({ stage: "QUOTATION", id: qt.id, label: `${qt.quoteNo} (${qt.companyName})`, openFollowUp: shared.map((x: any) => openFollowUpOf(x, "QUOTATION")).find(Boolean) });
+  }
+
+  async function saveFollowUpLog(closes: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await (closes
+        ? apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "activity_toggle", id: dailyLogActivity.id, remarks: dailyLogForm.remarks }) })
+        : apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "followup_daily_log", activityId: dailyLogActivity.id, ...dailyLogForm }) }));
+      await load();
+      setDailyLogActivity(null);
+      setFeedback({ type: "success", text: closes ? "Follow-up closed" : "Logged daily follow-up update" });
+    } catch (e) {
+      setFeedback({ type: "error", text: e instanceof Error ? e.message : "The log could not be saved" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** The next step of a new lead: choose follow-up or direct enquiry, work on the open follow-up, or make it an enquiry. */
+  function leadActions(lead: any) {
+    if (lead.status !== "NEW" || !canCreate) return null;
+    const step = leadStep(lead.activities);
+    const on: FollowUpOn = {
+      stage: "LEAD", id: lead.id, label: `${lead.leadNo} (${lead.companyName || lead.senderName || "Unknown"})`, assignedUserId: lead.assignedUserId,
+      openFollowUp: openFollowUpOf(lead, "LEAD"),
+    };
+    const toEnquiry = (direct: boolean) =>
+      lead.attachmentDocs || lead.attachmentNames ? setLeadTransferModal({ lead, direct }) : void moveLeadToEnquiry(lead, direct, false);
+    return (
+      <>
+        {step !== "ENQUIRY" && (
+          <Button size="sm" disabled={busy} title={step === "FOLLOW_UP" ? "Add a log or close the follow-up" : "Start a follow-up"} onClick={() => followUp(on)}><Phone className="h-3 w-3" /> Follow-up</Button>
+        )}
+        {step === "CHOOSE" && (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => toEnquiry(true)}><ArrowRightCircle className="h-3 w-3" /> Direct Enquiry</Button>
+        )}
+        {step === "ENQUIRY" && (
+          <Button size="sm" disabled={busy} title="The follow-up is closed" onClick={() => toEnquiry(false)}><ArrowRightCircle className="h-3 w-3" /> Move to Enquiry</Button>
+        )}
+        {step === "ENQUIRY" && followUpIcon(on)}
+      </>
+    );
+  }
+
+  /** Assign Insp shows once the details are complete and no clarification or follow-up is open. Before that, it names what is missing. */
+  function assignInspectionButton(e: any, className = "") {
+    if (!canCreate || role === "SITE_INSPECTOR" || hasOpenClarification(e) || openFollowUpOf(e)) return null;
+    const missing = missingForInspection(e);
+    if (missing.length > 0) {
+      return canEdit ? (
+        <Button size="sm" variant="secondary" className={className} title={`Needed before the site inspection: ${missing.join(", ")}`} onClick={() => openEdit("enquiry", e)}>
+          <Pencil className="h-3 w-3" /> {className ? "Add details" : `Add ${missing.join(", ")}`}
+        </Button>
+      ) : null;
+    }
+    return (
+      <Button
+        size="sm"
+        className={className}
+        title="Assign Site Inspection"
+        onClick={() => {
+          setEditingId(null);
+          setForm({
+            enquiryId: e.id,
+            scheduledDate: e.inspectionDate ? String(e.inspectionDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
+            scheduledTime: "09:00",
+            snapshotCompany: e.companyName || "",
+            snapshotSitePerson: e.sitePersonName || e.pocName || "",
+            snapshotSiteContact: e.siteContactNo || e.pocMobile || "",
+            snapshotLocation: e.address || e.location || "",
+            snapshotScope: e.scopeOfWorks || "",
+          });
+          setModal("inspection");
+        }}
+      >
+        <MapPin className="h-3 w-3" /> Assign Insp
+      </Button>
+    );
+  }
+
+  /** People who may do this work, from their role and panels in User Management. */
+  const peopleFor = (job: NameListJob): any[] => (data.users || []).filter((u: any) => u.jobs?.includes(job));
+
+  /** Keeps a name that is already on the record in its list, even when that person no longer does this work. */
+  const withCurrent = (people: any[], name?: string | null): any[] =>
+    name && !people.some((p) => p.fullName === name) ? [...people, { id: `current-${name}`, fullName: name }] : people;
+
   function continueToEstimation(enquiryId: string, estObj?: any) {
     setViewInspectionId(null);
     setScopeInsp(null);
@@ -1321,20 +1475,7 @@ export default function CrmPage() {
                           )}
                         </td>
                         <td className="py-2.5 pr-3">
-                          {l.enquiryId || l.status === "CLOSED" || !canEdit ? (
-                            <span className="text-slate-600">{l.assignedTo || "—"}</span>
-                          ) : (
-                            <Select
-                              className="w-36"
-                              aria-label={`Owner of ${l.leadNo}`}
-                              disabled={busy}
-                              value={l.assignedUserId || ""}
-                              onChange={(e) => e.target.value && patch({ entity: "lead", id: l.id, assignedUserId: e.target.value }, `${l.leadNo} assigned`)}
-                            >
-                              <option value="">Not assigned</option>
-                              {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
-                            </Select>
-                          )}
+                          <span className="text-slate-600">{l.assignedTo || "—"}</span>
                         </td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
                           <Badge status={l.status} />
@@ -1344,27 +1485,7 @@ export default function CrmPage() {
                         <td className="py-2.5 whitespace-nowrap">
                           <div className="flex items-center gap-1">
                             <Button size="sm" variant="secondary" aria-label="Lead portfolio" onClick={() => setViewLeadId(l.id)}><Eye className="h-3.5 w-3.5" /></Button>
-                            {l.status === "NEW" && canCreate && (
-                              <Button
-                                size="sm"
-                                onClick={async () => {
-                                  if (l.attachmentDocs || l.attachmentNames) {
-                                    setLeadTransferModal({ lead: l });
-                                    return;
-                                  }
-                                  setFeedback(null);
-                                  try {
-                                    const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: l.id, includeAttachments: false }) });
-                                    await load();
-                                    setFeedback({ type: "success", text: `Confirmed ${l.leadNo} → ${res.enquiry?.inquiryNo}${res.missingFields ? ` (Missing tags: ${res.missingFields})` : ""}` });
-                                  } catch (e) {
-                                    setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
-                                  }
-                                }}
-                              >
-                                <ArrowRightCircle className="h-3 w-3" /> Confirm → Enquiry
-                              </Button>
-                            )}
+                            {leadActions(l)}
                             {l.status === "NEW" && canEdit && (
                               <>
                                 <Button size="sm" variant="secondary" onClick={() => setLeadActionModal({ id: l.id, leadNo: l.leadNo, status: "HOLD", reason: "" })}>Hold</Button>
@@ -1421,28 +1542,7 @@ export default function CrmPage() {
                   <span className="text-slate-500">Owner: {lead.assignedTo || "Not assigned"}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {lead.status === "NEW" && canCreate && (
-                    <Button
-                      size="sm"
-                      onClick={async () => {
-                        if (lead.attachmentDocs || lead.attachmentNames) {
-                          setLeadTransferModal({ lead });
-                          return;
-                        }
-                        setFeedback(null);
-                        try {
-                          const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: lead.id, includeAttachments: false }) });
-                          await load();
-                          setViewLeadId(null);
-                          setFeedback({ type: "success", text: `Confirmed ${lead.leadNo} → ${res.enquiry?.inquiryNo}${res.missingFields ? ` (Missing tags: ${res.missingFields})` : ""}` });
-                        } catch (e) {
-                          setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
-                        }
-                      }}
-                    >
-                      <ArrowRightCircle className="h-3.5 w-3.5" /> Confirm → Enquiry
-                    </Button>
-                  )}
+                  {leadActions(lead)}
                   {lead.status === "NEW" && canEdit && (
                     <>
                       <Button size="sm" variant="secondary" onClick={() => { setViewLeadId(null); setLeadActionModal({ id: lead.id, leadNo: lead.leadNo, status: "HOLD", reason: "" }); }}>Hold</Button>
@@ -1623,43 +1723,8 @@ export default function CrmPage() {
                   {canEdit && role !== "SITE_INSPECTOR" && (
                     <Button size="sm" variant="secondary" onClick={() => openEdit("enquiry", eq)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                   )}
-                  {canCreate && role !== "SITE_INSPECTOR" && eq.inspectionRequired && !hasInsp && (() => {
-                    const isEnquiryComplete = Boolean(
-                      eq.companyName?.trim() &&
-                        !eq.companyName.startsWith("Pending") &&
-                        eq.pocName?.trim() &&
-                        !eq.pocName.startsWith("Pending") &&
-                        eq.pocMobile?.trim() &&
-                        eq.pocMobile !== "TBD" &&
-                        eq.location?.trim() &&
-                        eq.address?.trim() &&
-                        eq.scopeOfWorks?.trim() &&
-                        !eq.scopeOfWorks.startsWith("TBD"),
-                    );
-                    return (
-                      <Button
-                        size="sm"
-                        disabled={!isEnquiryComplete}
-                        title={isEnquiryComplete ? "Assign Site Inspection" : "Fill Company, POC, Mobile, Location, Site Address & Scope first"}
-                        onClick={() => {
-                          setEditingId(null);
-                          setForm({
-                            enquiryId: eq.id,
-                            scheduledDate: eq.inspectionDate ? String(eq.inspectionDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
-                            scheduledTime: "09:00",
-                            snapshotCompany: eq.companyName || "",
-                            snapshotSitePerson: eq.sitePersonName || eq.pocName || "",
-                            snapshotSiteContact: eq.siteContactNo || eq.pocMobile || "",
-                            snapshotLocation: eq.address || eq.location || "",
-                            snapshotScope: eq.scopeOfWorks || "",
-                          });
-                          setModal("inspection");
-                        }}
-                      >
-                        + Assign Inspection
-                      </Button>
-                    );
-                  })()}
+                  {enquiryFollowUp(eq)}
+                  {eq.inspectionRequired && !(eq.inspections || []).some((i: any) => i.status !== "CANCELLED") && assignInspectionButton(eq)}
                   {canCreate && isScopeConfirmed && !latestEst && (
                     hasInsp && !hasReport ? (
                       canSeeCrmPanel("report_creation") && <Button size="sm" onClick={() => { setPortfolioId(null); setTab("report_creation"); }}>Go to site report</Button>
@@ -2089,31 +2154,14 @@ export default function CrmPage() {
                               <Link2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          {canCreate && (() => {
+                          {enquiryFollowUp(e)}
+                          {(() => {
                             const hasActiveInsp = (data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED");
+                            if (e.inspectionRequired !== false && !hasActiveInsp) return assignInspectionButton(e, "w-[102px] justify-center");
+                            if (!canCreate) return null;
                             return (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className={`w-[102px] justify-center ${e.inspectionRequired === false || hasActiveInsp ? "opacity-45 cursor-not-allowed" : ""}`}
-                                title={e.inspectionRequired === false ? "Inspection Deferred / Not Required" : hasActiveInsp ? "Inspection Already Assigned" : "Assign Site Inspection"}
-                                disabled={e.inspectionRequired === false || hasActiveInsp}
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setForm({
-                                    enquiryId: e.id,
-                                    scheduledDate: e.inspectionDate ? String(e.inspectionDate).slice(0, 10) : new Date().toISOString().slice(0, 10),
-                                    scheduledTime: "09:00",
-                                    snapshotCompany: e.companyName || "",
-                                    snapshotSitePerson: e.sitePersonName || e.pocName || "",
-                                    snapshotSiteContact: e.siteContactNo || e.pocMobile || "",
-                                    snapshotLocation: e.address || e.location || "",
-                                    snapshotScope: e.scopeOfWorks || "",
-                                  });
-                                  setModal("inspection");
-                                }}
-                              >
-                                <MapPin className="h-3 w-3" /> {e.inspectionRequired === false ? "No Insp" : hasActiveInsp ? "Assigned" : "Assign Insp"}
+                              <Button size="sm" variant="secondary" disabled className="w-[102px] justify-center opacity-45 cursor-not-allowed" title={hasActiveInsp ? "Inspection Already Assigned" : "Inspection Deferred / Not Required"}>
+                                <MapPin className="h-3 w-3" /> {hasActiveInsp ? "Assigned" : "No Insp"}
                               </Button>
                             );
                           })()}
@@ -4452,6 +4500,7 @@ export default function CrmPage() {
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         <Button size="sm" variant="secondary" aria-label="View quotation" onClick={() => { setPreviewQuoteFormat(null); setViewQuotationId(qt.id); }}><Eye className="h-3.5 w-3.5" /></Button>
+                        {quotationFollowUp(qt)}
                         {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
                         {canApprove && qt.approvalStatus !== "APPROVED" && qt.approvalStatus !== "REJECTED" && (
                           <Button
@@ -4609,6 +4658,7 @@ export default function CrmPage() {
                       <td className="py-2.5 pr-3 max-w-[200px] truncate text-slate-600">{qt.poRemarks || "—"}</td>
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
+                          {quotationFollowUp(qt)}
                           {canEdit && qt.poStatus !== "RECEIVED" && (
                             <Button
                               size="sm"
@@ -4691,8 +4741,8 @@ export default function CrmPage() {
                 </Select>
                 <Select className="w-40" value={followUpFilter.person} onChange={(e) => setFollowUpFilter({ ...followUpFilter, person: e.target.value })}>
                   <option value="ALL">All Assignees</option>
-                  {(data.users || []).map((u: any) => (
-                    <option key={u.id} value={u.fullName}>{u.fullName}</option>
+                  {[...new Set<string>((data.activities || []).map((a: any) => a.assignedTo).filter(Boolean))].sort().map((name) => (
+                    <option key={name} value={name}>{name}</option>
                   ))}
                 </Select>
               </div>
@@ -4746,12 +4796,9 @@ export default function CrmPage() {
                             {canEdit && (
                               <Button
                                 size="sm"
-                                onClick={() => {
-                                  setDailyLogActivity(a);
-                                  setDailyLogForm({ logDate: new Date().toISOString().slice(0, 10), remarks: "", nextFollowUpDate: "" });
-                                }}
+                                onClick={() => logFollowUp(a)}
                               >
-                                Log Daily
+                                Log +
                               </Button>
                             )}
                             {canEdit && <Button size="sm" variant="secondary" onClick={() => toggleFollowUp(a)}>{a.status === "OPEN" ? "Close" : "Reopen"}</Button>}
@@ -4951,7 +4998,7 @@ export default function CrmPage() {
           <Field label="Owner">
             <Select value={form.assignedUserId || ""} onChange={(e) => setForm({ ...form, assignedUserId: e.target.value })}>
               <option value="">Me</option>
-              {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+              {peopleFor("lead").map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
             </Select>
           </Field>
           <Field label="Scope of Works"><Textarea rows={3} value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} /></Field>
@@ -5034,7 +5081,7 @@ export default function CrmPage() {
             <Field label="Logged By" required>
               <Select value={form.loggedByName || ""} onChange={(e) => setForm({ ...form, loggedByName: e.target.value })}>
                 <option value="">Current User (Auto)</option>
-                {(data.users || []).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName} ({u.role})</option>)}
+                {withCurrent(peopleFor("enquiry"), form.loggedByName).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName}</option>)}
               </Select>
             </Field>
           </div>
@@ -5138,7 +5185,7 @@ export default function CrmPage() {
             </Field>
             <Field label="Location Map URL"><Input value={form.mapUrl || ""} onChange={(e) => setForm({ ...form, mapUrl: e.target.value })} placeholder="Google Maps URL or lat,lng (e.g. 25.3463,55.4209)" /></Field>
           </div>
-          <Field label="Address"><Textarea rows={2} value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full site address" /></Field>
+          <Field label="Address (needed for the site inspection)"><Textarea rows={2} value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full site address" /></Field>
           <Field label="Scope of Works" required><Textarea rows={3} required value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} placeholder="Describe scope, materials, deliverables..." /></Field>
           <Field label="Site Inspection Required?">
             <Select value={form.inspectionRequired === false ? "NO" : "YES"} onChange={(e) => setForm({ ...form, inspectionRequired: e.target.value === "YES" })}>
@@ -5196,7 +5243,7 @@ export default function CrmPage() {
             <Field label="Created By" required>
               <Select value={form.createdByName || ""} onChange={(e) => setForm({ ...form, createdByName: e.target.value })}>
                 <option value="">Current User (Auto)</option>
-                {(data.users || []).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName}</option>)}
+                {withCurrent(peopleFor("client"), form.createdByName).map((u: any) => <option key={u.id} value={u.fullName}>{u.fullName}</option>)}
               </Select>
             </Field>
           </div>
@@ -5251,7 +5298,7 @@ export default function CrmPage() {
                 >
                   <option value="">Select enquiry</option>
                   {data.enquiries
-                    .filter((e: any) => e.id === form.enquiryId || !(data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED"))
+                    .filter((e: any) => e.id === form.enquiryId || (!hasOpenClarification(e) && !openFollowUpOf(e) && !(data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED")))
                     .map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}
                 </Select>
               </Field>
@@ -5262,7 +5309,7 @@ export default function CrmPage() {
                   <div className="flex gap-2">
                     <Select required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })}>
                       <option value="">-- select inspector --</option>
-                      {(data.inspectors || data.users || []).map((u: any) => (
+                      {withCurrent(data.inspectors || [], form.inspectorName).map((u: any) => (
                         <option key={u.id} value={u.fullName}>{u.fullName}{u.designation ? ` (${u.designation})` : ""}</option>
                       ))}
                     </Select>
@@ -5320,7 +5367,7 @@ export default function CrmPage() {
                   <div className="flex gap-1.5">
                     <Select required value={form.inspectorName || ""} onChange={(e) => setForm({ ...form, inspectorName: e.target.value })}>
                       <option value="">-- select inspector --</option>
-                      {(data.inspectors || data.users || []).map((u: any) => (
+                      {withCurrent(data.inspectors || [], form.inspectorName).map((u: any) => (
                         <option key={u.id} value={u.fullName}>{u.fullName}</option>
                       ))}
                     </Select>
@@ -7500,9 +7547,9 @@ export default function CrmPage() {
         </form>
       </Modal>
 
-      <Modal open={modal === "activity"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Follow-up" : "New Follow-up"}>
+      <Modal open={modal === "activity"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Follow-up" : form.recordLabel ? `New Follow-up: ${form.recordLabel}` : "New Follow-up"}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submitForm("activity", form); }}>
-          {!editingId && (() => {
+          {!editingId && !form.recordLabel && (() => {
             const stage = form.stage || "LEAD";
             const records: Array<{ id: string; label: string }> =
               stage === "LEAD"
@@ -7530,7 +7577,7 @@ export default function CrmPage() {
             <Field label="Assigned To">
               <Select value={form.assignedUserId || ""} onChange={(e) => setForm({ ...form, assignedUserId: e.target.value })}>
                 <option value="">{editingId ? form.assignedTo || "Not assigned" : "Me"}</option>
-                {(data.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
+                {peopleFor("followup").map((u: any) => <option key={u.id} value={u.id}>{u.fullName}</option>)}
               </Select>
             </Field>
             <Field label="Due Date" required><Input type="date" required value={form.dueDate || ""} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} /></Field>
@@ -7895,35 +7942,13 @@ export default function CrmPage() {
               <Button
                 variant="secondary"
                 type="button"
-                onClick={async () => {
-                  const l = leadTransferModal.lead;
-                  setLeadTransferModal(null);
-                  try {
-                    const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: l.id, includeAttachments: false }) });
-                    await load();
-                    setViewLeadId(null);
-                    setFeedback({ type: "success", text: `Moved ${l.leadNo} → ${res.enquiry?.inquiryNo} (without attachments; retained in Lead History)` });
-                  } catch (e) {
-                    setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
-                  }
-                }}
+                onClick={() => { const { lead, direct } = leadTransferModal; setLeadTransferModal(null); void moveLeadToEnquiry(lead, direct, false); }}
               >
                 Without Attachments
               </Button>
               <Button
                 type="button"
-                onClick={async () => {
-                  const l = leadTransferModal.lead;
-                  setLeadTransferModal(null);
-                  try {
-                    const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: l.id, includeAttachments: true }) });
-                    await load();
-                    setViewLeadId(null);
-                    setFeedback({ type: "success", text: `Moved ${l.leadNo} → ${res.enquiry?.inquiryNo} (with attachments)` });
-                  } catch (e) {
-                    setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
-                  }
-                }}
+                onClick={() => { const { lead, direct } = leadTransferModal; setLeadTransferModal(null); void moveLeadToEnquiry(lead, direct, true); }}
               >
                 With Attachments
               </Button>
@@ -8043,15 +8068,9 @@ export default function CrmPage() {
           <div className="space-y-4 text-xs">
             <form
               className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                await apiFetch("/api/v1/crm", {
-                  method: "POST",
-                  body: JSON.stringify({ entity: "followup_daily_log", activityId: dailyLogActivity.id, ...dailyLogForm }),
-                });
-                await load();
-                setDailyLogActivity(null);
-                setFeedback({ type: "success", text: "Logged daily follow-up update" });
+                void saveFollowUpLog((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "close");
               }}
             >
               <div className="grid grid-cols-2 gap-2">
@@ -8065,7 +8084,10 @@ export default function CrmPage() {
               <Field label="Today's Follow-up Remarks" required>
                 <Textarea required rows={2} value={dailyLogForm.remarks} onChange={(e) => setDailyLogForm({ ...dailyLogForm, remarks: e.target.value })} placeholder="Call outcome, client response, next action..." />
               </Field>
-              <div className="flex justify-end"><Button type="submit" size="sm">Save Daily Log</Button></div>
+              <div className="flex justify-end gap-2">
+                {canEdit && (!dailyLogActivity.status || dailyLogActivity.status === "OPEN") && <Button type="submit" size="sm" variant="secondary" value="close" disabled={busy}>Save and close follow-up</Button>}
+                <Button type="submit" size="sm" disabled={busy}>Save Log</Button>
+              </div>
             </form>
 
             <div className="space-y-2 max-h-60 overflow-y-auto">

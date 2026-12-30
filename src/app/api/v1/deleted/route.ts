@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -110,7 +111,7 @@ export async function GET(req: Request) {
   }
 }
 
-export const POST = withPortfolio(postHandler);
+export const POST = logged(withPortfolio(postHandler));
 
 async function postHandler(req: Request) {
   const auth = await requireTenant(req);

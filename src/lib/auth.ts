@@ -17,6 +17,7 @@ import { verifySameOrigin } from "./security";
 
 import { getEnv } from "./env";
 import { getHybridCache } from "./hybrid/cache";
+import { noteWho } from "./auditLog";
 
 export const SESSION_COOKIE_NAME = "ruvian_session";
 
@@ -96,6 +97,14 @@ export async function createSession(userId: string, companyId: string, remember 
     .sign(getJwtSecret());
 
   return { jwt, rawToken, expiresAt, session };
+}
+
+/** Ends sign-ins at once: without clearing the cache as well, they would keep working for up to 30 seconds. */
+export async function endSessions(where: { id: string } | { userId: string; companyId: string }) {
+  const sessions = await prisma.session.findMany({ where, select: { id: true, company: { select: { slug: true } } } });
+  await prisma.session.deleteMany({ where: { id: { in: sessions.map((s) => s.id) } } });
+  const cache = getHybridCache();
+  await Promise.all(sessions.flatMap((s) => [cache.delete(`ctx:${s.id}:*`), cache.delete(`ctx:${s.id}:${s.company.slug}`)])).catch(() => {});
 }
 
 export async function setSessionCookie(jwt: string, expiresAt: Date) {
@@ -251,6 +260,7 @@ export async function requireTenant(
     };
   }
 
+  noteWho({ companyId: ctx.companyId, userId: ctx.userId, sessionId: ctx.sessionId });
   return { ctx };
 }
 
@@ -309,18 +319,7 @@ export async function nextDocNumber(companyId: string, docType: string, fallback
   return `${seq.prefix}${padded}`;
 }
 
-export async function logAudit(
-  companyId: string,
-  userId: string | null,
-  action: string,
-  entity: string,
-  entityId: string | null,
-  summary: string,
-) {
-  await prisma.auditLog.create({
-    data: { companyId, userId, action, entity, entityId, summary },
-  });
-}
+export { logAudit } from "./auditLog";
 
 export async function seedNewCompanyDefaults(companyId: string, currency: string, taxRate: number, docCode: string) {
   await prisma.branch.create({

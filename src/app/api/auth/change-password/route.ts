@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, logAudit, requireTenant, verifyPassword } from "@/lib/auth";
@@ -9,7 +10,7 @@ const schema = z.object({
   newPassword: z.string().min(8, "New password must be at least 8 characters"),
 });
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   try {
@@ -26,3 +27,5 @@ export async function POST(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const POST = logged(postHandler);

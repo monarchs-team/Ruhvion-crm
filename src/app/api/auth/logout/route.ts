@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { clearSessionCookie, getTenantContext } from "@/lib/auth";
+import { clearSessionCookie, endSessions, getTenantContext, logAudit } from "@/lib/auth";
 import { verifySameOrigin } from "@/lib/security";
 
 export async function POST(req: Request) {
@@ -8,7 +7,8 @@ export async function POST(req: Request) {
   if (csrf) return csrf;
   const ctx = await getTenantContext();
   if (ctx) {
-    await prisma.session.deleteMany({ where: { id: ctx.sessionId } }).catch(() => {});
+    await endSessions({ id: ctx.sessionId }).catch(() => {});
+    await logAudit(ctx.companyId, ctx.userId, "LOGOUT", "User", ctx.userId, `${ctx.userName} signed out`, ctx.sessionId);
   }
   await clearSessionCookie();
   return NextResponse.json({ ok: true });

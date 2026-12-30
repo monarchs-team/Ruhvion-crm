@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, requireTenant } from "@/lib/auth";
@@ -46,7 +47,7 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   try {
     const auth = await requireRfqAccess(req, "edit");
     if ("error" in auth) return auth.error;
@@ -105,7 +106,9 @@ export async function POST(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const POST = logged(postHandler);
+
+async function deleteHandler(req: Request) {
   try {
     const auth = await requireRfqAccess(req, "edit");
     if ("error" in auth) return auth.error;
@@ -133,3 +136,5 @@ export async function DELETE(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const DELETE = logged(deleteHandler);

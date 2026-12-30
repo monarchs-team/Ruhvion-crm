@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, logAudit, nextDocNumber, requireTenant, type TenantContext } from "@/lib/auth";
@@ -68,7 +69,7 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "procurement", action: "create" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -302,7 +303,9 @@ export async function POST(req: Request) {
   }
 }
 
-export async function PATCH(req: Request) {
+export const POST = logged(postHandler);
+
+async function patchHandler(req: Request) {
   const body = await req.json();
   const entity = String(body.entity || "");
   const id = String(body.id || "");
@@ -420,7 +423,9 @@ export async function PATCH(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const PATCH = logged(patchHandler);
+
+async function deleteHandler(req: Request) {
   const auth = await requireTenant(req, undefined, { module: "procurement", action: "delete" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -475,3 +480,5 @@ export async function DELETE(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const DELETE = logged(deleteHandler);

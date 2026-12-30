@@ -336,6 +336,7 @@ const PAGE_MODULES: Record<string, AppModule> = {
 
 /** Whether a page of the workspace has anything for this role. Overview, tasks, alerts, approvals and the profile are for everyone. */
 export function canOpenPage(role: string, page: string): boolean {
+  if (page === "users") return isFullAccessApprover(role);
   if ((page === "clients" || page === "vendors") && !canViewDirectory(role)) return false;
   const pageModule = PAGE_MODULES[page];
   return !pageModule || canPerform(role, pageModule, "view");

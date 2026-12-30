@@ -1,3 +1,4 @@
+import { lastMonths } from "@/lib/months";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, requireTenant } from "@/lib/auth";
@@ -70,7 +71,7 @@ export async function GET(req: Request) {
       prisma.leaveRequest.findMany({ where: { companyId, status: "PENDING" }, select: { id: true } }),
       prisma.task.findMany({ where: { companyId, status: { not: "DONE" }, AND: [await visibleTasks(ctx)] }, orderBy: { dueDate: "asc" }, take: 8, include: { project: { select: { projectCode: true } } } }),
       prisma.activity.findMany({ where: { companyId, status: "OPEN", ...followUpsInBranch(ctx), ...(ownInspections ? { assignedUserId: ctx.userId } : {}) }, orderBy: { dueDate: "asc" }, take: 8, include: { client: { select: { name: true } } } }),
-      prisma.auditLog.findMany({ where: { companyId, ...auditInBranch(ctx) }, orderBy: { createdAt: "desc" }, take: 10, include: { user: { select: { fullName: true } } } }),
+      prisma.auditLog.findMany({ where: { companyId, ...auditInBranch(ctx), action: { not: "LOGIN_FAILED" } }, omit: { metadata: true }, orderBy: { createdAt: "desc" }, take: 10, include: { user: { select: { fullName: true } } } }),
       prisma.cheque.findMany({ where: { companyId, ...chequesInBranch(ctx), status: "PENDING" }, select: { id: true, direction: true, amount: true, chequeDate: true, partyName: true, chequeNo: true } }),
       prisma.financialAccount.count({ where: { companyId, accountType: "BANK", isActive: true } }),
       prisma.client.count({ where: { companyId, isActive: true } }),
@@ -144,13 +145,8 @@ export async function GET(req: Request) {
       : 0;
     const pendingQuotesValue = pendingQuotes.reduce((s, q) => s + num(q.grandTotal), 0);
 
-    const monthBuckets: Array<{ month: string; enquiries: number; wins: number }> = [];
-    for (let m = 5; m >= 0; m--) {
-      const d = new Date();
-      d.setMonth(d.getMonth() - m);
-      const yr = d.getFullYear();
-      const mo = d.getMonth();
-      const label = d.toLocaleDateString("en-US", { month: "short" });
+    const monthBuckets: Array<{ key: string; month: string; enquiries: number; wins: number }> = [];
+    for (const { key, label, year: yr, month: mo } of lastMonths(6)) {
       const enqCount = enquiries.filter((e) => {
         const dt = new Date(e.enquiryDate);
         return dt.getFullYear() === yr && dt.getMonth() === mo;
@@ -159,7 +155,7 @@ export async function GET(req: Request) {
         const dt = new Date(q.quoteDate);
         return q.clientStage === "CONFIRMED" && dt.getFullYear() === yr && dt.getMonth() === mo;
       }).length;
-      monthBuckets.push({ month: label, enquiries: enqCount, wins: winCount });
+      monthBuckets.push({ key, month: label, enquiries: enqCount, wins: winCount });
     }
 
     const onboardingSteps = [

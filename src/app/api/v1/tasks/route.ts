@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { logAudit, requireTenant, type TenantContext } from "@/lib/auth";
@@ -23,7 +24,7 @@ export async function GET(req: Request) {
     const mayLink = canPerform(ctx.role, "projects", "view") || ctx.isSystemAdmin;
     const [tasks, members, projects] = await Promise.all([
       prisma.task.findMany({ where: { companyId: ctx.companyId, ...(await visibleTasks(ctx)) }, include: { project: { select: { projectCode: true, name: true } } }, orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }] }),
-      prisma.membership.findMany({ where: { companyId: ctx.companyId, isActive: true, user: { isActive: true } }, select: { user: { select: { id: true, fullName: true } } } }),
+      prisma.membership.findMany({ where: { companyId: ctx.companyId, isActive: true, role: { not: "VIEWER" }, user: { isActive: true } }, select: { user: { select: { id: true, fullName: true } } } }),
       mayLink
         ? prisma.project.findMany({ where: { companyId: ctx.companyId, status: { notIn: ["COMPLETED", "CANCELLED"] }, ...(own ? own.project : ctx.allBranchesAccess ? {} : { branchId: { in: ctx.allowedBranchIds } }) }, select: { id: true, projectCode: true, name: true }, orderBy: { createdAt: "desc" } })
         : [],
@@ -60,7 +61,7 @@ async function refuseProject(ctx: TenantContext, projectId: string | null | unde
   return (await prisma.project.count({ where: { id: projectId, companyId: ctx.companyId, ...own?.project } })) ? null : refuse("Project not found", 404);
 }
 
-export async function POST(req: Request) {
+async function postHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -92,7 +93,9 @@ export async function POST(req: Request) {
   }
 }
 
-export async function PATCH(req: Request) {
+export const POST = logged(postHandler);
+
+async function patchHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -132,7 +135,9 @@ export async function PATCH(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export const PATCH = logged(patchHandler);
+
+async function deleteHandler(req: Request) {
   const auth = await requireTenant(req);
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -149,3 +154,5 @@ export async function DELETE(req: Request) {
     return handleApiError(err);
   }
 }
+
+export const DELETE = logged(deleteHandler);
