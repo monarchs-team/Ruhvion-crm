@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getTenantContext } from "@/lib/auth";
+import { getHybridCache } from "@/lib/hybrid/cache";
 import { WorkspaceShell } from "@/components/app/WorkspaceShell";
 import { PageGate } from "@/components/app/PageGate";
 import { ShieldAlert } from "lucide-react";
@@ -41,14 +42,36 @@ export default async function CompanyWorkspaceLayout({
     );
   }
 
-  const [memberships, companyRec, userRec] = await Promise.all([
-    prisma.membership.findMany({
-      where: { userId: ctx.userId, isActive: true, company: { isActive: true } },
-      include: { company: { select: { id: true, name: true, slug: true } } },
-    }),
-    prisma.company.findUnique({ where: { id: ctx.companyId }, select: { logoUrl: true } }),
-    prisma.user.findUnique({ where: { id: ctx.userId }, select: { avatarUrl: true } }),
-  ]);
+  const shellKey = `shell:${ctx.userId}:${ctx.companyId}`;
+  let shell = await getHybridCache()
+    .get<{
+      companies: { id: string; name: string; slug: string; role: string }[];
+      logoUrl: string | null;
+      avatarUrl: string | null;
+    }>(shellKey)
+    .catch(() => null);
+
+  if (!shell) {
+    const [memberships, companyRec, userRec] = await Promise.all([
+      prisma.membership.findMany({
+        where: { userId: ctx.userId, isActive: true, company: { isActive: true } },
+        include: { company: { select: { id: true, name: true, slug: true } } },
+      }),
+      prisma.company.findUnique({ where: { id: ctx.companyId }, select: { logoUrl: true } }),
+      prisma.user.findUnique({ where: { id: ctx.userId }, select: { avatarUrl: true } }),
+    ]);
+    shell = {
+      companies: memberships.map((m) => ({
+        id: m.company.id,
+        name: m.company.name,
+        slug: m.company.slug,
+        role: m.role,
+      })),
+      logoUrl: companyRec?.logoUrl || null,
+      avatarUrl: userRec?.avatarUrl || null,
+    };
+    await getHybridCache().set(shellKey, shell, 60).catch(() => {});
+  }
 
   return (
     <WorkspaceShell
@@ -59,7 +82,7 @@ export default async function CompanyWorkspaceLayout({
         currency: ctx.currency,
         country: ctx.country,
         defaultTaxRate: ctx.defaultTaxRate,
-        logoUrl: companyRec?.logoUrl || null,
+        logoUrl: shell.logoUrl,
       }}
       user={{
         id: ctx.userId,
@@ -67,14 +90,9 @@ export default async function CompanyWorkspaceLayout({
         email: ctx.userEmail,
         role: ctx.role,
         extraAccess: ctx.extraAccess,
-        avatarUrl: userRec?.avatarUrl || null,
+        avatarUrl: shell.avatarUrl,
       }}
-      companies={memberships.map((m) => ({
-        id: m.company.id,
-        name: m.company.name,
-        slug: m.company.slug,
-        role: m.role,
-      }))}
+      companies={shell.companies}
     >
       <PageGate role={ctx.role} isSystemAdmin={ctx.isSystemAdmin} home={`/app/${ctx.companySlug}/dashboard`}>{children}</PageGate>
     </WorkspaceShell>
