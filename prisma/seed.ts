@@ -117,6 +117,31 @@ async function main() {
     });
   }
 
+  const extraRoleAccounts = [
+    { email: "branchadmin@starfabtech.com", username: "branchadmin", fullName: "Branch Admin", role: Role.BRANCH_ADMIN, allBranches: false },
+    { email: "gm@starfabtech.com", username: "gmstarfab", fullName: "General Manager", role: Role.GENERAL_MANAGER, allBranches: true },
+    { email: "inspector@starfabtech.com", username: "inspectorstarfab", fullName: "Site Inspector", role: Role.SITE_INSPECTOR, allBranches: false },
+    { email: "pe@starfabtech.com", username: "pestarfab", fullName: "Project Engineer", role: Role.PROJECT_ENGINEER, allBranches: false },
+    { email: "accountant@starfabtech.com", username: "accountantstarfab", fullName: "Accounts Lead", role: Role.ACCOUNTANT, allBranches: false },
+    { email: "hr@starfabtech.com", username: "hrstarfab", fullName: "HR Lead", role: Role.HR, allBranches: false },
+    { email: "pm@starfabtech.com", username: "pmstarfab", fullName: "Project Manager", role: Role.PROJECT_MANAGER, allBranches: false },
+    { email: "estimator@starfabtech.com", username: "estimatorstarfab", fullName: "Senior Estimator", role: Role.ESTIMATOR, allBranches: false },
+    { email: "viewer@starfabtech.com", username: "viewerstarfab", fullName: "Read Only Viewer", role: Role.VIEWER, allBranches: false },
+  ] as const;
+
+  for (const acc of extraRoleAccounts) {
+    const u = await prisma.user.upsert({
+      where: { email: acc.email },
+      create: { email: acc.email, username: acc.username, fullName: acc.fullName, passwordHash: sfPass },
+      update: {},
+    });
+    await prisma.membership.upsert({
+      where: { companyId_userId: { companyId: starFab.id, userId: u.id } },
+      create: { companyId: starFab.id, userId: u.id, role: acc.role, allBranchesAccess: acc.allBranches },
+      update: {},
+    });
+  }
+
   // Only seed transactional sample rows once
   const existingSfClients = await prisma.client.count({ where: { companyId: starFab.id } });
   if (existingSfClients === 0) {
