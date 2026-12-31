@@ -19,7 +19,7 @@ import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
 import { estimationTitle, followTitle, inspectionScope, latestScope, quotationScope, readScope, shortTitle, withoutScope } from "@/lib/jobScope";
 import { FormDraft } from "@/components/app/FormDraft";
-import { VoicePanel } from "@/components/app/VoicePanel";
+import { SpokenNotes, VoicePanel } from "@/components/app/VoicePanel";
 import { JobCode } from "@/components/app/JobCode";
 import { withoutSecrets } from "@/lib/drafts";
 import { LeadToEnquiry } from "@/components/app/LeadToEnquiry";
@@ -1891,7 +1891,7 @@ export default function CrmPage() {
                                 <div><span className="text-slate-400">Site Conditions:</span> {ins.siteConditions || "—"}</div>
                                 <div><span className="text-slate-400">Requirements:</span> {ins.requirements || "—"}</div>
                               </div>
-                              {ins.voiceNotesTranscript && <div className="text-slate-600 italic"><span className="text-slate-400 not-italic">Voice Notes:</span> {ins.voiceNotesTranscript}</div>}
+                              <SpokenNotes report={ins} />
                               {ins.clientConfirmedScope && <div className="text-emerald-700 font-medium">Confirmed Scope ({ins.clientConfirmMethod}): {ins.clientConfirmedScope}</div>}
                             </div>
                           ))}
@@ -2276,7 +2276,7 @@ export default function CrmPage() {
                     <div><span className="text-slate-400">Site Conditions:</span><div className="font-medium mt-0.5">{insp.siteConditions || "—"}</div></div>
                     <div><span className="text-slate-400">Requirements:</span><div className="font-medium mt-0.5">{insp.requirements || "—"}</div></div>
                   </div>
-                  {insp.voiceNotesTranscript && <div className="pt-2 border-t border-slate-100"><span className="text-slate-400">Voice Note Transcript:</span><div className="mt-0.5 italic text-slate-700">{insp.voiceNotesTranscript}</div></div>}
+                  <SpokenNotes report={insp} />
                 </Card>
                 <Card className="p-4 space-y-2 text-xs">
                   <div className="font-semibold uppercase text-slate-500">Photos, Reports & Attachments</div>
@@ -3059,8 +3059,7 @@ export default function CrmPage() {
                           <span className="text-[10px] font-semibold uppercase text-sky-700">Voice Note ({String(i.voiceNoteLang || "en").toUpperCase()} → English)</span>
                           {i.voiceNoteUrl && <audio controls src={i.voiceNoteUrl} className="h-7 max-w-xs" />}
                         </div>
-                        {i.voiceTranscriptNative && <div className="text-[11px] text-slate-500"><strong>Native:</strong> {i.voiceTranscriptNative}</div>}
-                        {(i.voiceTranscriptEn || i.voiceNotesTranscript) && <div className="text-[11px] text-slate-800"><strong>English:</strong> {i.voiceTranscriptEn || i.voiceNotesTranscript}</div>}
+                        <SpokenNotes report={i} />
                       </div>
                     )}
 
@@ -8188,7 +8187,7 @@ export default function CrmPage() {
                 english={addReportForm.voiceTranscriptEn}
                 onEnglish={(change) => setAddReportForm((prev) => ({ ...prev, voiceTranscriptEn: change(prev.voiceTranscriptEn), voiceNotesTranscript: change(prev.voiceTranscriptEn) }))}
                 onSound={(file) => setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: file.url }))}
-                englishLabel="Spoken notes in English"
+                englishLabel="Spoken notes, in English"
                 apiFetch={apiFetch}
               />
               <div className="grid items-end gap-3 sm:grid-cols-2">
@@ -8285,9 +8284,7 @@ export default function CrmPage() {
                 <div><div className="font-semibold text-slate-700">Site Conditions</div><p className="text-slate-600">{reportDocInsp.siteConditions || "—"}</p></div>
                 <div><div className="font-semibold text-slate-700">Requirements</div><p className="text-slate-600">{reportDocInsp.requirements || "—"}</p></div>
               </div>
-              {reportDocInsp.voiceNotesTranscript && (
-                <div className="pt-2 border-t border-slate-100"><div className="font-semibold text-slate-700">Translated Voice Remarks</div><p className="text-slate-600 italic">{reportDocInsp.voiceNotesTranscript}</p></div>
-              )}
+              <SpokenNotes report={reportDocInsp} />
               {reportDocInsp.attachmentNames && (
                 <div className="pt-2 border-t border-slate-100"><div className="font-semibold text-slate-700">Site Photos & Attachments</div><p className="text-slate-600">{reportDocInsp.attachmentNames}</p></div>
               )}

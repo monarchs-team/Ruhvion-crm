@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { firstPlan, initiationText, materialsOf } from "../src/lib/initiation";
 import { projectNext } from "../src/lib/projectStage";
-import { addSpeech, isPhone, microphoneProblem, speechProblem } from "../src/lib/voice";
+import { addSpeech, isPhone, microphoneProblem, speechProblem, splitTranscript, withTranscript } from "../src/lib/voice";
 import { scheduleProblem } from "../src/lib/schedule";
 
 test("the material check lists the BOR without its labour", () => {
@@ -41,4 +41,13 @@ test("voice adds to the text and says why it fails", () => {
   assert.match(microphoneProblem("NotAllowedError"), /allow the microphone/);
   assert.equal(isPhone("Mozilla/5.0 (Linux; Android 14; Pixel) Mobile Safari"), true);
   assert.equal(isPhone("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), false);
+});
+
+test("a visit keeps the spoken words and the English text apart", () => {
+  const saved = withTranscript("The slab is ready.", "ta", " தளம் தயார் ");
+  assert.deepEqual(splitTranscript(saved), { description: "The slab is ready.", language: "ta", languageName: "Tamil (தமிழ்)", spoken: "தளம் தயார்" });
+  assert.equal(withTranscript("Slab is ready.", "en", "Slab is ready."), "Slab is ready.");
+  assert.equal(splitTranscript(withTranscript("Slab ready, crane fits.", "en", "slab ready crane fits")).spoken, "slab ready crane fits");
+  assert.equal(splitTranscript("Clear\n\nSpoken in Hindi (हिन्दी): साफ").language, "hi");
+  assert.equal(splitTranscript(null).description, "");
 });

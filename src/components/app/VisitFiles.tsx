@@ -6,6 +6,7 @@ import { SiteFiles } from "@/components/app/SiteWork";
 import { FileButton, uploadSiteFiles } from "@/components/app/DailyReportForm";
 import type { SiteFile } from "@/lib/siteWork";
 import { formatDate } from "@/lib/utils";
+import { splitTranscript } from "@/lib/voice";
 
 /** Photos, videos and documents of a site visit. */
 export function VisitFiles({ files, onChange }: { files: SiteFile[]; onChange: (change: (files: SiteFile[]) => SiteFile[]) => void }) {
@@ -32,7 +33,8 @@ export function VisitFiles({ files, onChange }: { files: SiteFile[]; onChange: (
 
 /** What the engineer sent from the site. */
 export function VisitReport({ visit }: { visit: any }) {
-  const facts = [["Visited on", formatDate(visit.visitedAt)], ["Ready to start", visit.readyToStart ? "Yes" : "No, another visit is needed"], ["Scope of work", visit.scopeOfWorks], ["Description", visit.findings], ["Measurements", visit.measurements], ["Site conditions", visit.siteConditions]];
+  const { description, languageName, spoken } = splitTranscript(visit.findings);
+  const facts = [["Visited on", formatDate(visit.visitedAt)], ["Ready to start", visit.readyToStart ? "Yes" : "No, another visit is needed"], ["Scope of work", visit.scopeOfWorks], [spoken ? "Description, in English" : "Description", description], [`Transcript, as spoken in ${languageName}`, spoken], ["Measurements", visit.measurements], ["Site conditions", visit.siteConditions]];
   return (
     <div className="space-y-3 text-sm">
       <p className="text-stone-600 dark:text-zinc-400">{visit.visitNo}, sent by {visit.submittedBy || visit.visitorName}</p>

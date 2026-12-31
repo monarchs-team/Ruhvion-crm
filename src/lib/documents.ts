@@ -1,3 +1,4 @@
+import { voiceLanguageName } from "@/lib/voice";
 import { prisma } from "./prisma";
 import { canAccessBranchRecord, type TenantContext } from "./auth";
 import { num, round2 } from "./api";
@@ -86,6 +87,7 @@ async function siteReport(ctx: TenantContext, id: string): Promise<Content | Ref
       ...textBlocks(
         ["Scope of works", i.enquiry.scopeOfWorks], ["Findings", i.findings], ["Measurements", i.measurements], ["Site conditions", i.siteConditions], ["Requirements", i.requirements],
         ["Scope confirmed by the client", i.clientConfirmedScope], ["Notes from the site", i.voiceTranscriptEn || i.voiceNotesTranscript],
+        [`Transcript, as spoken in ${voiceLanguageName(i.voiceNoteLang)}`, i.voiceTranscriptNative !== i.voiceTranscriptEn ? i.voiceTranscriptNative : null],
       ),
       ...(photos.length ? [{ kind: "photos" as const, heading: "Photos and drawings", photos }] : []),
     ],

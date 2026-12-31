@@ -123,7 +123,7 @@ export function humanize(value: string): string {
 const FIELD_ORDER = [
   "status", "name", "company", "client", "quotation", "workOrder", "poNumber", "clientPo", "poDate", "value", "contact", "mobile", "email", "location", "site",
   "siteAddress", "projectTitle", "subject", "projectEngineer", "siteEngineer", "technicalEngineer", "assignedTo", "inspector", "visitor", "scheduled",
-  "visited", "readyToStart", "findings", "measurements", "siteConditions", "requirements", "revision", "version", "items", "purchase", "labour", "overhead",
+  "visited", "readyToStart", "findings", "transcript", "spokenNotesInEnglish", "measurements", "siteConditions", "requirements", "revision", "version", "items", "purchase", "labour", "overhead",
   "other", "costTotal", "proposedQuote", "subtotal", "discount", "tax", "grandTotal", "total", "quotedValue", "budget", "progress", "starts", "ends", "due",
   "scope", "exclusions", "paymentTerm",
 ];

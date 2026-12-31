@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Languages, Mic, Square } from "lucide-react";
-import { addSpeech, isPhone, microphoneProblem, readTranslation, speechProblem, translateUrl, VOICE_LANGUAGES } from "@/lib/voice";
+import { addSpeech, isPhone, microphoneProblem, readTranslation, speechProblem, translateUrl, voiceLanguageName, VOICE_LANGUAGES } from "@/lib/voice";
 import type { SiteFile } from "@/lib/siteWork";
 import { uploadSiteFiles } from "@/components/app/DailyReportForm";
 import { Button, Field, Select, Textarea } from "@/components/ui/primitives";
@@ -16,6 +16,8 @@ async function translateHere(text: string, from: string): Promise<string> {
 
 type Change = (change: (before: string) => string) => void;
 
+const LAST_LANGUAGE = "ruhvion:voice-language";
+
 /**
  * Speaking instead of typing: the words appear while the person speaks and are then put into English. On a computer the
  * sound is kept as well. The browser itself turns speech into text, so no paid service or key is needed.
@@ -23,7 +25,7 @@ type Change = (change: (before: string) => string) => void;
 export function VoicePanel({ language, onLanguage, original, onOriginal, english, onEnglish, onSound, englishLabel, required, rows = 3, apiFetch }: {
   language: string;
   onLanguage: (code: string) => void;
-  /** The words as they were spoken, when that was not English. */
+  /** The words as they were spoken, in any language. */
   original: string;
   onOriginal: Change;
   english: string;
@@ -45,6 +47,13 @@ export function VoicePanel({ language, onLanguage, original, onOriginal, english
   const spoken = useRef("");
   /** The last English text made here, so translating again replaces it and nothing that was typed. */
   const made = useRef("");
+
+  // Most people always speak the same language, so the last one is chosen again.
+  useEffect(() => {
+    const last = localStorage.getItem(LAST_LANGUAGE);
+    if (last && last !== language && language === "en" && !original && VOICE_LANGUAGES.some((l) => l.code === last)) onLanguage(last);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the form opens
+  }, []);
 
   useEffect(() => () => {
     active.current = false;
@@ -99,7 +108,11 @@ export function VoicePanel({ language, onLanguage, original, onOriginal, english
         if (!event.results[i].isFinal) now += words;
         else {
           spoken.current = addSpeech(spoken.current, words);
-          (language === "en" ? onEnglish : onOriginal)((before) => addSpeech(before, words));
+          onOriginal((before) => addSpeech(before, words));
+          if (language === "en") {
+            made.current = addSpeech(made.current, words);
+            onEnglish((before) => addSpeech(before, words));
+          }
         }
       }
       setHearing(now);
@@ -166,7 +179,7 @@ export function VoicePanel({ language, onLanguage, original, onOriginal, english
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-40 flex-1">
           <Field label="Language you speak">
-            <Select value={language} disabled={listening} onChange={(e) => onLanguage(e.target.value)}>
+            <Select value={language} disabled={listening} onChange={(e) => { localStorage.setItem(LAST_LANGUAGE, e.target.value); onLanguage(e.target.value); }}>
               {VOICE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
             </Select>
           </Field>
@@ -179,17 +192,32 @@ export function VoicePanel({ language, onLanguage, original, onOriginal, english
         {listening ? hearing || "Listening. Speak now, and press Stop when you are done." : translating ? "Translating into English..." : saving > 0 ? "Saving the sound..." : ""}
       </p>
       {problem && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{problem}</p>}
-      {(language !== "en" || original) && (
-        <div className="space-y-2">
-          <Field label="Your own words"><Textarea rows={2} value={original} onChange={(e) => onOriginal(() => e.target.value)} placeholder="Speak or type here in your language" /></Field>
-          <div className="flex justify-end">
-            <Button type="button" size="sm" variant="secondary" disabled={translating || listening || language === "en" || !original.trim()} onClick={() => translate(original, true)}>
-              <Languages className="h-3.5 w-3.5" /> {translating ? "Translating..." : "Translate into English"}
-            </Button>
-          </div>
-        </div>
-      )}
-      <Field label={englishLabel} required={required}><Textarea required={required} rows={rows} value={english} onChange={(e) => onEnglish(() => e.target.value)} /></Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={`Transcript, as spoken in ${voiceLanguageName(language)}`}>
+          <Textarea rows={rows} value={original} onChange={(e) => onOriginal(() => e.target.value)} placeholder="Your words appear here when you speak. You can also type." />
+        </Field>
+        <Field label={englishLabel} required={required}>
+          <Textarea required={required} rows={rows} value={english} onChange={(e) => onEnglish(() => e.target.value)} placeholder="The English text appears here. You can change it." />
+        </Field>
+      </div>
+      <div className="flex justify-end">
+        <Button type="button" size="sm" variant="secondary" disabled={translating || listening || !original.trim()} onClick={() => translate(original, true)}>
+          <Languages className="h-3.5 w-3.5" /> {translating ? "Translating..." : language === "en" ? "Copy the transcript" : "Translate into English"}
+        </Button>
+      </div>
     </div>
+  );
+}
+
+/** What was said at a site inspection: the words as they were spoken, and the English text. */
+export function SpokenNotes({ report }: { report: { voiceNoteLang?: string | null; voiceTranscriptNative?: string | null; voiceTranscriptEn?: string | null; voiceNotesTranscript?: string | null } }) {
+  const english = report.voiceTranscriptEn || report.voiceNotesTranscript;
+  const spoken = report.voiceTranscriptNative !== english && report.voiceTranscriptNative;
+  if (!english && !spoken) return null;
+  return (
+    <dl className="grid gap-3 border-t border-slate-100 pt-2 text-xs sm:grid-cols-2 dark:border-zinc-800">
+      {spoken && <div><dt className="text-slate-500">Transcript, as spoken in {voiceLanguageName(report.voiceNoteLang)}</dt><dd className="mt-0.5 whitespace-pre-wrap text-slate-700">{spoken}</dd></div>}
+      {english && <div><dt className="text-slate-500">Spoken notes, in English</dt><dd className="mt-0.5 whitespace-pre-wrap text-slate-700">{english}</dd></div>}
+    </dl>
   );
 }

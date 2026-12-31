@@ -17,7 +17,7 @@ import { JobCode } from "@/components/app/JobCode";
 import { shortTitle } from "@/lib/jobScope";
 import { firstPlan, isLabour, materialsOf, type CheckedMaterial } from "@/lib/initiation";
 import { scheduleProblem } from "@/lib/schedule";
-import { VOICE_LANGUAGES } from "@/lib/voice";
+import { splitTranscript, withTranscript } from "@/lib/voice";
 import { Checked, MaterialCheck, PlanRows } from "@/components/app/InitiationFields";
 import { VoicePanel } from "@/components/app/VoicePanel";
 
@@ -80,11 +80,12 @@ function initialForm(step: Step, item: any, employees: { id: string; fullName: s
   if (step === "record_visit" || step === "verify_visit") {
     // A report that was sent back opens with what was written.
     const visit = wo.siteVisits[0];
+    const saved = splitTranscript(visit.findings);
     return {
       visitedAt: visit.visitedAt ? String(visit.visitedAt).slice(0, 10) : today,
       readyToStart: visit.readyToStart === true ? "yes" : visit.readyToStart === false ? "no" : "",
-      findings: visit.findings || "", measurements: visit.measurements || "", siteConditions: visit.siteConditions || "",
-      scopeOfWorks: visit.scopeOfWorks || wo.scopeOfWorks || "", files: visit.files || [], language: "en", spoken: "",
+      findings: saved.description, measurements: visit.measurements || "", siteConditions: visit.siteConditions || "",
+      scopeOfWorks: visit.scopeOfWorks || wo.scopeOfWorks || "", files: visit.files || [], language: saved.language, spoken: saved.spoken,
     };
   }
   const visited = (wo.siteVisits || []).find((v: any) => v.status === "COMPLETED")?.scopeOfWorks;
@@ -322,9 +323,8 @@ export function PoHandover({
     const planProblem = step === "project" && scheduleProblem(form.activities || []);
     if (planProblem) return setError(planProblem);
     const { language, spoken, ...report } = form;
-    const words = String(spoken || "").trim();
     // The original words stay under the English text, so a wrong translation can be checked.
-    if (step === "record_visit" && words && language !== "en") report.findings = `${report.findings}\n\nSpoken in ${VOICE_LANGUAGES.find((l) => l.code === language)?.label}: ${words}`;
+    if (step === "record_visit") report.findings = withTranscript(String(report.findings || ""), language || "en", String(spoken || ""));
     const requests: Partial<Record<Step, [string, Record<string, any>]>> = {
       work_order: [
         "POST",
@@ -523,7 +523,7 @@ export function PoHandover({
             {step === "schedule_visit" && (
               <>
                 {item.workOrder.siteVisits[0]?.readyToStart === false && (
-                  <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Last visit: site not ready. {item.workOrder.siteVisits[0].findings}</p>
+                  <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Last visit: site not ready. {splitTranscript(item.workOrder.siteVisits[0].findings).description}</p>
                 )}
                 {employees.length === 0 ? <NoEmployees base={base} /> : (
                   <EngineerFields
@@ -566,7 +566,7 @@ export function PoHandover({
                   english={form.findings || ""}
                   onEnglish={(change) => setForm((f) => ({ ...f, findings: change(f.findings || "") }))}
                   onSound={(file) => setForm((f) => ({ ...f, files: [...(f.files || []), file] }))}
-                  englishLabel="Description of the site"
+                  englishLabel="Description of the site, in English"
                   required
                   rows={4}
                   apiFetch={apiFetch}

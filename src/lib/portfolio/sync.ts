@@ -1,3 +1,4 @@
+import { splitTranscript, voiceLanguageName } from "@/lib/voice";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
@@ -115,6 +116,9 @@ async function gatherDeal(tx: Tx, companyId: string, seed: { leadId: string | nu
       if (reported) {
         add("REPORT", { id: i.id, createdAt: i.reportCreatedAt ?? i.updatedAt }, text(i.reportPdfName) || enquiry.inquiryNo, i.status === "VERIFIED" ? "VERIFIED" : i.reportSentAt ? "SENT" : "REPORT_CREATED", {
           findings: text(i.findings),
+          // Only where somebody spoke, so the records of the other reports stay as they are.
+          ...(i.voiceTranscriptNative ? { transcript: `${voiceLanguageName(i.voiceNoteLang)}: ${i.voiceTranscriptNative}` } : {}),
+          ...(i.voiceTranscriptEn ? { spokenNotesInEnglish: i.voiceTranscriptEn } : {}),
           createdBy: text(i.reportCreatedBy),
           sent: day(i.reportSentAt),
           clientConfirmedScope: text(i.clientConfirmedScope),
@@ -187,6 +191,7 @@ async function gatherDeal(tx: Tx, companyId: string, seed: { leadId: string | nu
       project: w.project?.projectCode ?? null,
     });
     for (const v of w.siteVisits) {
+      const { description, languageName, spoken } = splitTranscript(v.findings);
       add("SITE_VISIT", v, v.visitNo, v.status, {
         workOrder: w.iwoNo,
         visitor: v.visitorName,
@@ -194,7 +199,8 @@ async function gatherDeal(tx: Tx, companyId: string, seed: { leadId: string | nu
         visited: day(v.visitedAt),
         siteConditions: text(v.siteConditions),
         measurements: text(v.measurements),
-        findings: text(v.findings),
+        findings: text(description),
+        ...(spoken ? { transcript: `${languageName}: ${spoken}` } : {}),
         readyToStart: v.readyToStart,
       });
     }

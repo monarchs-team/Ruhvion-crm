@@ -38,3 +38,21 @@ export function readTranslation(answer: unknown): string {
   const parts = Array.isArray(answer) && Array.isArray(answer[0]) ? (answer[0] as unknown[][]) : [];
   return parts.map((c) => (typeof c?.[0] === "string" ? c[0] : "")).join("").trim();
 }
+
+/** The visit description with the words as they were spoken under it. English that is already in the description is not repeated. */
+export function withTranscript(description: string, language: string, spoken: string): string {
+  const words = spoken.trim();
+  if (!words || (language === "en" && description.includes(words))) return description;
+  return `${description.trimEnd()}\n\n[Transcript, ${VOICE_LANGUAGES.find((l) => l.code === language)?.label ?? "English"}]\n${words}`;
+}
+
+/** Takes a saved description apart again. The older form began with "Spoken in". */
+export function splitTranscript(saved: string | null | undefined): { description: string; language: string; languageName: string; spoken: string } {
+  const text = saved || "";
+  const found = /\n\n(?:\[Transcript, ([^\]\n]+)\]\n|Spoken in ([^:\n]+): )([\s\S]+)$/.exec(text);
+  if (!found) return { description: text, language: "en", languageName: "English", spoken: "" };
+  const languageName = found[1] || found[2];
+  return { description: text.slice(0, found.index), language: VOICE_LANGUAGES.find((l) => l.label === languageName)?.code ?? "en", languageName, spoken: found[3] };
+}
+
+export const voiceLanguageName = (code: string | null | undefined) => VOICE_LANGUAGES.find((l) => l.code === code)?.label ?? "English";

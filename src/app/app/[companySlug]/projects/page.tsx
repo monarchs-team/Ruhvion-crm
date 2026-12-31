@@ -9,6 +9,7 @@ import { useJobCodes } from "@/lib/useJobCodes";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { EngineerFields, jobAction, PoHandover } from "@/components/app/PoHandover";
+import { splitTranscript } from "@/lib/voice";
 import { VisitReport } from "@/components/app/VisitFiles";
 import { JobCode, JobLink } from "@/components/app/JobCode";
 import { HandoverDocuments } from "@/components/app/HandoverDocuments";
@@ -292,7 +293,7 @@ export default function ProjectsPage() {
                     <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{v.workOrder.clientName || "—"}</p><p className="text-[10px] text-slate-500">{v.workOrder.siteLocation}</p></td>
                     <td className="py-2.5 pr-3">{v.visitorName}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.visitedAt || v.scheduledAt)}</td>
-                    <td className="py-2.5 pr-3 max-w-xs"><p className="line-clamp-3 whitespace-pre-wrap">{v.findings || v.notes || "—"}</p></td>
+                    <td className="py-2.5 pr-3 max-w-xs"><p className="line-clamp-3 whitespace-pre-wrap">{splitTranscript(v.findings).description || v.notes || "—"}</p></td>
                     <td className="py-2.5 pr-3"><Badge status={v.status} label={v.stage} /></td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">

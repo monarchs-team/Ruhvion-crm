@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getBranchFilter, type TenantContext } from "@/lib/auth";
 import { num } from "@/lib/api";
 import { visibleEmails } from "@/lib/clientEmail";
+import { splitTranscript } from "./voice";
 import { byProject, chequesInBranch } from "./branchScope";
 import { getOwnProjectScope } from "@/lib/projectScope";
 import { canViewCosts, canPerform, canPrepareSchedule, canViewPrices, getAllowedCrmPanels, needsApprovalReason } from "@/lib/permissions";
@@ -290,7 +291,7 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
       alerts.push({
         key: `visited:${visit.id}`, group: leads ? "MINE" : "PROJECTS", tone: "amber", path: "/projects#handover", date: visit.updatedAt,
         title: visit.readyToStart ? `Start the project: ${name}` : `Site not ready: ${name}`,
-        detail: visit.readyToStart ? "Check materials, labour and schedule" : visit.findings || "",
+        detail: visit.readyToStart ? "Check materials, labour and schedule" : splitTranscript(visit.findings).description,
       });
     }
   }
