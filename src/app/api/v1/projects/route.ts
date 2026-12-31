@@ -24,6 +24,52 @@ import { deselectOthers, hasOtherReceivedPo, oneCardPerJob, otherHasWork, overal
 
 const ENGINEER_KEYS = ["projectEngineerId", "siteEngineerId", "technicalEngineerId"] as const;
 
+/** Ensures every active Project Engineer / Engineer login has a linked Employee row so they appear in site/work-order dropdowns. */
+async function ensureEngineerEmployees(companyId: string): Promise<void> {
+  const members = await prisma.membership.findMany({
+    where: { companyId, isActive: true, role: { in: ["PROJECT_ENGINEER", "ENGINEER"] }, user: { isActive: true } },
+    include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+  });
+  for (const m of members) {
+    const extra = (m.extraAccess && typeof m.extraAccess === "object" && !Array.isArray(m.extraAccess)
+      ? m.extraAccess
+      : {}) as Record<string, unknown>;
+    if (typeof extra.linkedEmployeeId === "string" && extra.linkedEmployeeId) continue;
+
+    let emp = await prisma.employee.findFirst({
+      where: {
+        companyId,
+        isActive: true,
+        OR: [
+          { email: m.user.email },
+          { fullName: { equals: m.user.fullName, mode: "insensitive" } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (!emp) {
+      const empCode = await nextDocNumber(companyId, "EMPLOYEE", "EMP-");
+      emp = await prisma.employee.create({
+        data: {
+          companyId,
+          empCode,
+          fullName: m.user.fullName,
+          designation: m.role === "PROJECT_ENGINEER" ? "PROJECT ENGINEER" : "ENGINEER",
+          department: "Projects",
+          email: m.user.email,
+          phone: m.user.phone || "",
+          isActive: true,
+        },
+        select: { id: true },
+      });
+    }
+    await prisma.membership.update({
+      where: { id: m.id },
+      data: { extraAccess: { ...extra, linkedEmployeeId: emp.id } },
+    });
+  }
+}
+
 async function areActiveEmployees(companyId: string, ids: string[]): Promise<boolean> {
   const unique = [...new Set(ids)];
   return (await prisma.employee.count({ where: { companyId, isActive: true, id: { in: unique } } })) === unique.length;
@@ -54,6 +100,7 @@ export async function GET(req: Request) {
   if ("error" in bf) return bf.error;
 
   try {
+    await ensureEngineerEmployees(companyId);
     const own = await getOwnProjectScope(ctx);
     const [projects, workOrders, siteVisits, handoverQuotes, drawings, clients, employees, waitingQuotes] = await Promise.all([
       prisma.project.findMany({

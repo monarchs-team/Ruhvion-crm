@@ -111,10 +111,39 @@ async function main() {
       create: { email: acc.email, username: acc.username, fullName: acc.fullName, passwordHash: sfPass },
       update: {},
     });
+    let linkedEmployeeId: string | null = null;
+    if (acc.role === Role.PROJECT_ENGINEER || acc.role === Role.SITE_INSPECTOR) {
+      const existingEmp = await prisma.employee.findFirst({
+        where: { companyId: starFab.id, email: acc.email },
+        select: { id: true },
+      });
+      const emp =
+        existingEmp ??
+        (await prisma.employee.create({
+          data: {
+            companyId: starFab.id,
+            empCode: acc.role === Role.PROJECT_ENGINEER ? "EMP-PE-01" : "EMP-SI-01",
+            fullName: acc.fullName,
+            designation: acc.role === Role.PROJECT_ENGINEER ? "PROJECT ENGINEER" : "SITE INSPECTOR",
+            department: "Projects",
+            email: acc.email,
+            phone: "+971 50 000 0000",
+            isActive: true,
+          },
+          select: { id: true },
+        }));
+      linkedEmployeeId = emp.id;
+    }
     await prisma.membership.upsert({
       where: { companyId_userId: { companyId: starFab.id, userId: u.id } },
-      create: { companyId: starFab.id, userId: u.id, role: acc.role, allBranchesAccess: acc.allBranches },
-      update: {},
+      create: {
+        companyId: starFab.id,
+        userId: u.id,
+        role: acc.role,
+        allBranchesAccess: acc.allBranches,
+        ...(linkedEmployeeId ? { extraAccess: { linkedEmployeeId } } : {}),
+      },
+      update: linkedEmployeeId ? { extraAccess: { linkedEmployeeId } } : {},
     });
   }
 
