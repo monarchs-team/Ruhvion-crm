@@ -22,7 +22,7 @@ import { LeadToEnquiry } from "@/components/app/LeadToEnquiry";
 import type { LeadFile } from "@/lib/leadFiles";
 import { EnquiryDetails } from "@/components/app/EnquiryDetails";
 import { DecimalsBox, QtyInput, useDecimalQty } from "@/components/app/QtyInput";
-import { borStep } from "@/lib/borState";
+import { borFormLine, borStep, durationOf, emptyBorLine, writeDuration } from "@/lib/borState";
 import { hasClientPo, isPoReceived, jobKey } from "@/lib/clientPo";
 
 type TabId = "leads" | "enquiries" | "inspections" | "report_creation" | "bor" | "estimations" | "quotations" | "purchase_orders" | "activities";
@@ -1178,10 +1178,8 @@ export default function CrmPage() {
 
   const enquiryOf = (insp: any) => (data.enquiries || []).find((e: any) => e.id === insp.enquiryId) || insp.enquiry;
 
-  /** The form starts with the category and unit it shows, so they are saved as shown. */
   function openBor(b: any) {
-    const lines = (b.lines || []).length ? b.lines : [{ itemName: "", unit: "NOS", qty: 1, unitPrice: 0 }];
-    setBorModal({ ...b, lines: lines.map((l: any) => ({ ...l, description: l.description || "PURCHASE", qty: Number(l.qty ?? 1) })) });
+    setBorModal({ ...b, lines: (b.lines || []).length ? b.lines.map((l: any) => borFormLine(b.status, l)) : [emptyBorLine()] });
   }
 
   /** The row shows "Add details" in place of Assign Insp. */
@@ -3134,7 +3132,7 @@ export default function CrmPage() {
                     companyName: "",
                     projectTitle: "",
                     notes: "",
-                    lines: [{ itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0 }],
+                    lines: [emptyBorLine()],
                   })
                 }
               >
@@ -3806,7 +3804,7 @@ export default function CrmPage() {
                   };
                   const insertRowBelow = () => {
                     const next = [...(borModal.lines || [])];
-                    next.splice(idx + 1, 0, { itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" });
+                    next.splice(idx + 1, 0, emptyBorLine());
                     setBorModal({ ...borModal, lines: next });
                     setTimeout(() => focusCell(idx + 1, 0), 20);
                   };
@@ -3851,18 +3849,19 @@ export default function CrmPage() {
                       if (idx - 1 >= 0) focusCell(idx - 1, col);
                     }
                   };
-                  const durParts = String(ln.notes || "").trim().split(/\s+/);
-                  const durVal = durParts[0] && !Number.isNaN(Number(durParts[0])) ? durParts[0] : "";
-                  const durUnit = ["HRS", "DAYS", "MONS"].includes((durParts[1] || "").toUpperCase()) ? durParts[1].toUpperCase() : "DAYS";
+                  const { value: durVal, unit: durUnit } = durationOf(ln.notes);
                   return (
                     <div key={idx} className="grid grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 bg-slate-50/50 p-2">
                       <Select
                         data-bor-cell={`${idx}-0`}
+                        aria-label="Category"
                         className="col-span-2"
-                        value={ln.description || "PURCHASE"}
+                        required
+                        value={ln.description || ""}
                         onKeyDown={onCellKeyDown(0)}
                         onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, description: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
                       >
+                        <option value="">Select</option>
                         <option value="PURCHASE">Purchase</option>
                         <option value="MATERIAL">Material</option>
                         <option value="LABOUR">Labour</option>
@@ -3898,16 +3897,20 @@ export default function CrmPage() {
                       <Input
                         data-bor-cell={`${idx}-2`}
                         className="col-span-2"
-                        placeholder="NOS"
-                        value={ln.unit || "NOS"}
+                        aria-label="Unit"
+                        placeholder="Unit"
+                        required
+                        value={ln.unit || ""}
                         onKeyDown={onCellKeyDown(2)}
                         onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, unit: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
                       />
                       <QtyInput
                         data-bor-cell={`${idx}-3`}
                         decimals={decimalQty(`bor-${borModal.id || "new"}`, borModal.lines)}
+                        aria-label="Quantity"
                         className="col-span-1"
-                        value={ln.qty ?? 1}
+                        required
+                        value={ln.qty ?? ""}
                         onKeyDown={onCellKeyDown(3)}
                         onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, qty: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
                       />
@@ -3918,25 +3921,29 @@ export default function CrmPage() {
                           step="0.1"
                           min="0"
                           placeholder="Duration"
+                          required={Boolean(durUnit)}
                           value={durVal}
                           onKeyDown={onCellKeyDown(4)}
                           onChange={(e) => {
                             const v = e.target.value;
                             const next = [...borModal.lines];
-                            next[idx] = { ...ln, notes: v ? `${v} ${durUnit}` : "" };
+                            next[idx] = { ...ln, notes: writeDuration(v, durUnit) };
                             setBorModal({ ...borModal, lines: next });
                           }}
                         />
                         <Select
+                          aria-label="Hours, days or months"
                           className="w-24 shrink-0"
+                          required={Boolean(durVal)}
                           value={durUnit}
                           onChange={(e) => {
                             const u = e.target.value;
                             const next = [...borModal.lines];
-                            next[idx] = { ...ln, notes: `${durVal || 1} ${u}` };
+                            next[idx] = { ...ln, notes: writeDuration(durVal, u) };
                             setBorModal({ ...borModal, lines: next });
                           }}
                         >
+                          <option value="">Select</option>
                           <option value="HRS">Hrs</option>
                           <option value="DAYS">Days</option>
                           <option value="MONS">Mons</option>
@@ -3944,7 +3951,7 @@ export default function CrmPage() {
                       </div>
                       <div className="col-span-1 flex items-center justify-center gap-1">
           <button type="button" title="Add item below" onClick={insertRowBelow} className="rounded p-0.5 text-brand-600 hover:bg-brand-50"><Plus className="h-3.5 w-3.5" /></button>
-          <button type="button" title="Remove item" onClick={() => { const next = borModal.lines.filter((_: any, i: number) => i !== idx); setBorModal({ ...borModal, lines: next.length ? next : [{ itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" }] }); }} className="rounded p-0.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"><X className="h-3.5 w-3.5" /></button>
+          <button type="button" title="Remove item" onClick={() => { const next = borModal.lines.filter((_: any, i: number) => i !== idx); setBorModal({ ...borModal, lines: next.length ? next : [emptyBorLine()] }); }} className="rounded p-0.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"><X className="h-3.5 w-3.5" /></button>
                       </div>
                     </div>
                   );
@@ -3959,7 +3966,7 @@ export default function CrmPage() {
                 type="button"
                 onClick={() => {
                   const nextIdx = (borModal.lines || []).length;
-                  setBorModal({ ...borModal, lines: [...(borModal.lines || []), { itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0, notes: "1 DAYS" }] });
+                  setBorModal({ ...borModal, lines: [...(borModal.lines || []), emptyBorLine()] });
                   setTimeout(() => {
                     const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-bor-cell="${nextIdx}-0"]`);
                     el?.focus();

@@ -15,11 +15,12 @@ import { hidePrices } from "@/lib/redact";
 import { handleApiError, num, round2 } from "@/lib/api";
 import { withPortfolio } from "@/lib/portfolio/record";
 import { hasClientPo, isPoReceived, poDetailsChanged } from "@/lib/clientPo";
+import { borLineMissing } from "@/lib/borState";
 import { withLeadFiles } from "@/lib/leadFiles";
 import { isBelowFloor } from "@/lib/approvals";
 import {
   cancelFollowUps, closeFollowUp, findFollowUpRecord, findMember, FOLLOW_UP_STAGES, FollowUpStage, followUpTitle, isFollowUpStage,
-  openFollowUp, refuseUntilFollowedUp, refuseWhileFollowUpOpen,
+  closeOpenFollowUps, openFollowUp, refuseUntilFollowedUp, refuseWhileFollowUpOpen,
 } from "@/lib/followUps";
 import { markQuotationSent } from "@/lib/quotationSent";
 import { missingForInspection } from "@/lib/enquiryReady";
@@ -95,6 +96,14 @@ async function settleClarification(enquiryId: string) {
     },
     data: { status: "RECEIVED" },
   });
+}
+
+function refuseIncompleteBor(lines: unknown) {
+  for (const [i, line] of (Array.isArray(lines) ? lines : []).entries()) {
+    const missing = borLineMissing(line);
+    if (missing) return NextResponse.json({ error: `Item ${i + 1} needs ${missing}` }, { status: 400 });
+  }
+  return null;
 }
 
 /** A BOR needs an approved site report. Without an inspection, an open client follow-up has to be closed first. */
@@ -1378,6 +1387,8 @@ async function postHandler(req: Request) {
     }
 
     if (entity === "bor") {
+      const incomplete = refuseIncompleteBor(body.lines);
+      if (incomplete) return incomplete;
       const data = z.object({
         enquiryId: z.string().optional(),
         inspectionId: z.string().optional(),
@@ -2724,6 +2735,8 @@ async function patchHandler(req: Request) {
       if (existing.status === "FINALIZED") {
         return NextResponse.json({ error: "Revise this BOR before changing it" }, { status: 409 });
       }
+      const incomplete = refuseIncompleteBor(body.lines);
+      if (incomplete) return incomplete;
       const offers = body.supplierOffers === undefined ? null : supplierOffersSchema.parse(body.supplierOffers);
       if (offers) await prisma.borSupplierOffer.deleteMany({ where: { borId: existing.id } });
       const incomingLines = Array.isArray(body.lines) ? body.lines : null;
@@ -3514,8 +3527,6 @@ async function patchHandler(req: Request) {
       }
       const second = received ? null : await refuseSecondPo(existing);
       if (second) return second;
-      const waiting = recorded ? null : await refuseUntilFollowedUp(ctx.companyId, "QUOTATION", existing.id, "record the client's purchase order");
-      if (waiting) return waiting;
 
       // Recording it counts as verifying it for the people who verify, with a reason from a Branch Admin.
       const verifies = canApproveQuotation(ctx.role, ctx.isSystemAdmin) && (!needsApprovalReason(ctx.role, ctx.isSystemAdmin) || decisionNote(body).length >= 3);
@@ -3538,6 +3549,9 @@ async function patchHandler(req: Request) {
         },
       });
       if (poStatus === "RECEIVED" && !received) await deselectOthers(existing);
+      // The PO is the client's answer, so a follow-up that is still open ends with it.
+      const followUp = recorded ? null : await findFollowUpRecord(ctx.companyId, "QUOTATION", existing.id);
+      if (followUp) await closeOpenFollowUps(ctx, followUp, `Client PO ${poNo} received`);
       if (poStatus === "RECEIVED" && !staysVerified) {
         await recordApproval(ctx, { branchId: existing.branchId, entityType: "CLIENT_PO", entityId: existing.id, revision: existing.revision }, "PO_VERIFICATION", body);
       }

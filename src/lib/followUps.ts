@@ -3,7 +3,10 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { TenantContext } from "@/lib/auth";
 
-/** The three client follow-ups. The one on an enquiry is optional. An open one must be closed before its deal moves to the next stage. */
+/**
+ * The three client follow-ups. Those on an enquiry and a quotation are optional. An open one on a lead or enquiry must be
+ * closed before it moves on. An open one on a quotation is closed by the client's PO.
+ */
 export const FOLLOW_UP_STAGES = ["LEAD", "ENQUIRY", "QUOTATION"] as const;
 export type FollowUpStage = (typeof FOLLOW_UP_STAGES)[number];
 
@@ -77,6 +80,11 @@ export async function openFollowUp(ctx: TenantContext, record: FollowUpRecord, a
 
 export const followUpTitle = (record: Pick<FollowUpRecord, "label" | "companyName">) =>
   `Follow up ${record.label}${record.companyName ? ` with ${record.companyName}` : ""}`;
+
+/** Closes the open follow-ups on a record with a note, and does nothing when there are none. */
+export async function closeOpenFollowUps(ctx: TenantContext, record: FollowUpRecord, remarks: string) {
+  if (await prisma.activity.count({ where: { ...record.where, status: "OPEN" } })) await closeFollowUp(ctx, record, remarks);
+}
 
 /** Closes every open follow-up on a record with a note. With none open, records the conversation as a closed one. */
 export async function closeFollowUp(ctx: TenantContext, record: FollowUpRecord, remarks: string) {
