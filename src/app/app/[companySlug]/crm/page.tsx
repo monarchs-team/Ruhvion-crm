@@ -1183,7 +1183,8 @@ export default function CrmPage() {
     if (!qt.clientPoNumber) return note("Submit the client's PO first");
     if (!canStartWorkOrder) return note("PO received, waiting for the work order");
     const rival = (data.quotations || []).some((x: any) => x.id !== qt.id && jobKey(x) === jobKey(qt) && isPoReceived(x) && !isSupplierCopy(x, [qt]));
-    return <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> {rival ? "Choose the real PO" : "Start work order"}</Button>;
+    // The work order is started in Projects, Client POs.
+    return rival ? <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Choose the real PO</Button> : null;
   }
 
   /** From the day a quotation is sent until the client's PO is in. Quotations made from one estimation share a follow-up. */
@@ -4658,10 +4659,10 @@ export default function CrmPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Purchase Orders (Client PO Tracking)</h3>
-                <p className="text-[11px] text-slate-500">Only the overall quotation goes to the client and appears here once it is sent. Upload the client&apos;s PO, the Manager verifies it, then press Start work order. Revise sends it back to Estimation with remarks.</p>
+                <p className="text-[11px] text-slate-500">Only the overall quotation goes to the client and appears here once it is sent. Upload the client&apos;s PO, the Manager verifies it, then the work order is started in the Project Panel. Revise sends it back to Estimation with remarks.</p>
               </div>
               <Link
-                href={`/app/${companySlug}/projects?tab=handover`}
+                href={`/app/${companySlug}/projects#handover`}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
               >
                 <ArrowRightCircle className="h-3.5 w-3.5" />
@@ -7956,8 +7957,7 @@ export default function CrmPage() {
             if (!saved) return;
             setPoModalQuote(null);
             const verified = saved.poStatus === "RECEIVED";
-            setFeedback({ type: "success", text: verified ? `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} received and verified` : `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} submitted. It now waits for the Manager to verify it.` });
-            if (verified && canStartWorkOrder) openWorkOrder(poModalQuote.id);
+            setFeedback({ type: "success", text: verified ? `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} received and verified. The work order is started in Projects.` : `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} submitted. It now waits for the Manager to verify it.` });
           }}
         >
           <Field label="PO number (leave empty to generate one)"><Input value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>

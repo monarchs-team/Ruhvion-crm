@@ -34,7 +34,7 @@ import { AlertRow } from "@/components/app/AlertRow";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
 import { DraftKeptNote } from "@/components/app/FormDraft";
-import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
+import { JobPopup, PortfolioExplorer } from "@/components/app/PortfolioExplorer";
 import { canApproveAnything, canOpenPage, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
 
 interface ShellProps {
@@ -522,6 +522,8 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
         >
           {portfolioOpen && <PortfolioExplorer companySlug={company.slug} openHash={null} />}
         </Modal>
+
+        <JobPopup companySlug={company.slug} />
 
         {/* Change Password Modal */}
         <Modal open={pwdOpen} onClose={() => setPwdOpen(false)} title="Change Password">

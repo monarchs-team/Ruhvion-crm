@@ -100,7 +100,7 @@ export default function OverviewPage() {
           { id: "portfolio", label: "#portfolio" },
         ]}
       />
-      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.slice("#portfolio/".length)) || null} /> : inFigures ? <TodayView companySlug={companySlug} /> : today}
+      {inPortfolio ? <PortfolioExplorer key={hash} inAddress companySlug={companySlug} openHash={decodeURIComponent(hash.slice("#portfolio/".length)) || null} /> : inFigures ? <TodayView companySlug={companySlug} /> : today}
     </div>
   );
 }

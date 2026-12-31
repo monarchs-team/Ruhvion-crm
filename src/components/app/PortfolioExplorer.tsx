@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { Check, ChevronDown, Copy, Search, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { cn, formatMoney } from "@/lib/utils";
 import { Button, Card, Modal, Skeleton, Tabs } from "@/components/ui/primitives";
 import { JobNumberText } from "@/components/app/JobCode";
+import { closeJob, openJob, useJobPopup } from "@/lib/jobPopup";
 
 type Outcome = "ACTIVE" | "WON" | "CLOSED";
 type FieldValue = string | number | boolean | null;
@@ -156,7 +158,59 @@ function OutcomePill({ outcome, text }: { outcome: Outcome; text: string }) {
   );
 }
 
-export function PortfolioExplorer({ companySlug, openHash }: { companySlug: string; openHash: string | null }) {
+/** One job in a pop-up over any page. It is in the page frame once; openJob() opens it. */
+export function JobPopup({ companySlug }: { companySlug: string }) {
+  const { apiFetch } = useTenantApi(companySlug);
+  const job = useJobPopup();
+  const [detail, setDetail] = useState<DealDetail | null>(null);
+  const [error, setError] = useState("");
+  const popupRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!job) return;
+    let isCurrent = true;
+    setDetail(null);
+    setError("");
+    const params = new URLSearchParams(job.id ? { id: job.id } : { code: job.code ?? "" });
+    apiFetch(`/api/v1/portfolio?${params}`).then((json: DealDetail) => {
+      if (!isCurrent) return;
+      setDetail(json);
+      job.onLoaded?.(json.code);
+    }, (e: unknown) => isCurrent && setError(e instanceof Error ? e.message : "This portfolio could not be opened"));
+    return () => {
+      isCurrent = false;
+    };
+  }, [apiFetch, job]);
+
+  // While the pop-up is open the page behind stays still, and closing returns to what opened it.
+  const isOpen = job !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    popupRef.current?.focus();
+    return () => {
+      document.body.style.overflow = overflow;
+      opener?.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
+  // It belongs to the page it was opened on.
+  const pathname = usePathname();
+  useEffect(() => () => closeJob(), [pathname]);
+
+  return (
+    <Modal open={isOpen} onClose={closeJob} title={detail?.companyName ?? job?.name ?? "Portfolio"} maxWidth="max-w-5xl" zIndexClass="z-[90]">
+      <div ref={popupRef} tabIndex={-1} className="focus:outline-none">
+        {error ? <p role="alert" className="rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p> : detail ? <DealView key={detail.id} deal={detail} /> : <Skeleton className="h-96" />}
+      </div>
+    </Modal>
+  );
+}
+
+/** With inAddress the open job is in the address, so the link to it can be shared. */
+export function PortfolioExplorer({ companySlug, openHash, inAddress }: { companySlug: string; openHash: string | null; inAddress?: boolean }) {
   const { apiFetch } = useTenantApi(companySlug);
   const [query, setQuery] = useState(openHash ?? "");
   const [stage, setStage] = useState<string | null>(null);
@@ -165,54 +219,25 @@ export function PortfolioExplorer({ companySlug, openHash }: { companySlug: stri
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [indexing, setIndexing] = useState(0);
   const [error, setError] = useState("");
-  const [detail, setDetail] = useState<DealDetail | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRequest = useRef(0);
-  const detailRequest = useRef(0);
   const autoOpen = useRef(openHash);
 
   const openDeal = useCallback(
-    async (id: string) => {
-      const request = ++detailRequest.current;
-      setSelectedId(id);
-      setDetail(null);
-      try {
-        const json: DealDetail = await apiFetch(`/api/v1/portfolio?id=${encodeURIComponent(id)}`);
-        if (request !== detailRequest.current) return;
-        setDetail(json);
-        window.history.replaceState(null, "", `#portfolio/${json.code.replace(/^#/, "")}`);
-      } catch (e) {
-        if (request !== detailRequest.current) return;
-        setSelectedId(null);
-        setError(e instanceof Error ? e.message : "This portfolio could not be opened");
-      }
-    },
-    [apiFetch],
+    (id: string, name?: string) =>
+      openJob({
+        id,
+        name,
+        onLoaded: (code) => {
+          if (inAddress) window.history.replaceState(null, "", `#portfolio/${code.replace(/^#/, "")}`);
+        },
+        onClosed: () => {
+          // A link to one deal fills the search with its number; closing it brings every deal back.
+          setQuery((q) => (q === openHash ? "" : q));
+          if (inAddress && window.location.hash.startsWith("#portfolio/")) window.history.replaceState(null, "", "#portfolio");
+        },
+      }),
+    [inAddress, openHash],
   );
-
-  const closeDeal = useCallback(() => {
-    detailRequest.current++;
-    setSelectedId(null);
-    setDetail(null);
-    // A link to one deal fills the search with its number; closing it brings every deal back.
-    setQuery((q) => (q === openHash ? "" : q));
-    window.history.replaceState(null, "", "#portfolio");
-  }, [openHash]);
-
-  // While the pop-up is open the page behind stays still, and closing returns to the card that opened it.
-  const popupRef = useRef<HTMLDivElement>(null);
-  const popupOpen = selectedId !== null;
-  useEffect(() => {
-    if (!popupOpen) return;
-    const opener = document.activeElement as HTMLElement | null;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    popupRef.current?.focus();
-    return () => {
-      document.body.style.overflow = overflow;
-      opener?.focus();
-    };
-  }, [popupOpen]);
 
   const loadList = useCallback(
     async (skip = 0) => {
@@ -229,7 +254,7 @@ export function PortfolioExplorer({ companySlug, openHash }: { companySlug: stri
         setIndexing(json.indexing);
         if (autoOpen.current && json.indexing === 0) {
           autoOpen.current = null;
-          if (json.deals.length === 1) openDeal(json.deals[0].id);
+          if (json.deals.length === 1) openDeal(json.deals[0].id, json.deals[0].companyName);
         }
       } catch (e) {
         if (request !== listRequest.current) return;
@@ -317,23 +342,12 @@ export function PortfolioExplorer({ companySlug, openHash }: { companySlug: stri
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {deals === null && !error && Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-56" />)}
-          {deals?.map((d) => <DealCard key={d.id} deal={d} onOpen={() => openDeal(d.id)} />)}
+          {deals?.map((d) => <DealCard key={d.id} deal={d} onOpen={() => openDeal(d.id, d.companyName)} />)}
         </div>
       )}
       {deals && deals.length < total && (
         <Button variant="secondary" className="w-full" onClick={() => loadList(deals.length)}>Show more ({total - deals.length} left)</Button>
       )}
-
-      <Modal
-        open={popupOpen}
-        onClose={closeDeal}
-        title={detail?.companyName ?? deals?.find((d) => d.id === selectedId)?.companyName ?? "Portfolio"}
-        maxWidth="max-w-5xl"
-      >
-        <div ref={popupRef} tabIndex={-1} className="focus:outline-none">
-          {detail ? <DealView key={detail.id} deal={detail} /> : <Skeleton className="h-96" />}
-        </div>
-      </Modal>
     </div>
   );
 }

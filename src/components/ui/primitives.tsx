@@ -173,6 +173,8 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
 /** Closes the window around a form. Null outside a window. */
 export const ModalCloseContext = React.createContext<(() => void) | null>(null);
 
+const openModals: object[] = [];
+
 export function Modal({
   open,
   onClose,
@@ -188,14 +190,22 @@ export function Modal({
   maxWidth?: string;
   zIndexClass?: string;
 }) {
+  const close = React.useRef(onClose);
+  close.current = onClose;
+  // Escape closes only the window on top, so a form below it stays open.
   React.useEffect(() => {
     if (!open) return;
+    const self = {};
+    openModals.push(self);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && openModals.at(-1) === self) close.current();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openModals.splice(openModals.indexOf(self), 1);
+    };
+  }, [open]);
 
   const body = React.useRef<HTMLDivElement>(null);
 

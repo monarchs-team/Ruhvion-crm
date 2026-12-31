@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useParams } from "next/navigation";
 import { CalendarPlus, Eye, FileText, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useHashView } from "@/lib/useHashView";
@@ -9,7 +8,7 @@ import { useJobCodes } from "@/lib/useJobCodes";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { EngineerFields, nextStep, PoHandover } from "@/components/app/PoHandover";
-import { JobCode } from "@/components/app/JobCode";
+import { JobCode, JobLink } from "@/components/app/JobCode";
 import { HandoverDocuments } from "@/components/app/HandoverDocuments";
 import { ReasonDialog } from "@/components/app/ReasonDialog";
 import { ProjectSchedules } from "@/components/app/ProjectSchedules";
@@ -128,15 +127,15 @@ export default function ProjectsPage() {
     }
   }
 
-  /** The whole job of a work order: its number opens it in #portfolio. */
+  /** The whole job of a work order: a pop-up over this page. */
   function portfolioOf(w: any) {
     const code = jobs.codes[w.id] ?? jobs.codes[w.projectId];
     if (!jobs.canOpen) return null;
     if (!code) return <span className="px-2 text-[11px] text-slate-500">No portfolio: made without an enquiry or PO</span>;
     return (
-      <Link href={`/app/${companySlug}/dashboard#portfolio/${code}`} className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100">
+      <JobLink code={code} className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100">
         <FolderOpen className="h-3 w-3" /> Portfolio
-      </Link>
+      </JobLink>
     );
   }
 

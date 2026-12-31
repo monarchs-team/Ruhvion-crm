@@ -57,6 +57,8 @@ export async function GET(req: Request) {
     if (id) return await getOne(ctx, id, readable);
 
     const { remaining } = await catchUpPortfolios(ctx.companyId);
+    const code = params.get("code")?.trim();
+    if (code) return await getOne(ctx, await findByCode(ctx, code), readable);
     const query = (params.get("q") || "").trim().slice(0, 100);
     const stage = STAGES.find((s) => s.id === params.get("stage"))?.id;
     const skip = Math.max(0, Number(params.get("skip")) || 0);
@@ -96,6 +98,16 @@ export async function GET(req: Request) {
   } catch (err) {
     return handleApiError(err);
   }
+}
+
+/** The job with this number. An older number, or the first part of its hash, still finds it. */
+async function findByCode(ctx: TenantContext, code: string): Promise<string> {
+  const jobs = await jobCodes(ctx.companyId);
+  const found = jobs.find((j) => j.code === code) ?? matchJobNumber(code, jobs)?.[0];
+  if (found) return found.id;
+  const hash = parseHashQuery(code);
+  const deal = hash ? await prisma.dealPortfolio.findFirst({ where: { companyId: ctx.companyId, genesisHash: { startsWith: hash } }, select: { id: true } }) : null;
+  return deal?.id ?? "";
 }
 
 async function getOne(ctx: TenantContext, id: string, readable: Set<string>) {
