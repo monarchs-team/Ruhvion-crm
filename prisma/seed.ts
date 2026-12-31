@@ -88,34 +88,12 @@ async function main() {
     create: { email: "admin@starfabtech.com", username: "admin", fullName: "Star Fab Admin", passwordHash: sfPass, phone: "+971 509 107 076" },
     update: {},
   });
-  const priya = await prisma.user.upsert({
-    where: { email: "priya@starfabtech.com" },
-    create: { email: "priya@starfabtech.com", username: "priyastarfab", fullName: "PRIYA SREELETHA", passwordHash: sfPass },
-    update: {},
-  });
-  const shafi = await prisma.user.upsert({
-    where: { email: "shafi@starfabtech.com" },
-    create: { email: "shafi@starfabtech.com", username: "shafistarfab", fullName: "SHAFI NECHIKKAT", passwordHash: sfPass },
-    update: {},
-  });
-  const sree = await prisma.user.upsert({
-    where: { email: "sreelakshmi@starfabtech.com" },
-    create: { email: "sreelakshmi@starfabtech.com", username: "sreestarfabtech", fullName: "SREELAKSHMI", passwordHash: sfPass },
-    update: {},
-  });
 
-  for (const [u, role] of [
-    [sfAdmin, Role.ADMIN],
-    [priya, Role.SALES],
-    [shafi, Role.MANAGER],
-    [sree, Role.ENGINEER],
-  ] as const) {
-    await prisma.membership.upsert({
-      where: { companyId_userId: { companyId: starFab.id, userId: u.id } },
-      create: { companyId: starFab.id, userId: u.id, role },
-      update: {},
-    });
-  }
+  await prisma.membership.upsert({
+    where: { companyId_userId: { companyId: starFab.id, userId: sfAdmin.id } },
+    create: { companyId: starFab.id, userId: sfAdmin.id, role: Role.ADMIN, allBranchesAccess: true },
+    update: {},
+  });
 
   const extraRoleAccounts = [
     { email: "branchadmin@starfabtech.com", username: "branchadmin", fullName: "Branch Admin", role: Role.BRANCH_ADMIN, allBranches: false },
@@ -124,9 +102,6 @@ async function main() {
     { email: "pe@starfabtech.com", username: "pestarfab", fullName: "Project Engineer", role: Role.PROJECT_ENGINEER, allBranches: false },
     { email: "accountant@starfabtech.com", username: "accountantstarfab", fullName: "Accounts Lead", role: Role.ACCOUNTANT, allBranches: false },
     { email: "hr@starfabtech.com", username: "hrstarfab", fullName: "HR Lead", role: Role.HR, allBranches: false },
-    { email: "pm@starfabtech.com", username: "pmstarfab", fullName: "Project Manager", role: Role.PROJECT_MANAGER, allBranches: false },
-    { email: "estimator@starfabtech.com", username: "estimatorstarfab", fullName: "Senior Estimator", role: Role.ESTIMATOR, allBranches: false },
-    { email: "viewer@starfabtech.com", username: "viewerstarfab", fullName: "Read Only Viewer", role: Role.VIEWER, allBranches: false },
   ] as const;
 
   for (const acc of extraRoleAccounts) {
@@ -490,8 +465,8 @@ async function main() {
     await prisma.auditLog.createMany({
       data: [
         { companyId: starFab.id, userId: sfAdmin.id, action: "SEED", entity: "Company", entityId: starFab.id, summary: "Onboarded Star Fab Technical Services LLC as Tenant #1" },
-        { companyId: starFab.id, userId: shafi.id, action: "APPROVE", entity: "Quotation", entityId: q1.id, summary: "Approved QTN-12-26-1952 (AED 126,000.00)" },
-        { companyId: starFab.id, userId: priya.id, action: "CREATE", entity: "Project", entityId: p1.id, summary: "Converted approved quote to PRJ-26-0101" },
+        { companyId: starFab.id, userId: sfAdmin.id, action: "APPROVE", entity: "Quotation", entityId: q1.id, summary: "Approved QTN-12-26-1952 (AED 126,000.00)" },
+        { companyId: starFab.id, userId: sfAdmin.id, action: "CREATE", entity: "Project", entityId: p1.id, summary: "Converted approved quote to PRJ-26-0101" },
       ],
     });
   }
