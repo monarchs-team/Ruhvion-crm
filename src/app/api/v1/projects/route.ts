@@ -7,6 +7,8 @@ import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requir
 import { handleApiError, num, round2 } from "@/lib/api";
 import { canApproveQuotation, canViewCosts, canPerform, canViewPrices, canViewSalaries } from "@/lib/permissions";
 import { getOwnProjectScope } from "@/lib/projectScope";
+import { inspectionScope, latestScope, readScope } from "@/lib/jobScope";
+import { isStandardScope } from "@/lib/quoteTemplates";
 import { drawingsInBranch, refuseOtherBranch } from "@/lib/branchScope";
 import { deleteWithCopy } from "@/lib/recycleBin";
 import { hideCosts, hidePrices } from "@/lib/redact";
@@ -80,7 +82,8 @@ export async function GET(req: Request) {
         },
         select: {
           id: true, quoteNo: true, companyName: true, projectName: true, subject: true, grandTotal: true, enquiryId: true, estimationId: true, clientPoNumber: true, clientPoDate: true, clientPoUrl: true, confirmedAt: true, scopeIncludes: true, scopeExcludes: true, paymentTerms: true, termsConditions: true,
-          enquiry: { select: { location: true, address: true, scopeOfWorks: true, projectTitle: true } },
+          enquiry: { select: { location: true, address: true, scopeOfWorks: true, projectTitle: true, inspections: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, take: 1, select: { status: true, findings: true, clientConfirmedScope: true } } } },
+          estimation: { select: { notes: true, bor: { select: { notes: true } } } },
           workOrders: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "asc" }, take: 1, include: { siteVisits: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" } } } },
         },
         orderBy: { updatedAt: "desc" },
@@ -116,9 +119,13 @@ export async function GET(req: Request) {
       };
     });
 
-    const handover = (await oneCardPerJob(companyId, handoverQuotes)).map(({ quote: { workOrders: orders, enquiryId: _enquiry, estimationId: _estimation, grandTotal: _total, ...q }, choices }) => {
+    const handover = (await oneCardPerJob(companyId, handoverQuotes)).map(({ quote: { workOrders: orders, enquiryId: _enquiry, estimationId: _estimation, grandTotal: _total, estimation, enquiry, ...q }, choices }) => {
+      const { inspections, ...site } = enquiry ?? { inspections: [] };
       return {
         ...q,
+        enquiry: enquiry && site,
+        // The scope for the work order: the quotation's own, or the one from the steps before it.
+        jobScope: latestScope(isStandardScope(q.scopeIncludes) ? "" : q.scopeIncludes, readScope(estimation?.notes), readScope(estimation?.bor?.notes), inspectionScope(inspections[0]), enquiry?.scopeOfWorks, q.scopeIncludes),
         choices: choices.map((c) => ({ id: c.id, quoteNo: c.quoteNo, subject: c.subject, clientPoNumber: c.clientPoNumber, grandTotal: num(c.grandTotal) })),
         workOrder: orders[0] ?? null,
       };
@@ -336,6 +343,7 @@ async function postHandler(req: Request) {
         name: z.string().trim().min(2, "Project name is required"),
         jobType: z.enum(["PROJECT", "JOBCARD", "AMC"]).default("PROJECT"),
         siteLocation: z.string().optional(),
+        scopeOfWorks: z.string().trim().max(10000).optional(),
         startDate: z.string().optional(),
         dueDate: z.string().optional(),
         materials: z.string().trim().max(3000).optional(),
@@ -422,7 +430,7 @@ async function postHandler(req: Request) {
         });
         await tx.workOrder.update({
           where: { id: wo.id },
-          data: { projectId: created.id, projectEngineerId: data.projectEngineerId, siteEngineerId: data.siteEngineerId, technicalEngineerId: data.technicalEngineerId },
+          data: { projectId: created.id, projectEngineerId: data.projectEngineerId, siteEngineerId: data.siteEngineerId, technicalEngineerId: data.technicalEngineerId, ...(data.scopeOfWorks ? { scopeOfWorks: data.scopeOfWorks } : {}) },
         });
         await tx.quotation.update({ where: { id: quote.id }, data: { clientId: client.id, clientStage: "CONFIRMED", confirmedAt: quote.confirmedAt ?? new Date() } });
         if (quote.enquiryId) await tx.enquiry.update({ where: { id: quote.enquiryId }, data: { status: "CONVERTED", clientId: client.id } });

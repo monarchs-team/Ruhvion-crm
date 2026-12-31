@@ -17,6 +17,7 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
+import { estimationTitle, followTitle, inspectionScope, latestScope, quotationScope, readScope, shortTitle, withoutScope } from "@/lib/jobScope";
 import { FormDraft } from "@/components/app/FormDraft";
 import { JobCode } from "@/components/app/JobCode";
 import { withoutSecrets } from "@/lib/drafts";
@@ -454,7 +455,7 @@ export default function CrmPage() {
 
   function stripSheetMeta(text?: string | null) {
     if (!text) return "";
-    return String(text)
+    return withoutScope(text)
       .replace(/\n?<!--EST_SHEETS:[\s\S]*?-->/g, "")
       .replace(/\n?<!--EST_SELECTIONS:[\s\S]*?-->/g, "")
       .trim();
@@ -676,6 +677,26 @@ export default function CrmPage() {
       termsConditions: tpl.termsConditions || base.termsConditions || "",
     };
   }
+
+  /** The scope a job has now, before its BOR: from the site inspection, else from the enquiry. */
+  function enquiryScope(enq: any): string {
+    const inspection = (data?.inspections || []).filter((i: any) => i.enquiryId === enq?.id && i.status !== "CANCELLED").sort((a: any, b: any) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    return latestScope(inspectionScope(inspection), enq?.scopeOfWorks);
+  }
+
+  /** What a new quotation starts with: the job's scope and title from its estimation. */
+  function quotationStart(est: any): Record<string, any> {
+    const row = (data?.estimations || []).find((x: any) => x.id === est?.id) || est;
+    if (!row) return {};
+    const enq = (data?.enquiries || []).find((e: any) => e.id === row.enquiryId);
+    const scope = latestScope(row.scopeOfWorks, enquiryScope(enq));
+    const title = estimationTitle(row.scopeSummary) || enq?.projectTitle || shortTitle(scope);
+    const tpl = getQuoteTemplate("OVERVIEW");
+    return { subject: title, projectName: title, scopeIncludes: quotationScope(scope, tpl?.scopeIncludes, Boolean(tpl?.ownScopeText)) };
+  }
+
+  /** The report starts with the scope of the enquiry until the inspector writes the final one. */
+  const reportScope = (insp: any): string => latestScope(inspectionScope(insp), enquiryOf(insp)?.scopeOfWorks);
 
   async function uploadFilesToServer(files: FileList | null) {
     if (!files || files.length === 0) return { names: "", docs: [] as any[] };
@@ -951,8 +972,10 @@ export default function CrmPage() {
       clientPoDate: toDateInput(row.clientPoDate),
       scheduledAt: row.scheduledAt ? new Date(row.scheduledAt).toISOString().slice(0, 16) : "",
       lines: Array.isArray(row.lines) ? row.lines : [],
+      ...(kind === "enquiry" ? { projectTitle: row.projectTitle || shortTitle(row.scopeOfWorks) } : {}),
       ...(kind === "estimation"
         ? {
+            scopeOfWorks: row.scopeOfWorks || readScope(row.notes) || undefined,
             sheets: parseEstimationSheets(row),
             notes: stripSheetMeta(row.notes),
           }
@@ -1226,7 +1249,7 @@ export default function CrmPage() {
   const enquiryOf = (insp: any) => (data.enquiries || []).find((e: any) => e.id === insp.enquiryId) || insp.enquiry;
 
   function openBor(b: any) {
-    setBorModal({ ...b, lines: (b.lines || []).length ? b.lines.map((l: any) => borFormLine(b.status, l)) : [emptyBorLine()] });
+    setBorModal({ ...b, projectTitle: b.projectTitle || shortTitle(b.scopeOfWorks), lines: (b.lines || []).length ? b.lines.map((l: any) => borFormLine(b.status, l)) : [emptyBorLine()] });
   }
 
   /** The row shows "Add details" in place of Assign Insp. */
@@ -1789,7 +1812,7 @@ export default function CrmPage() {
                     )
                   )}
                   {canCreate && hasApprovedEst && !latestQuote && (
-                    <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: eq.companyName, enquiryId: eq.id, estimationId: approvedEst.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(approvedEst.proposedQuoteValue || approvedEst.grandTotal || 0), lines: [] })); setModal("quotation"); }}>+ Create Quotation</Button>
+                    <Button size="sm" onClick={() => { setEditingId(null); setForm({ ...applyQuoteTemplateToForm("OVERVIEW", { companyName: eq.companyName, enquiryId: eq.id, estimationId: approvedEst.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(approvedEst.proposedQuoteValue || approvedEst.grandTotal || 0), lines: [] }), ...quotationStart(approvedEst) }); setModal("quotation"); }}>+ Create Quotation</Button>
                   )}
                 </div>
               </div>
@@ -1985,7 +2008,7 @@ export default function CrmPage() {
                           <div className="flex items-center gap-1.5">
                             <Badge status={i.status} />
                             {canEdit && !i.reportSentAt && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "inspection_report_send", id: i.id, reportPdfName: `${eq.inquiryNo}-report.pdf` }, "Report sent")}><Send className="h-3 w-3" /> Send Report</Button>}
-                            {canApprove && !["VERIFIED", "REPORT_VERIFIED"].includes(i.status) && <Button size="sm" variant="secondary" onClick={() => { setScopeInsp({ ...i, enquiry: eq }); setScopeForm({ reportPdfName: i.reportPdfName || `${eq.inquiryNo}-report.pdf`, decision: "VERIFIED", clientConfirmedScope: i.findings || eq.scopeOfWorks, clientConfirmMethod: "Email", clientConfirmNotes: "" }); }}>Confirm Scope</Button>}
+                            {canApprove && !["VERIFIED", "REPORT_VERIFIED"].includes(i.status) && <Button size="sm" variant="secondary" onClick={() => { setScopeInsp({ ...i, enquiry: eq }); setScopeForm({ reportPdfName: i.reportPdfName || `${eq.inquiryNo}-report.pdf`, decision: "VERIFIED", clientConfirmedScope: latestScope(i.findings, eq.scopeOfWorks), clientConfirmMethod: "Email", clientConfirmNotes: "" }); }}>Confirm Scope</Button>}
                           </div>
                         </div>
                       ))}
@@ -2296,7 +2319,7 @@ export default function CrmPage() {
                       setAddReportForm({
                         actualDate: insp.actualDate ? new Date(insp.actualDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
                         status: "AUTO",
-                        findings: insp.findings || "",
+                        findings: reportScope(insp),
                         measurements: insp.measurements || "",
                         siteConditions: insp.siteConditions || "",
                         requirements: insp.requirements || "",
@@ -2438,7 +2461,7 @@ export default function CrmPage() {
                               setAddReportForm({
                                 actualDate: i.actualDate ? new Date(i.actualDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
                                 status: "AUTO",
-                                findings: i.findings || "",
+                                findings: reportScope(i),
                                 measurements: i.measurements || "",
                                 siteConditions: i.siteConditions || "",
                                 requirements: i.requirements || "",
@@ -2521,7 +2544,7 @@ export default function CrmPage() {
                   <Button size="sm" onClick={() => patch({ entity: "estimation", id: est.id, action: "FINALIZE" }, `${est.estNo} verified`)}><Check className="h-3.5 w-3.5" /> Verify</Button>
                 )}
                 {canCreate && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation", id: est.id, action: "REVISE" }, `${est.estNo} moved to Revised`)}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>}
-                {canCreate && est.status === "APPROVED" && <Button size="sm" onClick={() => { setEditingId(null); setForm(applyQuoteTemplateToForm("OVERVIEW", { companyName: est.companyName, enquiryId: est.enquiryId, estimationId: est.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(est.proposedQuoteValue || est.grandTotal), lines: [] })); setModal("quotation"); }}><ArrowRightCircle className="h-3.5 w-3.5" /> Move to Quotation</Button>}
+                {canCreate && est.status === "APPROVED" && <Button size="sm" onClick={() => { setEditingId(null); setForm({ ...applyQuoteTemplateToForm("OVERVIEW", { companyName: est.companyName, enquiryId: est.enquiryId, estimationId: est.id, formatType: "OVERVIEW", validityDays: 30, subtotal: Number(est.proposedQuoteValue || est.grandTotal), lines: [] }), ...quotationStart(est) }); setModal("quotation"); }}><ArrowRightCircle className="h-3.5 w-3.5" /> Move to Quotation</Button>}
                 {canEdit && <Button size="sm" variant="secondary" onClick={() => openEdit("estimation", est)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>}
                 {canDelete && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setConfirm({ entity: "estimation", id: est.id, label: est.estNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
               </div>
@@ -2618,7 +2641,7 @@ export default function CrmPage() {
 
               <Card className="p-4 overflow-x-auto space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase text-slate-500">Scope Sheets · EST-1: {est.scopeSummary || est.enquiry?.scopeOfWorks || "Project Scope"}</span>
+                  <span className="text-xs font-semibold uppercase text-slate-500">Scope Sheets · EST-1: {estimationTitle(est.scopeSummary) || est.scopeSummary || est.enquiry?.scopeOfWorks || "Project Scope"}</span>
                   <span className="text-[11px] text-slate-400">{est.lines?.length || 0} line(s)</span>
                 </div>
                 {!(est.lines?.length) ? <p className="text-xs text-slate-500">Lump-sum cost totals only (no line items).</p> : (
@@ -3190,6 +3213,7 @@ export default function CrmPage() {
                     inspectionId: "",
                     companyName: "",
                     projectTitle: "",
+                    scopeOfWorks: "",
                     notes: "",
                     lines: [emptyBorLine()],
                   })
@@ -3824,7 +3848,8 @@ export default function CrmPage() {
                       ...borModal,
                       enquiryId: e.target.value,
                       companyName: enq?.companyName || borModal.companyName,
-                      projectTitle: enq?.scopeOfWorks || borModal.projectTitle,
+                      scopeOfWorks: enquiryScope(enq) || borModal.scopeOfWorks,
+                      projectTitle: followTitle(enq?.projectTitle, enq?.scopeOfWorks, enquiryScope(enq)) || borModal.projectTitle,
                     });
                   }}
                 >
@@ -3841,6 +3866,9 @@ export default function CrmPage() {
                 <Input value={borModal.projectTitle || ""} onChange={(e) => setBorModal({ ...borModal, projectTitle: e.target.value })} />
               </Field>
             </div>
+            <Field label="Scope of Work">
+              <Textarea rows={3} value={borModal.scopeOfWorks || ""} onChange={(e) => setBorModal({ ...borModal, scopeOfWorks: e.target.value, projectTitle: followTitle(borModal.projectTitle, borModal.scopeOfWorks, e.target.value) })} />
+            </Field>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -5216,7 +5244,7 @@ export default function CrmPage() {
             <Field label="Location Map URL"><Input value={form.mapUrl || ""} onChange={(e) => setForm({ ...form, mapUrl: e.target.value })} placeholder="Google Maps URL or lat,lng (e.g. 25.3463,55.4209)" /></Field>
           </div>
           <Field label="Address (needed for the site inspection)"><Textarea rows={2} value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full site address" /></Field>
-          <Field label="Scope of Works" required><Textarea rows={3} required value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} placeholder="Describe scope, materials, deliverables..." /></Field>
+          <Field label="Scope of Works" required><Textarea rows={3} required value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value, projectTitle: followTitle(form.projectTitle, form.scopeOfWorks, e.target.value) })} placeholder="Describe scope, materials, deliverables..." /></Field>
           <Field label="Site Inspection Required?">
             <Select value={form.inspectionRequired === false ? "NO" : "YES"} onChange={(e) => setForm({ ...form, inspectionRequired: e.target.value === "YES" })}>
               <option value="YES">Yes — Schedule Visit</option>
@@ -6034,6 +6062,7 @@ export default function CrmPage() {
                             borId: b.id,
                             enquiryId: b.enquiryId || prev.enquiryId,
                             companyName: b.companyName || prev.companyName,
+                            scopeOfWorks: b.scopeOfWorks || prev.scopeOfWorks || "",
                             sheets: [
                               {
                                 code: "EST-1",
@@ -6450,6 +6479,18 @@ export default function CrmPage() {
                 {(data.services || []).map((s: any) => <option key={s.id} value={s.name} />)}
               </datalist>
 
+              <Field label="Scope of Work">
+                <Textarea
+                  rows={3}
+                  value={form.scopeOfWorks || ""}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    const next = sheets.map((s, i) => (i === 0 ? { ...s, scopeTitle: followTitle(s.scopeTitle, form.scopeOfWorks, text) } : s));
+                    setForm((prev) => ({ ...prev, scopeOfWorks: text, sheets: next }));
+                  }}
+                />
+              </Field>
+
               {/* Multi-Scope Estimation Sheets */}
               <div className="space-y-3">
                 {sheetCalcs.map(({ sheet, costTotal, profitAmt, taxAmt, commissionAmt, grandTotal }, sIdx) => (
@@ -6458,7 +6499,7 @@ export default function CrmPage() {
                       <span className="inline-flex items-center rounded-md border border-brand-200 bg-brand-50 px-2 py-0.5 font-mono text-xs font-bold text-brand-700">
                         {sheet.code || `EST-${sIdx + 1}`}
                       </span>
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Scope</span>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Project title</span>
                       <Input
                         className="flex-1 min-w-[200px]"
                         placeholder="e.g. Supply & Delivery of GLS Tank"
@@ -7222,6 +7263,7 @@ export default function CrmPage() {
                             borId: b.id,
                             enquiryId: b.enquiryId || prev.enquiryId,
                             companyName: b.companyName || prev.companyName,
+                            scopeOfWorks: b.scopeOfWorks || prev.scopeOfWorks || "",
                             sheets: [
                               {
                                 code: "EST-1",
@@ -7288,7 +7330,12 @@ export default function CrmPage() {
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Link Enquiry (Optional)"><Select value={form.enquiryId || ""} onChange={(e) => setForm({ ...form, enquiryId: e.target.value })}><option value="">None</option>{data.enquiries.map((e: any) => <option key={e.id} value={e.id}>{e.inquiryNo} — {e.companyName}</option>)}</Select></Field>
-                <Field label={editingId ? "Linked Estimation" : "Approved Estimation"} required={!editingId}><Select required={!editingId} value={form.estimationId || ""} onChange={(e) => setForm({ ...form, estimationId: e.target.value })}><option value="">{editingId ? "None" : "Choose an approved estimation"}</option>{data.estimations.filter((e: any) => e.status === "APPROVED" || e.id === form.estimationId).map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
+                <Field label={editingId ? "Linked Estimation" : "Approved Estimation"} required={!editingId}><Select required={!editingId} value={form.estimationId || ""} onChange={(e) => {
+                  const est = data.estimations.find((x: any) => x.id === e.target.value);
+                  const start = quotationStart(est);
+                  const isStandard = !form.scopeIncludes || (data.quoteTemplates || []).some((t: any) => t.scopeIncludes === form.scopeIncludes);
+                  setForm({ ...form, estimationId: e.target.value, ...(est ? { enquiryId: form.enquiryId || est.enquiryId, companyName: form.companyName || est.companyName, subject: form.subject || start.subject, projectName: form.projectName || start.projectName, scopeIncludes: isStandard ? start.scopeIncludes : form.scopeIncludes } : {}) });
+                }}><option value="">{editingId ? "None" : "Choose an approved estimation"}</option>{data.estimations.filter((e: any) => e.status === "APPROVED" || e.id === form.estimationId).map((e: any) => <option key={e.id} value={e.id}>{e.estNo} — {e.companyName}</option>)}</Select></Field>
               </div>
               {(() => {
                 const linkedEst = (data.estimations || []).find((x: any) => x.id === form.estimationId);

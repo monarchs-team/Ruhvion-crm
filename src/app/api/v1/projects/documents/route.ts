@@ -4,6 +4,7 @@ import { canAccessBranchRecord, requireTenant } from "@/lib/auth";
 import { handleApiError, num } from "@/lib/api";
 import { canViewCosts, canPerform, canViewPrices, getAllowedCrmPanels } from "@/lib/permissions";
 import { getOwnProjectScope } from "@/lib/projectScope";
+import { withoutScope } from "@/lib/jobScope";
 import { hidePrices } from "@/lib/redact";
 
 export interface HandoverDocument {
@@ -125,7 +126,7 @@ export async function GET(req: Request) {
           inspectorName: enquiry.inspections[0].inspectorName, date: enquiry.inspections[0].actualDate ?? enquiry.inspections[0].scheduledAt, findings: enquiry.inspections[0].findings,
           measurements: enquiry.inspections[0].measurements, siteConditions: enquiry.inspections[0].siteConditions, requirements: enquiry.inspections[0].requirements,
         },
-        bor: enquiry.bors[0] && { borNo: enquiry.bors[0].borNo, notes: enquiry.bors[0].notes, items: enquiry.bors[0].lines.map((l) => ({ category: l.description, itemName: l.itemName, unit: l.unit, qty: num(l.qty), duration: l.notes })) },
+        bor: enquiry.bors[0] && { borNo: enquiry.bors[0].borNo, notes: withoutScope(enquiry.bors[0].notes) || null, items: enquiry.bors[0].lines.map((l) => ({ category: l.description, itemName: l.itemName, unit: l.unit, qty: num(l.qty), duration: l.notes })) },
       },
       site,
       commercial,

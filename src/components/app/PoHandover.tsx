@@ -13,6 +13,7 @@ import { VisitFiles } from "@/components/app/VisitFiles";
 import { dateWaitsFor } from "@/lib/visitDate";
 import { FormDraft } from "@/components/app/FormDraft";
 import { JobCode } from "@/components/app/JobCode";
+import { shortTitle } from "@/lib/jobScope";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 type Step = "submit_po" | "work_order" | "schedule_visit" | "record_visit" | "verify_visit" | "project";
@@ -49,13 +50,13 @@ function initialForm(step: Step, item: any, employees: { id: string; fullName: s
   if (step === "work_order") {
     return {
       clientName: item.companyName || "",
-      projectDetails: item.projectName || item.enquiry?.projectTitle || item.subject || "",
+      projectDetails: item.projectName || item.enquiry?.projectTitle || shortTitle(item.jobScope) || item.subject || "",
       clientPoNumber: item.clientPoNumber || "",
       clientPoUrl: item.clientPoUrl || "",
       poDate: item.clientPoDate ? String(item.clientPoDate).slice(0, 10) : today,
       engineerName: "",
       assignedTo: "",
-      scopeOfWorks: item.scopeIncludes || item.enquiry?.scopeOfWorks || "",
+      scopeOfWorks: item.jobScope || "",
       exclusions: item.scopeExcludes || "",
       siteLocation: item.enquiry?.address || item.enquiry?.location || "",
       paymentTerm: item.paymentTerms || "",
@@ -80,10 +81,12 @@ function initialForm(step: Step, item: any, employees: { id: string; fullName: s
       scopeOfWorks: visit.scopeOfWorks || wo.scopeOfWorks || "", files: visit.files || [],
     };
   }
+  const visited = (wo.siteVisits || []).find((v: any) => v.status === "COMPLETED")?.scopeOfWorks;
   return {
-    name: item.projectName || item.enquiry?.projectTitle || item.subject || `${item.companyName}, ${item.quoteNo}`,
+    name: shortTitle(wo.projectDetails) || item.projectName || item.enquiry?.projectTitle || item.subject || `${item.companyName}, ${item.quoteNo}`,
     jobType: "PROJECT",
     siteLocation: wo.siteLocation || "",
+    scopeOfWorks: visited || wo.scopeOfWorks || item.jobScope || "",
     startDate: wo.commenceDate ? formatDate(wo.commenceDate) : today,
     dueDate: wo.completionDate ? formatDate(wo.completionDate) : "",
     materials: "",
@@ -515,6 +518,8 @@ export function PoHandover({
             {step === "project" && (
               <>
                 <Field label="Project name" required><Input required minLength={2} value={form.name} onChange={set("name")} /></Field>
+                <Field label="Scope of work"><Textarea rows={3} value={form.scopeOfWorks || ""} onChange={set("scopeOfWorks")} /></Field>
+                <p className="-mt-2 text-xs text-stone-600 dark:text-zinc-400">A change here is also saved in the work order.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Type">
                     <Select value={form.jobType} onChange={set("jobType")}>

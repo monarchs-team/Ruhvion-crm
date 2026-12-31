@@ -27,6 +27,8 @@ import { missingForInspection } from "@/lib/enquiryReady";
 import { canVisitSites, crmJobsOf, isVisitingJob } from "@/lib/nameLists";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
 import { borStep } from "@/lib/borState";
+import { estimationTitle, followTitle, inspectionScope, latestScope, quotationScope, readScope, scopeText, shortTitle, withoutScope, withScope } from "@/lib/jobScope";
+import { DEFAULT_QUOTE_TEMPLATES } from "@/lib/quoteTemplates";
 import { answerDate, dateWaitsFor, proposeDate } from "@/lib/visitDate";
 import { deselectOthers, otherHasWork, overallQuotes, refuseSecondPo, reselectOthers, supplierCopyProblem } from "@/lib/jobPo";
 
@@ -316,50 +318,19 @@ async function ensureClientForEnquiry(
   });
 }
 
-const DEFAULT_QUOTE_TEMPLATES: Record<
-  "OVERVIEW" | "FULL_QUOTE" | "DETAILED_QUOTE",
-  {
-    docType: string;
-    title: string;
-    headerNote: string;
-    scopeIncludes: string;
-    scopeExcludes: string;
-    paymentTerms: string;
-    deliveryAssumptions: string;
-    termsConditions: string;
-  }
-> = {
-  OVERVIEW: {
-    docType: "QUOTE_OVERVIEW",
-    title: "Overview Quotation (Default)",
-    headerNote: "Executive commercial summary for proposed scope of works.",
-    scopeIncludes: "Supply, fabrication, and standard installation as per agreed summary scope.",
-    scopeExcludes: "Civil works, municipality permits, and third-party authority approvals unless specified.",
-    paymentTerms: "50% Advance with PO / 50% Upon Completion",
-    deliveryAssumptions: "Standard lead time 2–3 weeks from PO & drawing approval.",
-    termsConditions: "1. Quotation valid for 30 days from issue date.\n2. Prices are in AED excluding VAT unless stated.",
-  },
-  FULL_QUOTE: {
-    docType: "QUOTE_FULL",
-    title: "Full Quote Template (Default)",
-    headerNote: "Complete commercial offer with itemized pricing, inclusions, exclusions, and payment schedule.",
-    scopeIncludes: "1. Engineering & shop drawings submission.\n2. Material procurement, fabrication & surface finish.\n3. Delivery to site, installation & testing.",
-    scopeExcludes: "1. Civil foundation, dewatering & MEP main connections.\n2. Craneage / scaffolding unless itemized.\n3. Municipality or Civil Defense fees.",
-    paymentTerms: "40% Advance with LPO / 40% Against Delivery / 20% Upon Handover",
-    deliveryAssumptions: "Mobilization within 7 working days of LPO & site readiness confirmation.",
-    termsConditions: "1. Validity: 30 days from quotation date.\n2. Any variation in site dimensions or scope will be priced separately.\n3. Site access, power & water to be provided by client.",
-  },
-  DETAILED_QUOTE: {
-    docType: "QUOTE_DETAILED",
-    title: "Detailed Quote Proposal (Default)",
-    headerNote: "Comprehensive multi-section technical & commercial proposal with full specifications, BOQ schedule, assumptions, and terms.",
-    scopeIncludes: "1. Site verification, technical submittals & shop drawings.\n2. Material sourcing with mill/test certificates.\n3. Workshop fabrication, QA/QC inspection & protective coating.\n4. Site delivery, erection, commissioning & handover dossier.",
-    scopeExcludes: "1. Substructure/civil works, excavation & waterproofing.\n2. Main power supply, earthing & third-party lab testing.\n3. Authority NOCs, gate passes & night-work permits.\n4. Delays due to site non-availability.",
-    paymentTerms: "30% Advance on LPO / 30% On Material Readiness / 30% Progressive Installation / 10% Final Handover",
-    deliveryAssumptions: "Engineering: 1 week · Fabrication: 2–4 weeks · Installation: as per site schedule. Uninterrupted site access assumed during normal working hours.",
-    termsConditions: "1. Validity: 30 calendar days.\n2. Force Majeure: Delivery timelines extend proportionally for events beyond contractor control.\n3. Warranty: 12 months workmanship warranty from handover date.\n4. Retention, if applicable, subject to mutual agreement.",
-  },
-};
+/** The newest inspection of an enquiry, for the scope agreed on site. */
+const SCOPE_INSPECTION = { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" as const }, take: 1, select: { id: true, status: true, inspectorName: true, findings: true, clientConfirmedScope: true } };
+
+/** The scope and the project title of a job as they stand now: the latest step that has them wins. */
+async function jobScopeOf(companyId: string, enquiryId: string, from: { estimation?: { notes: string | null; scopeSummary: string | null; borId: string | null } | null } = {}) {
+  const [enquiry, bor] = await Promise.all([
+    prisma.enquiry.findFirst({ where: { id: enquiryId, companyId }, select: { scopeOfWorks: true, projectTitle: true, inspections: SCOPE_INSPECTION } }),
+    prisma.bor.findFirst({ where: { companyId, ...(from.estimation?.borId ? { id: from.estimation.borId } : { enquiryId }) }, orderBy: { updatedAt: "desc" }, select: { notes: true, projectTitle: true } }),
+  ]);
+  const scope = latestScope(readScope(from.estimation?.notes), readScope(bor?.notes), inspectionScope(enquiry?.inspections[0]), enquiry?.scopeOfWorks);
+  const title = [estimationTitle(from.estimation?.scopeSummary), bor?.projectTitle, enquiry?.projectTitle].map((t) => t?.trim()).find(Boolean) || shortTitle(scope);
+  return { scope, title };
+}
 
 function parseQuoteTemplateContent(raw: string | null | undefined, fallback: (typeof DEFAULT_QUOTE_TEMPLATES)["OVERVIEW"]) {
   const visualDefaults = {
@@ -561,8 +532,8 @@ export async function GET(req: Request) {
         listed("estimations", () => prisma.estimation.findMany({
           where: { companyId, ...bf.where },
           include: {
-            enquiry: { select: { inquiryNo: true, inspections: { select: { id: true, status: true, inspectorName: true }, take: 1 } } },
-            bor: { select: { id: true, borNo: true, status: true, revision: true } },
+            enquiry: { select: { inquiryNo: true, scopeOfWorks: true, inspections: SCOPE_INSPECTION } },
+            bor: { select: { id: true, borNo: true, status: true, revision: true, notes: true } },
             lines: true,
             vendorQuotes: { orderBy: { rank: "asc" } },
             quotations: { select: { id: true, quoteNo: true } },
@@ -570,7 +541,7 @@ export async function GET(req: Request) {
           orderBy: { updatedAt: "desc" },
         })),
         listed("boqs", () => prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } })),
-        listed("bors", () => prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, supplierOffers: { orderBy: { createdAt: "asc" } }, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("bors", () => prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, supplierOffers: { orderBy: { createdAt: "asc" } }, enquiry: { select: { inquiryNo: true, scopeOfWorks: true, inspections: SCOPE_INSPECTION } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } })),
         listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } }, workOrders: { where: { status: { not: "CANCELLED" } }, select: { id: true, iwoNo: true }, take: 1 }, projects: { select: { id: true, projectCode: true }, take: 1 }, activities: { where: { stage: "QUOTATION", status: "OPEN" }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
@@ -612,6 +583,7 @@ export async function GET(req: Request) {
         title: rec.title,
         headerNote: parsed.headerNote,
         scopeIncludes: parsed.scopeIncludes,
+        ownScopeText: parsed.scopeIncludes.trim() !== def.scopeIncludes.trim(),
         scopeExcludes: parsed.scopeExcludes,
         paymentTerms: parsed.paymentTerms,
         deliveryAssumptions: parsed.deliveryAssumptions,
@@ -765,6 +737,15 @@ export async function GET(req: Request) {
       historicalSupplierRates[itemKey] = Array.from(bySupplier.values()).sort((a, b) => a.unitRate - b.unitRate);
     }
 
+    // Older records without a scope of their own show the one from the steps before them.
+    const scopedBors = bors.map((b) => ({ ...b, notes: withoutScope(b.notes) || null, scopeOfWorks: latestScope(readScope(b.notes), inspectionScope(b.enquiry?.inspections[0]), b.enquiry?.scopeOfWorks) }));
+    const scopedEstimations = estimations.map((e) => ({
+      ...e,
+      notes: withoutScope(e.notes) || null,
+      bor: e.bor && { ...e.bor, notes: undefined },
+      scopeOfWorks: latestScope(readScope(e.notes), readScope(e.bor?.notes), inspectionScope(e.enquiry.inspections[0]), e.enquiry.scopeOfWorks),
+    }));
+
     return NextResponse.json({
       clients: directory ? priced(clientsWithExposure) : [],
       leads,
@@ -773,9 +754,9 @@ export async function GET(req: Request) {
       activities,
       inspections,
       // An estimation's notes also hold the chosen supplier rates.
-      estimations: showEstimates ? estimations : hidePrices(estimations.map((e) => ({ ...e, notes: null }))),
+      estimations: showEstimates ? scopedEstimations : hidePrices(scopedEstimations.map((e) => ({ ...e, notes: null }))),
       boqs: priced(boqs),
-      bors: priced(bors),
+      bors: priced(scopedBors),
       quotations: priced(quotations),
       itemCatalog: Array.from(itemCatalogMap.values()),
       historicalSupplierRates: showEstimates ? historicalSupplierRates : {},
@@ -968,6 +949,7 @@ async function postHandler(req: Request) {
           pocEmail: lead.pocEmail || lead.senderEmail || matchedClient?.email || null,
           location: lead.location || matchedClient?.location || null,
           address: matchedClient?.address || null,
+          projectTitle: shortTitle(lead.scopeOfWorks) || shortTitle(lead.subject) || null,
           scopeOfWorks: lead.scopeOfWorks?.trim() || lead.subject?.trim() || "TBD — clarify scope with client",
           attachmentNames: includeAttachments ? files.attachmentNames : null,
           leadAttachments: includeAttachments ? files.attachmentDocs : null,
@@ -1123,7 +1105,7 @@ async function postHandler(req: Request) {
           clientType: resolvedClientType,
           clientId: resolvedClientId,
           companyName: data.companyName,
-          projectTitle: data.projectTitle || null,
+          projectTitle: data.projectTitle?.trim() || shortTitle(data.scopeOfWorks) || null,
           pocName: data.pocName,
           pocMobile: data.pocMobile,
           pocEmail: data.pocEmail || matchedClient?.email || null,
@@ -1381,7 +1363,7 @@ async function postHandler(req: Request) {
           ...(data.snapshotSitePerson !== undefined ? { sitePersonName: data.snapshotSitePerson.trim() || null } : {}),
           ...(data.snapshotSiteContact !== undefined ? { siteContactNo: data.snapshotSiteContact.trim() || null } : {}),
           ...(data.snapshotLocation !== undefined ? { address: data.snapshotLocation.trim() || null } : {}),
-          ...(data.snapshotScope !== undefined && data.snapshotScope.trim() ? { scopeOfWorks: data.snapshotScope.trim() } : {}),
+          ...(data.snapshotScope !== undefined && data.snapshotScope.trim() ? { scopeOfWorks: data.snapshotScope.trim(), projectTitle: followTitle(enq.projectTitle, enq.scopeOfWorks, data.snapshotScope) || null } : {}),
         },
       });
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "SiteInspection", insp.id, `Scheduled site inspection for ${enq.inquiryNo}`);
@@ -1396,6 +1378,7 @@ async function postHandler(req: Request) {
         inspectionId: z.string().optional(),
         companyName: z.string().min(1),
         projectTitle: z.string().optional(),
+        scopeOfWorks: z.string().max(10000).optional(),
         notes: z.string().optional(),
         lines: z.array(z.object({
           itemName: z.string().min(1),
@@ -1424,11 +1407,11 @@ async function postHandler(req: Request) {
           enquiryId: data.enquiryId || null,
           inspectionId: data.inspectionId || null,
           companyName: data.companyName.trim(),
-          projectTitle: data.projectTitle?.trim() || null,
+          projectTitle: data.projectTitle?.trim() || shortTitle(data.scopeOfWorks) || null,
           totalAmount,
           revision: 1,
           status: data.lines.length ? "READY" : "DRAFT",
-          notes: data.notes?.trim() || null,
+          notes: withScope(data.notes, data.scopeOfWorks),
           lines: {
             create: data.lines.map((l) => ({
               itemName: l.itemName.trim(),
@@ -1457,6 +1440,7 @@ async function postHandler(req: Request) {
         projectDurationUnit: z.enum(["DAYS", "MONTHS"]).default("DAYS"),
         currency: z.string().min(2).max(10).default(ctx.currency || "AED"),
         scopeSummary: z.string().optional(),
+        scopeOfWorks: z.string().max(10000).optional(),
         assumptions: z.string().optional(),
         purchaseTotal: z.coerce.number().min(0).default(0),
         labourTotal: z.coerce.number().min(0).default(0),
@@ -1554,7 +1538,7 @@ async function postHandler(req: Request) {
           proposedQuoteValue,
           negotiableBuffer,
           status: data.status || "COMPLETED",
-          notes: data.notes || null,
+          notes: withScope(data.notes, data.scopeOfWorks),
           ...(data.lines?.length
             ? {
                 lines: {
@@ -2337,6 +2321,7 @@ async function patchHandler(req: Request) {
         }
       }
       if (nextStatus === "QUOTED" && existing.quotations.length === 0) {
+        const job = await jobScopeOf(ctx.companyId, existing.id, { estimation: approvedEst });
         const subtotal = num(approvedEst!.proposedQuoteValue || approvedEst!.grandTotal);
         const taxRate = ctx.defaultTaxRate;
         const taxAmount = round2((subtotal * taxRate) / 100);
@@ -2347,7 +2332,8 @@ async function patchHandler(req: Request) {
             branchId: existing.branchId,
             quoteNo,
             companyName: existing.companyName,
-            subject: existing.projectTitle || existing.scopeOfWorks.slice(0, 80),
+            subject: job.title || existing.companyName,
+            projectName: job.title || null,
             enquiryId: existing.id,
             estimationId: approvedEst!.id,
             subtotal,
@@ -2356,7 +2342,7 @@ async function patchHandler(req: Request) {
             grandTotal: round2(subtotal + taxAmount),
             approvalStatus: "DRAFT",
             clientStage: "OPEN",
-            scopeIncludes: existing.scopeOfWorks,
+            scopeIncludes: job.scope || null,
           },
         });
       }
@@ -2492,6 +2478,8 @@ async function patchHandler(req: Request) {
           reportEmailSubject: existing.reportEmailSubject || `${existing.enquiry?.inquiryNo || "Enquiry"} — Site Inspection Report`,
           reportSentAt: existing.reportSentAt || new Date(),
           clientConfirmedScope: confirmedScope,
+          // The report comes next and starts with what was agreed here.
+          findings: confirmedScope,
           clientConfirmMethod: body.clientConfirmMethod ? String(body.clientConfirmMethod) : "Email",
           clientConfirmNotes: body.clientConfirmNotes ? String(body.clientConfirmNotes) : null,
           clientConfirmedAt: new Date(),
@@ -2594,19 +2582,23 @@ async function patchHandler(req: Request) {
           where: { companyId: ctx.companyId, OR: [{ inspectionId: existing.id }, { enquiryId: existing.enquiryId }] },
           include: { lines: true },
         });
+        const parentEnq = await prisma.enquiry.findUnique({ where: { id: existing.enquiryId } });
+        const siteScope = latestScope(inspectionScope(updatedInsp), parentEnq?.scopeOfWorks);
         if (existingBor) {
+          // A scope that was changed in the BOR stays. Otherwise the new report's scope goes in.
+          const oldScope = readScope(existingBor.notes);
+          const isUntouched = !oldScope || oldScope === scopeText(existing.findings) || oldScope === scopeText(parentEnq?.scopeOfWorks);
           autoBor = await prisma.bor.update({
             where: { id: existingBor.id },
             data: {
-              projectTitle: updatedInsp.enquiryId ? existingBor.projectTitle : existingBor.projectTitle,
-              notes: updatedInsp.findings || existingBor.notes,
+              projectTitle: isUntouched ? followTitle(existingBor.projectTitle, oldScope, siteScope) || null : existingBor.projectTitle,
+              notes: withScope(existingBor.notes, isUntouched ? siteScope : oldScope),
               revision: existingBor.revision + 1,
               status: existingBor.status === "FINALIZED" ? "REVISED" : existingBor.status,
             },
             include: { lines: true },
           });
         } else {
-          const parentEnq = await prisma.enquiry.findUnique({ where: { id: existing.enquiryId } });
           if (parentEnq) {
             const borNo = await nextDocNumber(ctx.companyId, "BOR", "BOR-");
             autoBor = await prisma.bor.create({
@@ -2617,8 +2609,8 @@ async function patchHandler(req: Request) {
                 enquiryId: parentEnq.id,
                 inspectionId: existing.id,
                 companyName: parentEnq.companyName,
-                projectTitle: parentEnq.scopeOfWorks,
-                notes: updatedInsp.findings || null,
+                projectTitle: followTitle(parentEnq.projectTitle, parentEnq.scopeOfWorks, siteScope) || null,
+                notes: withScope(null, siteScope),
                 status: "DRAFT",
                 lines: {
                   create: [
@@ -2682,6 +2674,7 @@ async function patchHandler(req: Request) {
               version: autoEst.version + 1,
               borId: existing.id,
               scopeSummary: existing.projectTitle || autoEst.scopeSummary,
+              notes: withScope(autoEst.notes, readScope(existing.notes) || readScope(autoEst.notes)),
               purchaseTotal,
               grandTotal: purchaseTotal,
               estimatedProfit,
@@ -2719,6 +2712,7 @@ async function patchHandler(req: Request) {
               companyName: existing.companyName,
               currency: ctx.currency || "AED",
               scopeSummary: existing.projectTitle || null,
+              notes: withScope(null, readScope(existing.notes)),
               purchaseTotal,
               grandTotal: purchaseTotal,
               estimatedProfit,
@@ -2774,7 +2768,7 @@ async function patchHandler(req: Request) {
         where: { id: existing.id },
         data: {
           projectTitle: body.projectTitle !== undefined ? String(body.projectTitle || "") || null : existing.projectTitle,
-          notes: body.notes !== undefined ? String(body.notes || "") || null : existing.notes,
+          notes: withScope(body.notes !== undefined ? String(body.notes || "") : existing.notes, body.scopeOfWorks !== undefined ? String(body.scopeOfWorks || "") : readScope(existing.notes)),
           totalAmount,
           ...(incomingLines?.length ? { status: "READY" } : {}),
           ...(incomingLines
@@ -2856,6 +2850,9 @@ async function patchHandler(req: Request) {
           });
           const tpl = parseQuoteTemplateContent(tplRec?.content, DEFAULT_QUOTE_TEMPLATES.OVERVIEW);
 
+          const job = await jobScopeOf(ctx.companyId, updated.enquiryId, { estimation: updated });
+          const scopeIncludes = quotationScope(job.scope, tpl.scopeIncludes, tpl.scopeIncludes.trim() !== DEFAULT_QUOTE_TEMPLATES.OVERVIEW.scopeIncludes.trim());
+
           // Parse per-item vendor selections saved from Estimation Modal
           let selections: Record<string, { vendorName?: string; unitRate?: number }> = {};
           const selMatch = String(updated.notes || "").match(/<!--EST_SELECTIONS:([\s\S]*?)-->/);
@@ -2922,10 +2919,10 @@ async function patchHandler(req: Request) {
               enquiryId: updated.enquiryId,
               estimationId: updated.id,
               companyName: updated.companyName,
-              subject: `${updated.scopeSummary || updated.companyName} — Overall Quotation`,
-              projectName: updated.scopeSummary || null,
+              subject: `${job.title || updated.companyName} — Overall Quotation`,
+              projectName: job.title || null,
               formatType: "OVERVIEW",
-              scopeIncludes: tpl.scopeIncludes,
+              scopeIncludes,
               scopeExcludes: tpl.scopeExcludes,
               paymentTerms: tpl.paymentTerms,
               deliveryAssumptions: tpl.deliveryAssumptions,
@@ -2958,10 +2955,10 @@ async function patchHandler(req: Request) {
                 enquiryId: updated.enquiryId,
                 estimationId: updated.id,
                 companyName: updated.companyName,
-                subject: `${updated.scopeSummary || updated.companyName} — ${vName}`,
-                projectName: updated.scopeSummary || null,
+                subject: `${job.title || updated.companyName} — ${vName}`,
+                projectName: job.title || null,
                 formatType: "OVERVIEW",
-                scopeIncludes: tpl.scopeIncludes,
+                scopeIncludes,
                 scopeExcludes: tpl.scopeExcludes,
                 paymentTerms: tpl.paymentTerms,
                 deliveryAssumptions: tpl.deliveryAssumptions,
@@ -3073,7 +3070,7 @@ async function patchHandler(req: Request) {
           commercialFloor,
           proposedQuoteValue,
           negotiableBuffer,
-          notes: body.notes !== undefined ? String(body.notes) : undefined,
+          notes: withScope(body.notes !== undefined ? String(body.notes || "") : existing.notes, body.scopeOfWorks !== undefined ? String(body.scopeOfWorks || "") : readScope(existing.notes)),
           ...(incomingLines && incomingLines.length > 0
             ? {
                 lines: {
@@ -3216,6 +3213,7 @@ async function patchHandler(req: Request) {
       if (nextStatus === "APPROVED") {
         const existingQuote = await prisma.quotation.findFirst({ where: { estimationId: existing.id, companyId: ctx.companyId } });
         if (!existingQuote) {
+          const job = await jobScopeOf(ctx.companyId, existing.enquiryId, { estimation: existing });
           const subtotal = num(existing.proposedQuoteValue || existing.grandTotal);
           const taxRate = ctx.defaultTaxRate;
           const taxAmount = round2((subtotal * taxRate) / 100);
@@ -3226,7 +3224,8 @@ async function patchHandler(req: Request) {
               branchId: existing.branchId,
               quoteNo,
               companyName: existing.companyName,
-              subject: existing.scopeSummary || `${existing.companyName} — Offer`,
+              subject: job.title || `${existing.companyName} — Offer`,
+              projectName: job.title || null,
               enquiryId: existing.enquiryId,
               estimationId: existing.id,
               subtotal,
@@ -3235,7 +3234,7 @@ async function patchHandler(req: Request) {
               grandTotal: round2(subtotal + taxAmount),
               approvalStatus: "PENDING",
               clientStage: "OPEN",
-              scopeIncludes: existing.scopeSummary || null,
+              scopeIncludes: job.scope || null,
             },
           });
         }
