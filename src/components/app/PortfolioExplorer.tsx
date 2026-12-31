@@ -201,7 +201,7 @@ export function JobPopup({ companySlug }: { companySlug: string }) {
   useEffect(() => () => closeJob(), [pathname]);
 
   return (
-    <Modal open={isOpen} onClose={closeJob} title={detail?.companyName ?? job?.name ?? "Portfolio"} maxWidth="max-w-5xl" zIndexClass="z-[90]">
+    <Modal open={isOpen} onClose={closeJob} title={detail?.companyName ?? job?.name ?? "Portfolio"} maxWidth="max-w-5xl" layer={90}>
       <div ref={popupRef} tabIndex={-1} className="focus:outline-none">
         {error ? <p role="alert" className="rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p> : detail ? <DealView key={detail.id} deal={detail} /> : <Skeleton className="h-96" />}
       </div>

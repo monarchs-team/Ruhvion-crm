@@ -11,7 +11,7 @@ export function ReasonDialog({ id, title, label, hint, confirmLabel, onClose, on
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   return (
-    <Modal open onClose={onClose} title={title} maxWidth="max-w-lg" zIndexClass="z-[70]">
+    <Modal open onClose={onClose} title={title} maxWidth="max-w-lg" layer={70}>
       <form
         className="space-y-3"
         onSubmit={async (e) => {

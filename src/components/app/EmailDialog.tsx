@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Send } from "lucide-react";
@@ -54,8 +53,7 @@ export function EmailDialog({ type, id, onClose, onSent, extra }: { type: EmailT
   }
 
   const blocked = draft && (draft.problem ?? (draft.from ? null : "The company's email is not set up yet."));
-  // Inside a table or another dialog this window would be cut off, so it hangs on the page itself.
-  return createPortal(
+  return (
     <Modal open onClose={busy ? () => {} : onClose} title={draft ? `${TITLES[type]} ${draft.reference}` : TITLES[type]}>
       {!draft && !error && <TableRecordsSkeleton rows={4} columns={1} />}
       {draft && (
@@ -87,7 +85,6 @@ export function EmailDialog({ type, id, onClose, onSent, extra }: { type: EmailT
         </form>
       )}
       {!draft && error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
-    </Modal>,
-    document.body,
+    </Modal>
   );
 }

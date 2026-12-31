@@ -31,7 +31,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useInbox } from "@/lib/useInbox";
 import { AlertRow } from "@/components/app/AlertRow";
-import { Button, Field, Input, Modal } from "@/components/ui/primitives";
+import { Button, DropMenu, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
 import { DraftKeptNote } from "@/components/app/FormDraft";
 import { JobPopup, PortfolioExplorer } from "@/components/app/PortfolioExplorer";
@@ -48,6 +48,8 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   const pathname = usePathname();
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const profileBox = useRef<HTMLDivElement>(null);
+  const notifBox = useRef<HTMLDivElement>(null);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -207,7 +209,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
 
             {/* Right Controls */}
             <div className="flex shrink-0 items-center gap-2">
-              <div className="relative">
+              <div ref={notifBox} className="relative">
                 <button
                   type="button"
                   onClick={() => {
@@ -226,7 +228,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                   )}
                 </button>
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+                  <DropMenu button={notifBox} onClose={() => setNotifOpen(false)} className="w-80">
                     {unread.length === 0 ? (
                       <p className="p-4 text-sm text-stone-600 dark:text-zinc-400">{inbox ? "No new alerts." : "Loading alerts..."}</p>
                     ) : (
@@ -250,7 +252,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                     >
                       See all alerts <ArrowUpRight className="h-3 w-3" />
                     </Link>
-                  </div>
+                  </DropMenu>
                 )}
               </div>
 
@@ -285,7 +287,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               </div>
 
               {/* User Profile Pill */}
-              <div className="relative">
+              <div ref={profileBox} className="relative">
                 <button
                   type="button"
                   onClick={() => {
@@ -308,7 +310,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                   <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
                 </button>
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-stone-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/95">
+                  <DropMenu button={profileBox} onClose={() => setProfileOpen(false)} className="w-56 p-1.5">
                     <div className="border-b border-stone-100 px-3 py-2 dark:border-zinc-800">
                       <p className="truncate text-xs font-bold text-slate-900 dark:text-stone-100">{user.fullName}</p>
                       <p className="truncate text-[11px] text-stone-500 dark:text-zinc-400">{user.email}</p>
@@ -341,7 +343,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                     >
                       <LogOut className="h-3.5 w-3.5" /> Sign Out
                     </button>
-                  </div>
+                  </DropMenu>
                 )}
               </div>
             </div>

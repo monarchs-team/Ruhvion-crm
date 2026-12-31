@@ -1,7 +1,7 @@
 "use client";
 
 import { sellingRates } from "@/lib/quotePricing";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRightCircle, Check, CheckCircle2, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Link2, Lock, Mail, MapPin, MessageSquare, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Trash2, Upload, User, X, XCircle } from "lucide-react";
@@ -14,7 +14,7 @@ import type { NameListJob } from "@/lib/nameLists";
 import { useJobCodes } from "@/lib/useJobCodes";
 import { ApiError, useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, ConfirmDialog, DropMenu, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
 import { estimationTitle, followTitle, inspectionScope, latestScope, quotationScope, readScope, shortTitle, withoutScope } from "@/lib/jobScope";
@@ -215,24 +215,7 @@ export default function CrmPage() {
   const [preEstId, setPreEstId] = useState<string | null>(null);
   const [estVendorTab, setEstVendorTab] = useState<"BEST" | "NEW" | "OLD" | "ALL">("BEST");
   const [estMenuId, setEstMenuId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!estMenuId) return;
-    const onDown = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (target?.closest("[data-est-menu]")) return;
-      setEstMenuId(null);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setEstMenuId(null);
-    };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [estMenuId]);
+  const estMenuBox = useRef<HTMLDivElement>(null);
   const [verifyEstPreview, setVerifyEstPreview] = useState<any>(null);
   const [estSelectedQuotes, setEstSelectedQuotes] = useState<Record<number, { vendorName: string; source: string; unitRate: number; predictedTotal: number }>>({});
   const [smartPaste, setSmartPaste] = useState<{ vendorIdx: number; text: string } | null>(null);
@@ -2659,7 +2642,7 @@ export default function CrmPage() {
                         {preEstDone && canCreate && e.status === "APPROVED" && !(e.quotations && e.quotations.length > 0) && (
                           <Button size="sm" onClick={() => setVerifyEstPreview(e)}><ArrowRightCircle className="h-3 w-3" /> Convert</Button>
                         )}
-                        <div className="relative inline-flex" data-est-menu>
+                        <div className="relative inline-flex" ref={estMenuId === e.id ? estMenuBox : undefined}>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -2669,7 +2652,7 @@ export default function CrmPage() {
                           ⋯
                         </Button>
                         {estMenuId === e.id && (
-                          <div className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg text-left text-[11px] space-y-0.5">
+                          <DropMenu button={estMenuBox} onClose={() => setEstMenuId(null)} className="w-44 space-y-0.5 p-1.5 text-left text-[11px]">
                             {preEstDone && canEdit && (
                               <button type="button" onClick={() => { setEstMenuId(null); setRenumberEst({ id: e.id, estNo: e.estNo }); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
                                 <Hash className="h-3.5 w-3.5" /> Change EST No
@@ -2708,7 +2691,7 @@ export default function CrmPage() {
                                 <Trash2 className="h-3.5 w-3.5" /> Delete
                               </button>
                             )}
-                          </div>
+                          </DropMenu>
                         )}
                         </div>
                       </div>
@@ -5402,7 +5385,7 @@ export default function CrmPage() {
         onClose={() => setSupplierQuoteModal(null)}
         title={supplierQuoteModal?.slotIdx !== null && supplierQuoteModal?.slotIdx !== undefined ? "Edit Supplier Quote" : "Add Supplier Quote"}
         maxWidth="max-w-3xl"
-        zIndexClass="z-[65]"
+        layer={65}
       >
         {supplierQuoteModal && (() => {
           const est = (data.estimations || []).find((x: any) => x.id === supplierQuoteModal.estId);
@@ -5707,7 +5690,7 @@ export default function CrmPage() {
       </Modal>
 
       {/* ADD NEW VENDOR MODAL (FROM ESTIMATION) */}
-      <Modal open={Boolean(vendorModal)} onClose={() => setVendorModal(null)} title="Add New Supplier" maxWidth="max-w-xl" zIndexClass="z-[70]">
+      <Modal open={Boolean(vendorModal)} onClose={() => setVendorModal(null)} title="Add New Supplier" maxWidth="max-w-xl" layer={70}>
         <form
           className="space-y-3 text-xs"
           onSubmit={async (e) => {
@@ -5770,7 +5753,7 @@ export default function CrmPage() {
       </Modal>
 
       {/* ADD NEW INSPECTOR MODAL */}
-      <Modal open={inspectorModal} onClose={() => setInspectorModal(false)} title="Add New Inspector" zIndexClass="z-[70]">
+      <Modal open={inspectorModal} onClose={() => setInspectorModal(false)} title="Add New Inspector" layer={70}>
         <form
           className="space-y-3"
           onSubmit={async (e) => {
@@ -7741,7 +7724,7 @@ export default function CrmPage() {
       </Modal>
 
       {/* BRANCH ADMIN APPROVAL REASON */}
-      <Modal open={Boolean(reasonRequest)} onClose={() => reasonRequest?.resolve(null)} title="Reason for approval" zIndexClass="z-[70]">
+      <Modal open={Boolean(reasonRequest)} onClose={() => reasonRequest?.resolve(null)} title="Reason for approval" layer={70}>
         {reasonRequest && (
           <form
             className="space-y-3"
@@ -7763,7 +7746,7 @@ export default function CrmPage() {
       </Modal>
 
       {/* CLIENT FOLLOW-UP CLOSING NOTE */}
-      <Modal open={Boolean(noteRequest)} onClose={() => noteRequest?.resolve(null)} title={noteRequest?.title || ""} zIndexClass="z-[80]">
+      <Modal open={Boolean(noteRequest)} onClose={() => noteRequest?.resolve(null)} title={noteRequest?.title || ""} layer={80}>
         {noteRequest && (
           <form
             className="space-y-3"
@@ -8353,7 +8336,7 @@ export default function CrmPage() {
         onClose={() => { setQuoteTemplatesOpen(false); setEditingTemplate(null); }}
         title="Edit Quotation Template (A4 Branding & Defaults)"
         maxWidth="max-w-4xl"
-        zIndexClass="z-[70]"
+        layer={70}
       >
         <div className="space-y-4 text-xs">
           {editingTemplate && (
@@ -8606,7 +8589,7 @@ export default function CrmPage() {
         onClose={() => setPreviewDoc(null)}
         title={`Document Preview — ${previewDoc?.name || ""}`}
         maxWidth="max-w-4xl"
-        zIndexClass="z-[80]"
+        layer={80}
       >
         {previewDoc && (() => {
           const lower = previewDoc.name.toLowerCase();

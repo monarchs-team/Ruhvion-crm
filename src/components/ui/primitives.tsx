@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn, statusTone } from "@/lib/utils";
 
@@ -173,7 +174,10 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
 /** Closes the window around a form. Null outside a window. */
 export const ModalCloseContext = React.createContext<(() => void) | null>(null);
 
-const openModals: object[] = [];
+/** The windows that are open now, oldest first, with their layer. */
+const openModals: { layer: number }[] = [];
+/** The layer of the window around, so that a window inside it lies above it. */
+const LayerContext = React.createContext(0);
 
 export function Modal({
   open,
@@ -181,21 +185,26 @@ export function Modal({
   title,
   children,
   maxWidth = "max-w-2xl",
-  zIndexClass = "z-50",
+  layer = 50,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
   maxWidth?: string;
-  zIndexClass?: string;
+  /** The lowest layer. A window that opens later always lies above the ones already open. */
+  layer?: number;
 }) {
   const close = React.useRef(onClose);
   close.current = onClose;
+  const outer = React.useContext(LayerContext);
+  const own = React.useRef(0);
+  if (!open) own.current = 0;
+  else if (!own.current) own.current = Math.max(layer, outer + 1, (openModals.at(-1)?.layer ?? 0) + 1);
   // Escape closes only the window on top, so a form below it stays open.
   React.useEffect(() => {
     if (!open) return;
-    const self = {};
+    const self = { layer: own.current };
     openModals.push(self);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && openModals.at(-1) === self) close.current();
@@ -209,10 +218,12 @@ export function Modal({
 
   const body = React.useRef<HTMLDivElement>(null);
 
-  if (!open) return null;
-  return (
+  if (!open || typeof document === "undefined") return null;
+  // It hangs on the page itself: inside a card, a table or the menu bar it would be cut off or covered.
+  return createPortal(
     <div
-      className={`fixed inset-0 ${zIndexClass} !m-0 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm`}
+      style={{ zIndex: own.current }}
+      className={`fixed inset-0 !m-0 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm`}
       // A click beside a window with a form in it is mostly a slip, so only its buttons close it.
       onClick={() => { if (!body.current?.querySelector("form, [data-draft-scope]")) onClose(); }}
     >
@@ -234,9 +245,83 @@ export function Modal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div ref={body} className="flex-1 overflow-y-auto overflow-x-hidden p-5 sm:p-6"><ModalCloseContext.Provider value={onClose}>{children}</ModalCloseContext.Provider></div>
+        <div ref={body} className="flex-1 overflow-y-auto overflow-x-hidden p-5 sm:p-6"><LayerContext.Provider value={own.current}><ModalCloseContext.Provider value={onClose}>{children}</ModalCloseContext.Provider></LayerContext.Provider></div>
       </div>
-    </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** A menu under a button. It hangs on the page itself, so no card, table or bar can cover or cut it off. */
+export function DropMenu({
+  button,
+  onClose,
+  className,
+  children,
+}: {
+  /** The box around the button that opens it. */
+  button: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const box = React.useRef<HTMLDivElement>(null);
+  const close = React.useRef(onClose);
+  close.current = onClose;
+  const outer = React.useContext(LayerContext);
+
+  React.useLayoutEffect(() => {
+    const place = () => {
+      const at = button.current?.getBoundingClientRect();
+      const menu = box.current;
+      if (!at || !menu) return;
+      const { offsetWidth: w, offsetHeight: h } = menu;
+      const { clientWidth, clientHeight } = document.documentElement;
+      const below = at.bottom + 8;
+      const top = below + h <= clientHeight - 8 ? below : at.top - 8 - h;
+      menu.style.left = `${Math.max(8, Math.min(at.right - w, clientWidth - w - 8))}px`;
+      menu.style.top = `${Math.max(8, Math.min(top, clientHeight - h - 8))}px`;
+    };
+    place();
+    const size = new ResizeObserver(place);
+    if (box.current) size.observe(box.current);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      size.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [button]);
+
+  React.useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!box.current?.contains(target) && !button.current?.contains(target)) close.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close.current();
+    };
+    document.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [button]);
+
+  return createPortal(
+    <div
+      ref={box}
+      style={{ zIndex: Math.max(40, outer + 1) }}
+      className={cn(
+        "no-print fixed left-0 top-0 max-h-[calc(100vh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-stone-200/90 bg-white shadow-xl dark:border-zinc-800 dark:bg-zinc-900",
+        className,
+      )}
+    >
+      {children}
+    </div>,
+    document.body,
   );
 }
 

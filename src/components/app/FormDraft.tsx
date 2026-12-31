@@ -207,7 +207,7 @@ export function DraftKeptNote() {
   }, [shown]);
   if (!shown) return null;
   return (
-    <p role="status" className="no-print fixed bottom-20 left-1/2 z-[90] w-max max-w-[90vw] -translate-x-1/2 rounded-full bg-[#181b1a] px-4 py-2 text-xs font-semibold text-white shadow-lg dark:bg-white dark:text-zinc-900">
+    <p role="status" className="no-print fixed bottom-20 left-1/2 z-[200] w-max max-w-[90vw] -translate-x-1/2 rounded-full bg-[#181b1a] px-4 py-2 text-xs font-semibold text-white shadow-lg dark:bg-white dark:text-zinc-900">
       Kept as a draft. Open the same form to go on.
     </p>
   );
