@@ -11,19 +11,24 @@ import { useHashView } from "@/lib/useHashView";
 import { canApproveQuotation } from "@/lib/permissions";
 import { hasOpenClarification, leadStep, missingForInspection } from "@/lib/enquiryReady";
 import type { NameListJob } from "@/lib/nameLists";
+import { useJobCodes } from "@/lib/useJobCodes";
 import { ApiError, useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 import { withoutSecrets } from "@/lib/drafts";
 import { LeadToEnquiry } from "@/components/app/LeadToEnquiry";
 import type { LeadFile } from "@/lib/leadFiles";
+import { ReasonDialog } from "@/components/app/ReasonDialog";
+import { VisitDate } from "@/components/app/VisitDate";
+import { dateWaitsFor } from "@/lib/visitDate";
 import { EnquiryDetails } from "@/components/app/EnquiryDetails";
 import { DecimalsBox, QtyInput, useDecimalQty } from "@/components/app/QtyInput";
 import { borFormLine, borStep, durationOf, emptyBorLine, writeDuration } from "@/lib/borState";
-import { hasClientPo, isPoReceived, jobKey } from "@/lib/clientPo";
+import { hasClientPo, isOverallQuote, isPoReceived, isSupplierCopy, jobKey } from "@/lib/clientPo";
 
 type TabId = "leads" | "enquiries" | "inspections" | "report_creation" | "bor" | "estimations" | "quotations" | "purchase_orders" | "activities";
 
@@ -115,6 +120,7 @@ export default function CrmPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
   const router = useRouter();
   const { apiFetch: sendRequest } = useTenantApi(companySlug);
+  const { codes: jobCodes } = useJobCodes(companySlug);
   const [noteRequest, setNoteRequest] = useState<{ title: string; message: string; action: string; text: string; resolve: (note: string | null) => void } | null>(null);
 
   const askForNote = useCallback(async (title: string, message: string, action: string) => {
@@ -179,6 +185,7 @@ export default function CrmPage() {
   const [quoteAgingFilter, setQuoteAgingFilter] = useState<number>(0);
   const [inspFilter, setInspFilter] = useState<"all" | "today" | "pending">("all");
   const [emailModalQuote, setEmailModalQuote] = useState<any>(null);
+  const [offSent, setOffSent] = useState<any>(null);
   const [inspectorModal, setInspectorModal] = useState(false);
   const [inspectorForm, setInspectorForm] = useState({ fullName: "", designation: "Inspector", phone: "", email: "" });
   const [vendorModal, setVendorModal] = useState<{ slotIdx: number | null; estId?: string } | null>(null);
@@ -996,7 +1003,7 @@ export default function CrmPage() {
     return { entity: "po_verify", id: qt.id, decision, clientPoNumber: qt.clientPoNumber || "", clientPoDate: qt.clientPoDate ? String(qt.clientPoDate).slice(0, 10) : "", clientPoUrl: qt.clientPoUrl || "" };
   }
 
-  /** Steps a Branch Admin takes in place of the Manager or GM. */
+  /** Approvals, which need a written reason from some roles. */
   function isApproval(payload: Record<string, any>) {
     if (payload.entity === "estimation_approve" || payload.entity === "inspection_confirm_scope") return true;
     if (payload.entity === "po_verify") return payload.decision === "APPROVE";
@@ -1115,7 +1122,7 @@ export default function CrmPage() {
       </Button>
     ) : (
       <Button size="sm" variant="secondary" disabled={busy} title={`New follow-up on ${on.label}`} aria-label={`New follow-up on ${on.label}`} onClick={() => followUp(on)}>
-        <Phone className="h-3 w-3" />
+        <Phone className="h-3 w-3" />{on.stage === "QUOTATION" && " Follow-up"}
       </Button>
     );
   }
@@ -1125,11 +1132,32 @@ export default function CrmPage() {
   /** The job follows the PO on another quotation, so this one no longer waits for a PO. */
   const notSelected = (qt: any) =>
     qt.poStatus === "NOT_SELECTED" ||
-    (!hasClientPo(qt) && !isPoReceived(qt) && (data.quotations || []).some((x: any) => x.id !== qt.id && jobKey(x) === jobKey(qt) && (hasClientPo(x) || isPoReceived(x))));
+    (!hasClientPo(qt) && !isPoReceived(qt) && (data.quotations || []).some((x: any) => x.id !== qt.id && jobKey(x) === jobKey(qt) && (hasClientPo(x) || isPoReceived(x)) && !isSupplierCopy(x, [qt])));
+
+  /** A supplier's part of the overall quotation: printed for the supplier, never sent to the client. */
+  const supplierCopy = (qt: any) => isSupplierCopy(qt, data.quotations || []);
+
+  /** Quotations that wait for the client's PO or have it. An older PO on a supplier's copy shows until the overall one has it. */
+  const inPoStage = (qt: any) =>
+    (qt.clientStage === "SENT" || ["AWAITING_PO", "TO_VERIFY", "RECEIVED", "REVISED"].includes(qt.poStatus)) &&
+    (!supplierCopy(qt) || ((hasClientPo(qt) || isPoReceived(qt)) && !(data.quotations || []).some((x: any) => (hasClientPo(x) || isPoReceived(x)) && isSupplierCopy(qt, [x]))));
+
+  /** What comes after the client's PO: the work order, or what it still waits for. */
+  function workOrderStep(qt: any) {
+    const note = (text: string) => <span className="whitespace-nowrap text-[11px] font-medium text-slate-500">{text}</span>;
+    if (qt.poStatus === "TO_VERIFY") return canVerifyPo ? null : note("Waiting for the Manager to verify the PO");
+    if (!isPoReceived(qt)) return null;
+    if (qt.projects?.length) return note(`Project ${qt.projects[0].projectCode}`);
+    if (qt.workOrders?.length) return note(`Work order ${qt.workOrders[0].iwoNo}`);
+    if (!qt.clientPoNumber) return note("Submit the client's PO first");
+    if (!canStartWorkOrder) return note("PO received, waiting for the work order");
+    const rival = (data.quotations || []).some((x: any) => x.id !== qt.id && jobKey(x) === jobKey(qt) && isPoReceived(x) && !isSupplierCopy(x, [qt]));
+    return <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> {rival ? "Choose the real PO" : "Start work order"}</Button>;
+  }
 
   /** From the day a quotation is sent until the client's PO is in. Quotations made from one estimation share a follow-up. */
   function quotationFollowUp(qt: any) {
-    if (qt.clientStage !== "SENT" || hasClientPo(qt) || notSelected(qt)) return null;
+    if (qt.clientStage !== "SENT" || hasClientPo(qt) || notSelected(qt) || supplierCopy(qt)) return null;
     const shared = qt.estimationId ? (data.quotations || []).filter((x: any) => x.estimationId === qt.estimationId) : [qt];
     return followUpIcon({ stage: "QUOTATION", id: qt.id, label: `${qt.quoteNo} (${qt.companyName})`, openFollowUp: shared.map((x: any) => openFollowUpOf(x, "QUOTATION")).find(Boolean) });
   }
@@ -1175,6 +1203,17 @@ export default function CrmPage() {
       </>
     );
   }
+
+  /** The inspector accepts the date or asks for another one, and the office answers in the same way. */
+  const inspectionDate = (i: any) => (
+    <VisitDate
+      id={i.id}
+      visit={i}
+      person={i.inspectorName}
+      side={role === "SITE_INSPECTOR" || i.inspectorUserId === userId ? "VISITOR" : canApprove ? "OFFICE" : null}
+      onAnswer={(answer) => patch({ entity: "inspection_date", id: i.id, ...answer }, answer.accept ? "The date is agreed" : "The other date was sent")}
+    />
+  );
 
   const enquiryOf = (insp: any) => (data.enquiries || []).find((e: any) => e.id === insp.enquiryId) || insp.enquiry;
 
@@ -1271,9 +1310,11 @@ export default function CrmPage() {
   if (!data) return <PageRecordsSkeleton pipelineSteps={7} kpiCount={4} tabsCount={8} rows={8} columns={7} />;
 
   const q = search.toLowerCase();
-  const enquiries = data.enquiries.filter((e: any) => !q || e.companyName.toLowerCase().includes(q) || e.inquiryNo.toLowerCase().includes(q));
+  /** True when the search text is part of the job number of this record. */
+  const inJobCode = (id: string) => (jobCodes[id] || "").toLowerCase().includes(q.replace(/^#/, ""));
+  const enquiries = data.enquiries.filter((e: any) => !q || e.companyName.toLowerCase().includes(q) || e.inquiryNo.toLowerCase().includes(q) || inJobCode(e.id));
   const clients = data.clients.filter((c: any) => !q || c.name.toLowerCase().includes(q) || (c.phone || "").toLowerCase().includes(q));
-  const quotations = data.quotations.filter((x: any) => !q || x.quoteNo.toLowerCase().includes(q) || x.companyName.toLowerCase().includes(q));
+  const quotations = data.quotations.filter((x: any) => !q || x.quoteNo.toLowerCase().includes(q) || x.companyName.toLowerCase().includes(q) || inJobCode(x.id));
 
   return (
     <div className="space-y-5">
@@ -1350,7 +1391,7 @@ export default function CrmPage() {
             { id: "bor", label: "5. BOR", count: (data.bors || []).length },
             { id: "estimations", label: "6. Estimations", count: (data.estimations || []).length },
             { id: "quotations", label: "7. Quotations", count: data.quotations.length },
-            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.poStatus !== "NOT_SELECTED" && (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED")).length },
+            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.poStatus !== "NOT_SELECTED" && inPoStage(qt)).length },
             { id: "activities", label: "9. Follow-ups", count: data.activities.filter((a: any) => a.status === "OPEN").length },
           ].filter((t) => canSeeCrmPanel(t.id as any))}
         />
@@ -1364,7 +1405,8 @@ export default function CrmPage() {
           (l.companyName || "").toLowerCase().includes(q) ||
           (l.subject || "").toLowerCase().includes(q) ||
           (l.senderEmail || "").toLowerCase().includes(q) ||
-          (l.leadNo || "").toLowerCase().includes(q),
+          (l.leadNo || "").toLowerCase().includes(q) ||
+          inJobCode(l.id),
         );
         const visibleLeads = allLeads.filter((l: any) => leadView === "active" ? l.status === "NEW" : l.status !== "NEW");
         const cfg = data.mailConfig;
@@ -1452,6 +1494,7 @@ export default function CrmPage() {
                       <tr key={l.id} className="hover:bg-slate-50">
                         <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
             <button type="button" className="hover:underline" onClick={() => setViewLeadId(l.id)}>{l.leadNo}</button>
+                          <JobCode id={l.id} />
                         </td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">
                           <Badge label={l.source} className={l.source === "EMAIL" ? "bg-sky-50 text-sky-700 border-sky-200" : ""} />
@@ -1707,6 +1750,7 @@ export default function CrmPage() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-base font-bold text-brand-700">{eq.inquiryNo}</span>
+                    <JobCode id={eq.id} className="max-w-none text-xs" />
                     <Badge status={eq.status} />
                     <Badge label={`${Math.max(1, Math.floor((Date.now() - new Date(eq.updatedAt || eq.createdAt).getTime()) / 86400_000))}d in stage`} className="bg-slate-100 text-slate-700 border-slate-200" />
                     <Badge label={`${Math.max(1, Math.floor((Date.now() - new Date(eq.enquiryDate || eq.createdAt).getTime()) / 86400_000))}d old`} className="bg-slate-100 text-slate-700 border-slate-200" />
@@ -1956,8 +2000,8 @@ export default function CrmPage() {
                               </div>
                               <div className="flex items-center gap-1.5">
                                 <Badge status={est.status} />
-                                {canApproveManager && (est.status === "SUBMITTED" || est.status === "REVISED" || est.status === "DRAFT") && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "Manager approved")}>Mgr Approve</Button>}
-                                {canApproveFinal && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "GM approved")}>GM Approve</Button>}
+                                {canApproveManager && (est.status === "SUBMITTED" || est.status === "REVISED" || est.status === "DRAFT") && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "First approval given")}>Approve</Button>}
+                                {canApproveFinal && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "Final approval given")}>Final approve</Button>}
                               </div>
                             </div>
                           ))}
@@ -1976,7 +2020,8 @@ export default function CrmPage() {
                             <Badge status={qt.approvalStatus} />
                             <Badge status={qt.clientStage} />
                             {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
-                            {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send</Button>}
+                            {supplierCopy(qt) && <Badge label="Supplier copy, print only" />}
+                            {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && !supplierCopy(qt) && <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send</Button>}
                           </div>
                         </div>
                       ))}
@@ -2123,6 +2168,7 @@ export default function CrmPage() {
         <button type="button" className="hover:underline text-left" onClick={() => openPortfolio(e.id)}>
                         {e.inquiryNo}
                       </button>
+                      <JobCode id={e.id} />
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(e.enquiryDate)}</td>
                     <td className="py-2.5 pr-3 font-semibold text-slate-900">{e.companyName}</td>
@@ -2222,6 +2268,7 @@ export default function CrmPage() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-base font-bold text-brand-700">{insp.enquiry?.inquiryNo}</span>
+                    <JobCode id={insp.id} className="max-w-none text-xs" />
                   <Badge status={insp.status} />
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">{insp.enquiry?.companyName} — Site Inspection</h2>
@@ -2280,6 +2327,7 @@ export default function CrmPage() {
                 )}
               </div>
             </Card>
+            {insp.status === "SCHEDULED" && <Card className="p-4">{inspectionDate(insp)}</Card>}
             <EnquiryDetails enquiry={enquiryOf(insp)} openDoc={openDocPreview} />
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2 space-y-4">
@@ -2340,7 +2388,7 @@ export default function CrmPage() {
         const filteredInsps = (data.inspections || []).filter((i: any) => {
           if (inspFilter === "today" && String(i.scheduledAt || "").slice(0, 10) !== todayStr) return false;
           if (inspFilter === "pending" && ["VERIFIED", "REPORT_VERIFIED", "CANCELLED"].includes(i.status)) return false;
-          if (q && !(i.enquiry?.companyName || "").toLowerCase().includes(q) && !(i.enquiry?.inquiryNo || "").toLowerCase().includes(q) && !(i.inspectorName || "").toLowerCase().includes(q)) return false;
+          if (q && !(i.enquiry?.companyName || "").toLowerCase().includes(q) && !(i.enquiry?.inquiryNo || "").toLowerCase().includes(q) && !(i.inspectorName || "").toLowerCase().includes(q) && !inJobCode(i.id)) return false;
           return true;
         });
         return (
@@ -2362,10 +2410,10 @@ export default function CrmPage() {
               <tbody className="divide-y divide-slate-100">
                 {filteredInsps.map((i: any) => (
                   <tr key={i.id}>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-semibold text-brand-700">{i.enquiry?.inquiryNo}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-semibold text-brand-700">{i.enquiry?.inquiryNo}<JobCode id={i.id} /></td>
                     <td className="py-2.5 pr-3 font-semibold">{i.enquiry?.companyName}</td>
                     <td className="py-2.5 pr-3">{i.inspectorName}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(i.scheduledAt)}</td>
+                    <td className="py-2.5 pr-3 min-w-44">{i.status === "SCHEDULED" ? inspectionDate(i) : formatDate(i.scheduledAt)}</td>
                     <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{i.findings || i.notes || "—"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
                       <Badge status={i.status} />
@@ -2373,7 +2421,7 @@ export default function CrmPage() {
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         <Button size="sm" variant="secondary" aria-label="View inspection" onClick={() => setViewInspectionId(i.id)}><Eye className="h-3.5 w-3.5" /></Button>
-                        {canEdit && (
+                        {canEdit && !(role === "SITE_INSPECTOR" && dateWaitsFor(i)) && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -2451,6 +2499,7 @@ export default function CrmPage() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-base font-bold text-brand-700">{est.estNo}</span>
+                    <JobCode id={est.id} className="max-w-none text-xs" />
                   <Badge label={`v${est.version || 1}`} />
                   <Badge status={est.status} />
                 </div>
@@ -2602,6 +2651,7 @@ export default function CrmPage() {
                   <tr key={e.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
         <button type="button" className="hover:underline" onClick={() => setViewEstimationId(e.id)}>{e.estNo}</button> <span className="text-[10px] font-normal text-slate-400">v{e.version || 1}</span>
+                      <JobCode id={e.id} />
                     </td>
                     <td className="py-2.5 pr-3 font-semibold whitespace-nowrap">
                       {e.companyName}
@@ -2656,7 +2706,7 @@ export default function CrmPage() {
                           </Button>
                         )}
                         {preEstDone && canApproveManager && !canApproveFinal && ["COMPLETED", "SUBMITTED"].includes(e.status) && (
-                          <Button size="sm" disabled={busy} onClick={() => patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved, waiting for the GM")}>
+                          <Button size="sm" disabled={busy} onClick={() => patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Approved, waiting for the final approval")}>
                             <Check className="h-3 w-3" /> Approve
                           </Button>
                         )}
@@ -2701,8 +2751,8 @@ export default function CrmPage() {
                                 </button>
                               </>
                             )}
-                            {preEstDone && canApproveManager && (e.status === "COMPLETED" || e.status === "SUBMITTED") && (
-                              <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Manager approved — pending GM"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
+                            {preEstDone && canApproveManager && !canApproveFinal && (e.status === "COMPLETED" || e.status === "SUBMITTED") && (
+                              <button type="button" onClick={() => { setEstMenuId(null); patch({ entity: "estimation_approve", id: e.id, stage: "MANAGER" }, "Approved, waiting for the final approval"); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-700 hover:bg-slate-100">
                                 <Check className="h-3.5 w-3.5" /> Mgr Approve
                               </button>
                             )}
@@ -3017,6 +3067,7 @@ export default function CrmPage() {
                           <Badge status={i.status} />
                           <span className="text-[11px] text-slate-500">Inspector: {i.inspectorName}</span>
                         </div>
+                        <JobCode id={i.id} className="max-w-none" />
                         <div className="text-slate-600">{i.findings || i.enquiry?.scopeOfWorks || "—"}</div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -3159,7 +3210,7 @@ export default function CrmPage() {
               <tbody className="divide-y divide-slate-100">
                 {(data.bors || []).map((b: any) => (
                   <tr key={b.id}>
-                    <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">{b.borNo}</td>
+                    <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">{b.borNo}<JobCode id={b.id} /></td>
                     <td className="py-2.5 pr-3 font-semibold">{b.companyName}<div className="text-[10px] text-slate-400">{b.enquiry?.inquiryNo || ""}</div></td>
                     <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{b.projectTitle || "—"}</td>
                     <td className="py-2.5 pr-3">{(b.lines || []).length}</td>
@@ -3286,6 +3337,7 @@ export default function CrmPage() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-bold text-brand-700">{est.estNo}</span>
+                    <JobCode id={est.id} className="max-w-none" />
                     {linkedBor?.borNo && <Badge label={`BOR: ${linkedBor.borNo}`} />}
                     {est.enquiry?.inquiryNo && <Badge label={est.enquiry.inquiryNo} />}
                     <Badge
@@ -4006,8 +4058,8 @@ export default function CrmPage() {
           ? (data.quotations || [])
               .filter((x: any) => x.estimationId === qt.estimationId)
               .sort((a: any, b: any) => {
-                const aOverall = String(a.subject || "").toLowerCase().includes("overall") ? 0 : 1;
-                const bOverall = String(b.subject || "").toLowerCase().includes("overall") ? 0 : 1;
+                const aOverall = isOverallQuote(a) ? 0 : 1;
+                const bOverall = isOverallQuote(b) ? 0 : 1;
                 return aOverall - bOverall || String(a.quoteNo).localeCompare(String(b.quoteNo));
               })
           : [qt];
@@ -4017,8 +4069,10 @@ export default function CrmPage() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-base font-bold text-brand-700">{qt.quoteNo}</span>
+                    <JobCode id={qt.id} className="max-w-none text-xs" />
                   <Badge label={`Rev ${qt.revision || 1}`} />
                   <Badge status={qt.approvalStatus} />
+                  {supplierCopy(qt) && <Badge label="Supplier copy, print only" />}
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">{qt.companyName}{qt.subject ? ` — ${qt.subject}` : ""}</h2>
               </div>
@@ -4060,10 +4114,10 @@ export default function CrmPage() {
                   <Button size="sm" variant="secondary" onClick={async () => { await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "quotation_revise", quotationId: qt.id }) }); await load(); setFeedback({ type: "success", text: `Created new revision from ${qt.quoteNo}` }); setViewQuotationId(null); }}><RefreshCcw className="h-3.5 w-3.5" /> Revise</Button>
                 )}
                 {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
-                {canEdit && qt.approvalStatus === "APPROVED" && (
+                {canEdit && qt.approvalStatus === "APPROVED" && !supplierCopy(qt) && (
                   <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3.5 w-3.5" /> Send by Email</Button>
                 )}
-                {canStartWorkOrder && qt.poStatus === "RECEIVED" && <Button size="sm" onClick={() => openWorkOrder(qt.id)}><ArrowRightCircle className="h-3 w-3" /> Work Order</Button>}
+                {workOrderStep(qt)}
                 {canDelete && (
                   <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" onClick={() => { setViewQuotationId(null); setConfirm({ entity: "quotation", id: qt.id, label: qt.quoteNo }); }}><Trash2 className="h-3.5 w-3.5" /></Button>
                 )}
@@ -4157,7 +4211,7 @@ export default function CrmPage() {
                               </div>
 
                               {(qt.lines || []).length > 0 && (() => {
-                                const isOverallQt = String(qt.subject || "").toLowerCase().includes("overall");
+                                const isOverallQt = isOverallQuote(qt);
                                 const subjParts = String(qt.subject || "").split(" — ");
                                 const fixedVendor = !isOverallQt && subjParts.length > 1 ? subjParts[subjParts.length - 1] : "";
                                 const linkedEst = qt.estimationId ? (data.estimations || []).find((x: any) => x.id === qt.estimationId) : null;
@@ -4308,7 +4362,7 @@ export default function CrmPage() {
                     </div>
                     <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                       {siblingQuotes.map((sib: any) => {
-                        const isOverall = String(sib.subject || "").toLowerCase().includes("overall");
+                        const isOverall = isOverallQuote(sib);
                         const parts = String(sib.subject || "").split(" — ");
                         const label = isOverall ? "Overall Quotation (All Items)" : parts.length > 1 ? parts[parts.length - 1] : sib.quoteNo;
                         const active = sib.id === qt.id;
@@ -4412,7 +4466,7 @@ export default function CrmPage() {
               groupMap.get(gKey)!.push(qItem);
             }
             const groupedRows = Array.from(groupMap.values()).map((grp) => {
-              const overall = grp.find((x) => String(x.subject || "").toLowerCase().includes("overall")) || grp[0];
+              const overall = grp.find(isOverallQuote) || grp[0];
               const vendorsOnly = grp.filter((x) => x.id !== overall.id);
               return { overall, vendorsOnly, all: grp };
             });
@@ -4425,6 +4479,7 @@ export default function CrmPage() {
                   <tr key={qt.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">
                       <button type="button" className="hover:underline" onClick={() => setViewQuotationId(qt.id)}>{qt.quoteNo}</button>
+                      <JobCode id={qt.id} />
                     </td>
                     <td className="py-2.5 pr-3 font-semibold">
                       {qt.companyName}
@@ -4471,12 +4526,13 @@ export default function CrmPage() {
                             <XCircle className="h-3.5 w-3.5" /> Return
                           </Button>
                         )}
-                        {canEdit && qt.approvalStatus === "APPROVED" && (!qt.poStatus || qt.poStatus === "NONE" || qt.poStatus === "REVISED") && (
-                          <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send to Client</Button>
+                        {canEdit && qt.approvalStatus === "APPROVED" && !supplierCopy(qt) && (!qt.poStatus || qt.poStatus === "NONE" || qt.poStatus === "REVISED") && (
+                          <><Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send to Client</Button><Button size="sm" variant="ghost" title="It went to the client without an email from the CRM" onClick={() => setOffSent(qt)}>Off sent</Button></>
                         )}
                         {(qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED") && (
                           <Button size="sm" variant="secondary" onClick={() => setTab("purchase_orders")}>Open PO</Button>
                         )}
+                        {workOrderStep(qt)}
                         {canEdit && <Button size="sm" variant="ghost" aria-label="Edit quotation" onClick={() => openEdit("quotation", qt)}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && (
                           <Button
@@ -4557,16 +4613,16 @@ export default function CrmPage() {
       {/* PURCHASE ORDERS (PO) PANEL */}
       {tab === "purchase_orders" && (() => {
         const poQuotes = (data.quotations || []).filter((qt: any) =>
-          (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED") &&
-          (!q || qt.quoteNo.toLowerCase().includes(q) || qt.companyName.toLowerCase().includes(q) || (qt.clientPoNumber || "").toLowerCase().includes(q)),
+          inPoStage(qt) &&
+          (!q || qt.quoteNo.toLowerCase().includes(q) || qt.companyName.toLowerCase().includes(q) || (qt.clientPoNumber || "").toLowerCase().includes(q) || inJobCode(qt.id)),
         );
-        const receivedPoCount = new Set((data.quotations || []).filter((qt: any) => qt.poStatus === "RECEIVED").map(jobKey)).size;
+        const receivedPoCount = new Set((data.quotations || []).filter((qt: any) => isPoReceived(qt)).map(jobKey)).size;
         return (
           <Card className="p-4 overflow-x-auto space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Purchase Orders (Client PO Tracking)</h3>
-                <p className="text-[11px] text-slate-500">Quotations marked as Sent appear here. Upload the client&apos;s PO, then a Manager verifies it and the work order can start. Revise sends it back to Estimation with remarks.</p>
+                <p className="text-[11px] text-slate-500">Only the overall quotation goes to the client and appears here once it is sent. Upload the client&apos;s PO, the Manager verifies it, then press Start work order. Revise sends it back to Estimation with remarks.</p>
               </div>
               <Link
                 href={`/app/${companySlug}/projects?tab=handover`}
@@ -4597,10 +4653,11 @@ export default function CrmPage() {
                     <tr key={qt.id}>
                       <td className="py-2.5 pr-3 font-mono font-bold text-brand-700">
                         <button type="button" className="hover:underline" onClick={() => setViewQuotationId(qt.id)}>{qt.quoteNo}</button>
+                        <JobCode id={qt.id} />
                       </td>
                       <td className="py-2.5 pr-3 font-semibold">{qt.companyName}</td>
                       <td className="py-2.5 pr-3 font-bold">{formatMoney(qt.grandTotal, "")}</td>
-                      <td className="py-2.5 pr-3">{notSelected(qt) ? <Badge status="CANCELLED" label="Not selected" /> : <Badge status={qt.poStatus || "AWAITING_PO"} label={qt.poStatus === "TO_VERIFY" ? "To verify" : undefined} />}</td>
+                      <td className="py-2.5 pr-3">{notSelected(qt) ? <Badge status="CANCELLED" label="Not selected" /> : <Badge status={qt.poStatus || "AWAITING_PO"} label={qt.poStatus === "TO_VERIFY" ? "To verify" : qt.poStatus === "RECEIVED" && !qt.clientPoNumber ? "PO not submitted" : undefined} />}</td>
                       <td className="py-2.5 pr-3">
                         {qt.clientPoNumber ? (
                           <div className="space-y-0.5">
@@ -4614,11 +4671,12 @@ export default function CrmPage() {
                           </div>
                         ) : notSelected(qt) ? "The job follows another quotation's PO" : "Awaiting PO"}
                       </td>
-                      <td className="py-2.5 pr-3 max-w-[200px] truncate text-slate-600">{qt.poRemarks || "—"}</td>
+                      <td className="py-2.5 pr-3 max-w-[200px] truncate text-slate-600">{[qt.sentOffline && `Off sent: ${qt.sentNote}`, qt.poRemarks].filter(Boolean).join(". ") || "—"}</td>
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
+                          {workOrderStep(qt)}
                           {quotationFollowUp(qt)}
-                          {canEdit && qt.poStatus !== "RECEIVED" && !notSelected(qt) && (
+                          {canEdit && (qt.poStatus !== "RECEIVED" || !qt.clientPoNumber) && !notSelected(qt) && (!supplierCopy(qt) || isPoReceived(qt)) && (
                             <Button
                               size="sm"
                               onClick={() => {
@@ -4648,9 +4706,9 @@ export default function CrmPage() {
                           )}
                           {canVerifyPo && qt.poStatus === "TO_VERIFY" && (
                             <>
-                              <Button size="sm" onClick={() => patch(poDecision(qt, "APPROVE"), `Client PO for ${qt.quoteNo} verified. The work order can start.`)}>
+                              {supplierCopy(qt) ? <span className="text-[11px] font-medium text-slate-500">Supplier copy: record this PO on the overall quotation</span> : <Button size="sm" onClick={() => patch(poDecision(qt, "APPROVE"), `Client PO for ${qt.quoteNo} verified. The work order can start.`)}>
                                 <CheckCircle2 className="h-3 w-3" /> Verify PO
-                              </Button>
+                              </Button>}
                               <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setRejectModal({ entity: "po_verify", id: qt.id, label: `the client PO for ${qt.quoteNo}`, reason: "" })}>
                                 <XCircle className="h-3 w-3" /> Send back
                               </Button>
@@ -4676,7 +4734,7 @@ export default function CrmPage() {
           const dueStr = a.dueDate ? String(a.dueDate).slice(0, 10) : "";
           if (followUpFilter.view === "today" && dueStr !== todayStr) return false;
           if (followUpFilter.view === "overdue" && !(a.status === "OPEN" && dueStr < todayStr)) return false;
-          if (q && !(a.title || "").toLowerCase().includes(q) && !(a.assignedTo || "").toLowerCase().includes(q) && !(a.enquiry?.inquiryNo || "").toLowerCase().includes(q)) return false;
+          if (q && !(a.title || "").toLowerCase().includes(q) && !(a.assignedTo || "").toLowerCase().includes(q) && !(a.enquiry?.inquiryNo || "").toLowerCase().includes(q) && !inJobCode(a.quotationId || a.enquiryId || a.leadId)) return false;
           return true;
         });
         return (
@@ -4739,6 +4797,7 @@ export default function CrmPage() {
                           ) : a.enquiryId ? (
                             <button type="button" className="text-brand-700 hover:underline" onClick={() => { setTab("enquiries"); openPortfolio(a.enquiryId); }}>{a.enquiry?.inquiryNo}</button>
                           ) : a.client?.name || "—"}
+                          <JobCode id={a.quotationId || a.enquiryId || a.leadId} />
                         </td>
                         <td className="py-2.5 pr-3 font-medium">{a.assignedTo || "—"}</td>
                         <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(a.dueDate)}</td>
@@ -7377,26 +7436,7 @@ export default function CrmPage() {
           </div>
           <div className="grid grid-cols-3 gap-3">
             <Field label="Validity (Days)"><Input type="number" value={form.validityDays ?? 30} onChange={(e) => setForm({ ...form, validityDays: e.target.value })} /></Field>
-            <Field label="PO Number"><Input value={form.clientPoNumber || ""} onChange={(e) => setForm({ ...form, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
-            <Field label="PO Date"><Input type="date" value={form.clientPoDate || ""} onChange={(e) => setForm({ ...form, clientPoDate: e.target.value })} /></Field>
           </div>
-          <Field label="PO Document (PDF / JPG / PNG)">
-            <Input
-              type="file"
-              accept=".pdf,.jpg,.jpeg,.png"
-              onChange={(e) => uploadPoFile(e.target.files, (clientPoUrl) => setForm((prev) => ({ ...prev, clientPoUrl })))}
-            />
-            {form.clientPoUrl && (
-              <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
-  <button type="button" onClick={() => openDocPreview(form.clientPoUrl, "Quotation PO")} className="inline-flex items-center gap-1 text-brand-700 hover:underline">
-                  <Eye className="h-3 w-3" /> Preview PO File: {storedFileName(form.clientPoUrl)}
-                </button>
-  <button type="button" aria-label="Cancel PO file" title="Remove attached PO file" onClick={() => setForm({ ...form, clientPoUrl: "" })} className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-          </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Inclusions (Scope Includes)"><Textarea rows={2} value={form.scopeIncludes || ""} onChange={(e) => setForm({ ...form, scopeIncludes: e.target.value })} /></Field>
             <Field label="Excludes (Scope Excludes)"><Textarea rows={2} value={form.scopeExcludes || ""} onChange={(e) => setForm({ ...form, scopeExcludes: e.target.value })} /></Field>
@@ -7749,9 +7789,9 @@ export default function CrmPage() {
               reasonRequest.resolve(reasonRequest.text.trim());
             }}
           >
-            <p className="text-xs text-slate-600">You are approving in place of the Manager or GM. Your name and reason are kept in the approval history.</p>
+            <p className="text-xs text-slate-600">Your name and reason are kept in the approval history.</p>
             <Field label="Reason" required>
-              <Textarea rows={3} required minLength={3} autoFocus value={reasonRequest.text} onChange={(e) => setReasonRequest({ ...reasonRequest, text: e.target.value })} placeholder="For example: Manager on leave, client needs the quotation today" />
+              <Textarea rows={3} required minLength={3} autoFocus value={reasonRequest.text} onChange={(e) => setReasonRequest({ ...reasonRequest, text: e.target.value })} placeholder="For example: the client needs the quotation today" />
             </Field>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" type="button" onClick={() => reasonRequest.resolve(null)}>Cancel</Button>
@@ -7859,13 +7899,13 @@ export default function CrmPage() {
             setPoModalQuote(null);
             if (!saved) return;
             const verified = saved.poStatus === "RECEIVED";
-            setFeedback({ type: "success", text: verified ? `Client PO for ${poModalQuote.quoteNo} received and verified` : `Client PO for ${poModalQuote.quoteNo} saved. It now waits for a Manager to verify it.` });
+            setFeedback({ type: "success", text: verified ? `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} received and verified` : `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} submitted. It now waits for the Manager to verify it.` });
             if (verified && canStartWorkOrder) openWorkOrder(poModalQuote.id);
           }}
         >
-          <Field label="PO Number" required><Input required value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
+          <Field label="PO number (leave empty to generate one)"><Input value={poForm.clientPoNumber} onChange={(e) => setPoForm({ ...poForm, clientPoNumber: e.target.value })} placeholder="e.g. PO-2026-0042" /></Field>
           <Field label="PO Date"><Input type="date" value={poForm.clientPoDate} onChange={(e) => setPoForm({ ...poForm, clientPoDate: e.target.value })} /></Field>
-          <Field label="PO Document (PDF / JPG / PNG)">
+          <Field label="PO Document (PDF / JPG / PNG)" required>
             <Input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => uploadPoFile(e.target.files, (clientPoUrl) => setPoForm((prev) => ({ ...prev, clientPoUrl })))} />
             {poForm.clientPoUrl && (
               <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px]">
@@ -7882,7 +7922,7 @@ export default function CrmPage() {
           <FormDraft id={`client-po-${poModalQuote?.id}`} value={poForm} onChange={setPoForm} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoModalQuote(null)}>Cancel</Button>
-            <Button type="submit">Save PO</Button>
+            <Button type="submit" disabled={!poForm.clientPoUrl && !poModalQuote?.clientPoNumber}>Submit PO</Button>
           </div>
         </form>
       </Modal>
@@ -8081,6 +8121,24 @@ export default function CrmPage() {
         )}
       </Modal>
 
+      {offSent && (
+        <ReasonDialog
+          id={`off-sent-${offSent.id}`}
+          title={`Off sent: ${offSent.quoteNo}`}
+          label="How was it sent, and why not by email?"
+          hint="It moves on without an email. Start the follow-up with the Follow-up button."
+          confirmLabel="Off sent"
+          onClose={() => setOffSent(null)}
+          onConfirm={async (reason) => {
+            const done = await patch({ entity: "quotation_send", id: offSent.id, reason }, `${offSent.quoteNo} is marked as sent. No email went out.`);
+            if (!done) return;
+            setOffSent(null);
+            setViewQuotationId(null);
+            setTab("purchase_orders");
+          }}
+        />
+      )}
+
       {emailModalQuote && (
         <EmailDialog
           key={emailModalQuote.id}
@@ -8095,21 +8153,7 @@ export default function CrmPage() {
           }}
           extra={
             emailModalQuote.clientStage === "OPEN" && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="mr-auto"
-                disabled={busy}
-                onClick={async () => {
-                  const done = await patch({ entity: "quotation_send", id: emailModalQuote.id }, `${emailModalQuote.quoteNo} is marked as sent. No email went out.`);
-                  setEmailModalQuote(null);
-                  if (!done) return;
-                  setViewQuotationId(null);
-                  setTab("purchase_orders");
-                }}
-              >
-                I sent it another way
-              </Button>
+              <Button type="button" variant="ghost" className="mr-auto" disabled={busy} onClick={() => { setOffSent(emailModalQuote); setEmailModalQuote(null); }}>Off sent</Button>
             )
           }
         />

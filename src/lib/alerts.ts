@@ -1,3 +1,4 @@
+import { dateSteps, dateWaitsFor } from "./visitDate";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getBranchFilter, type TenantContext } from "@/lib/auth";
@@ -5,7 +6,7 @@ import { num } from "@/lib/api";
 import { visibleEmails } from "@/lib/clientEmail";
 import { byProject, chequesInBranch } from "./branchScope";
 import { getOwnProjectScope } from "@/lib/projectScope";
-import { canViewCosts, canPerform, canPrepareSchedule, canViewPrices, getAllowedCrmPanels } from "@/lib/permissions";
+import { canViewCosts, canPerform, canPrepareSchedule, canViewPrices, getAllowedCrmPanels, needsApprovalReason } from "@/lib/permissions";
 import { setupStep } from "@/lib/schedule";
 import { billingStates, MONEY_INCLUDE, projectAdvanceProblem, projectCosts, type MoneyProject } from "@/lib/projectCosts";
 import { CATEGORY_LABELS, COST_CATEGORIES, isCategory, sumCategories } from "@/lib/projectMoney";
@@ -99,7 +100,7 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
           where: {
             companyId,
             status: { in: ["SCHEDULED", "ACCEPTED", "IN_PROGRESS", "REWORK_REQUIRED"] },
-            OR: [{ inspectorUserId: userId }, ...isMe.map((inspectorName) => ({ inspectorName })), ...(leads ? [{ ...branch.where, scheduledAt: { lt: now } }] : [])],
+            OR: [{ inspectorUserId: userId }, ...isMe.map((inspectorName) => ({ inspectorName })), ...(leads ? [{ ...branch.where, OR: [{ scheduledAt: { lt: now } }, { status: "SCHEDULED", dateWith: "OFFICE" }] }] : [])],
           },
           include: { enquiry: { select: { inquiryNo: true, companyName: true } } },
         })
@@ -108,10 +109,14 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
       ? prisma.siteVisit.findMany({
           where: {
             companyId,
-            status: "SCHEDULED",
-            OR: [...isMe.map((visitorName) => ({ visitorName })), ...(runsProjects ? [{ ...branch.where, scheduledAt: { lt: now } }] : [])],
+            status: { in: ["SCHEDULED", "SUBMITTED"] },
+            OR: [
+              ...isMe.map((visitorName) => ({ visitorName })),
+              ...(employee ? [{ workOrder: { projectEngineerId: employee.id } }] : []),
+              ...(runsProjects ? [{ ...branch.where, OR: [{ scheduledAt: { lt: now } }, { status: "SUBMITTED" }, { dateWith: "OFFICE" }] }] : []),
+            ],
           },
-          include: { workOrder: { select: { iwoNo: true, clientName: true } } },
+          include: { workOrder: { select: { iwoNo: true, clientName: true, projectEngineerId: true } } },
         })
       : none,
     // Everyone who can change something may get a task, whatever panels they have.
@@ -167,7 +172,7 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
             handedOverAt: { not: null },
             status: { not: "CANCELLED" },
             OR: [
-              ...(employee ? [{ handedOverAt: { gte: news }, OR: [{ projectEngineerId: employee.id }, { siteEngineerId: employee.id }, { technicalEngineerId: employee.id }] }] : []),
+              ...(employee ? [{ projectId: null, projectEngineerId: employee.id }, { handedOverAt: { gte: news }, OR: [{ projectEngineerId: employee.id }, { siteEngineerId: employee.id }, { technicalEngineerId: employee.id }] }] : []),
               ...(money && showCosts ? [{ ...branch.where, handedOverAt: { gte: news } }] : []),
               ...(prepares ? [{ ...branch.where, projectId: null }] : []),
             ],
@@ -221,6 +226,20 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
     });
   };
 
+  /** A date that waits for an answer, shown to the side that has to give it. */
+  const dateAlert = (type: string, v: { id: string; scheduledAt: Date; dateStatus: string | null; dateWith: string | null; dateLog: unknown; updatedAt: Date }, mine: boolean, office: boolean, name: string, path: string): boolean => {
+    const side = dateWaitsFor(v);
+    const last = dateSteps(v).at(-1);
+    if (!side || !(side === "VISITOR" ? mine : office)) return false;
+    const date = v.scheduledAt.toISOString().slice(0, 10);
+    alerts.push({
+      key: `${type}-date:${v.id}:${dateSteps(v).length}`, group: side === "VISITOR" ? "MINE" : "TEAM", tone: "amber", date: v.updatedAt, path,
+      title: side === "VISITOR" ? `Accept the date: ${name}` : `Another date asked: ${name}`,
+      detail: [date, last?.reason, last?.by].filter(Boolean).join(" · "),
+    });
+    return true;
+  };
+
   for (const a of followUps) {
     const mine = a.assignedUserId === userId;
     due("followup", a.id, a.dueDate, mine, a.title, mine ? "" : a.assignedTo || "Nobody assigned", "/crm#follow-ups");
@@ -233,11 +252,22 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
       if (mine) alerts.push({ key: `rework:${i.id}:${i.updatedAt.getTime()}`, group: "MINE", tone: "red", title: `Site report sent back: ${name}`, detail: i.notes || "", date: i.updatedAt, path: `/crm#inspection/${i.id}` });
       continue;
     }
+    if (dateAlert("inspection", i, mine, leads, `site inspection of ${name}`, `/crm#inspection/${i.id}`)) continue;
     due("inspection", i.id, i.scheduledAt, mine, `Site inspection: ${name}`, mine ? "" : i.inspectorName, `/crm#inspection/${i.id}`);
   }
 
   for (const v of visits) {
-    const mine = sameName(v.visitorName, names);
+    const mine = sameName(v.visitorName, names) || (Boolean(employee) && v.workOrder.projectEngineerId === employee!.id);
+    const place = v.workOrder.clientName || v.workOrder.iwoNo;
+    if (v.status === "SUBMITTED") {
+      if (runsProjects) alerts.push({ key: `visit-report:${v.id}:${v.updatedAt.getTime()}`, group: "PROJECTS", tone: "amber", title: `Verify the visit report ${v.visitNo}: ${place}`, detail: `Sent by ${v.submittedBy || v.visitorName}`, date: v.updatedAt, path: "/projects#handover" });
+      continue;
+    }
+    if (mine && v.returnReason) {
+      alerts.push({ key: `visit-back:${v.id}:${v.updatedAt.getTime()}`, group: "MINE", tone: "red", title: `Visit report sent back: ${place}`, detail: v.returnReason, date: v.updatedAt, path: "/projects#handover" });
+      continue;
+    }
+    if (dateAlert("visit", v, mine, runsProjects, `site visit ${v.visitNo}, ${place}`, "/projects#handover")) continue;
     due("visit", v.id, v.scheduledAt, mine, `Site visit ${v.visitNo}: ${v.workOrder.clientName || v.workOrder.iwoNo}`, mine ? "" : v.visitorName, "/projects#site_visits");
   }
 
@@ -255,11 +285,12 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
     if (seat?.length && isNew && !w.projectId) alerts.push({ key: `handover:${w.id}:engineer`, group: "MINE", tone: "info", title: `You are ${seat.join(" and ")} for ${name}`, detail: [w.siteLocation, "documents are ready"].filter(Boolean).join(" · "), date: w.handedOverAt!, path: `/projects#documents/${w.id}` });
     if (money && showCosts && isNew) alerts.push({ key: `handover:${w.id}:accounts`, group: "PROJECTS", tone: "info", title: `Work order handed over: ${name}`, detail: "Client PO, quotation and estimation are ready", date: w.handedOverAt!, path: `/projects#documents/${w.id}` });
     const visit = w.siteVisits[0];
-    if (prepares && !w.projectId && visit?.status === "COMPLETED") {
+    const leads = Boolean(employee) && w.projectEngineerId === employee!.id;
+    if ((prepares || (leads && visit?.readyToStart)) && !w.projectId && visit?.status === "COMPLETED") {
       alerts.push({
-        key: `visited:${visit.id}`, group: "PROJECTS", tone: "amber", path: "/projects#handover", date: visit.updatedAt,
-        title: visit.readyToStart ? `Create the project: ${name}` : `Site not ready: ${name}`,
-        detail: visit.readyToStart ? "The site visit is complete" : visit.findings || "",
+        key: `visited:${visit.id}`, group: leads ? "MINE" : "PROJECTS", tone: "amber", path: "/projects#handover", date: visit.updatedAt,
+        title: visit.readyToStart ? `Create the job order: ${name}` : `Site not ready: ${name}`,
+        detail: visit.readyToStart ? "The visit report is verified" : visit.findings || "",
       });
     }
   }
@@ -505,7 +536,7 @@ async function decisionAlerts(ctx: TenantContext, decisions: DecisionRow[]): Pro
     // A review or an acceptance is not a Manager's decision.
     if (d.stage === "BRANCH_REVIEW" || d.stage === "ENGINEER_ACCEPTANCE") continue;
     const usualApprover = d.stage === "GENERAL_MANAGER" ? "GENERAL_MANAGER" : "MANAGER";
-    if (d.approverRole !== "BRANCH_ADMIN" || ctx.role !== usualApprover) continue;
+    if (!needsApprovalReason(d.approverRole) || ctx.role !== usualApprover) continue;
     alerts.push({ key: `decision:${d.id}`, group: "DECISIONS", tone: "info", title: `Approved in your place: ${record.name}`, detail: `${d.approverName}: ${d.comments || "no reason written"}`, date: d.decidedAt, path: record.path });
   }
   return alerts;

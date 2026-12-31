@@ -10,6 +10,7 @@ import {
   StageId,
 } from "./chain";
 import { isPoReceived } from "../clientPo";
+import { INSPECTION_REF } from "./jobCode";
 
 type Tx = Prisma.TransactionClient;
 
@@ -256,6 +257,16 @@ export function summarizeDeal(records: Pick<DealRecord, "stage" | "status" | "cr
   return { stage, stagesReached, statusText: humanize(status), outcome: won ? "WON" : closed ? "CLOSED" : "ACTIVE" };
 }
 
+/** Site inspections have no number of their own in the CRM, so the job's record gives them one and remembers it. */
+async function nextInspectionRef(tx: Tx, companyId: string): Promise<string> {
+  const seq = await tx.numberSequence.upsert({
+    where: { companyId_docType: { companyId, docType: "SITE_INSPECTION" } },
+    create: { companyId, docType: "SITE_INSPECTION", prefix: "SI-", nextNo: 2, padding: 4 },
+    update: { nextNo: { increment: 1 } },
+  });
+  return `SI-${String(seq.nextNo - 1).padStart(4, "0")}`;
+}
+
 function describeEvent(record: DealRecord, previous: Snapshot | null, existing: boolean): string {
   const label = STAGES[stageOrder(record.stage)].label;
   if (!previous && !existing && record.stage === "PURCHASE_ORDER") {
@@ -317,21 +328,26 @@ export async function syncDeal(companyId: string, root: DealRoot, actorName: str
       const pending: { stage: string; event: string; actorName: string; entityType: string; entityId: string; entityRef: string | null; snapshot: Snapshot; contentHash: string }[] = [];
       const seen = new Set<string>();
       let allExisting = true;
+      let onlyNumbered = true;
       for (const r of records) {
         const key = `${r.stage}:${r.entityId}`;
         seen.add(key);
         const last = lastByEntity.get(key);
         const contentHash = hashSnapshot(r.snapshot);
-        if (last?.contentHash === contentHash) continue;
+        const same = last?.contentHash === contentHash;
+        const given = r.stage === "INSPECTION" && INSPECTION_REF.test(last?.entityRef ?? "") ? last!.entityRef : null;
+        const ref = r.stage !== "INSPECTION" ? r.ref : (given ?? (await nextInspectionRef(tx, companyId)));
+        if (same && (r.stage !== "INSPECTION" || given)) continue;
+        onlyNumbered &&= same;
         const existing = !last && syncedAt.getTime() - r.createdAt.getTime() > EXISTING_AFTER_MS;
         allExisting &&= existing;
         pending.push({
           stage: r.stage,
-          event: describeEvent(r, last ? (last.snapshot as Snapshot) : null, existing),
-          actorName: existing ? AUTO_ACTOR : actorName,
+          event: same ? "Site inspection got its number" : describeEvent(r, last ? (last.snapshot as Snapshot) : null, existing),
+          actorName: existing || same ? AUTO_ACTOR : actorName,
           entityType: r.stage,
           entityId: r.entityId,
-          entityRef: r.ref,
+          entityRef: ref,
           snapshot: r.snapshot,
           contentHash,
         });
@@ -340,6 +356,7 @@ export async function syncDeal(companyId: string, root: DealRoot, actorName: str
         if (seen.has(key) || (last.snapshot as Snapshot).status === "REMOVED") continue;
         const snapshot: Snapshot = { status: "REMOVED" };
         allExisting = false;
+        onlyNumbered = false;
         pending.push({
           stage: last.stage,
           event: `${STAGES[stageOrder(last.stage)].label} deleted`,
@@ -377,7 +394,7 @@ export async function syncDeal(companyId: string, root: DealRoot, actorName: str
         headHash: prevHash,
         blockCount: start + rows.length,
         syncedAt,
-        lastChangeAt: allExisting ? records.reduce((max, r) => (r.createdAt > max ? r.createdAt : max), new Date(0)) : syncedAt,
+        lastChangeAt: portfolio && onlyNumbered ? portfolio.lastChangeAt : allExisting ? records.reduce((max, r) => (r.createdAt > max ? r.createdAt : max), new Date(0)) : syncedAt,
       };
       if (portfolio) await tx.dealPortfolio.update({ where: { id: portfolio.id }, data });
       else await tx.dealPortfolio.create({ data: { id: portfolioId, companyId, genesisHash: rows[0].hash, ...header, ...data } });

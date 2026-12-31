@@ -65,10 +65,10 @@ test("SYSTEM_ADMIN and BRANCH_ADMIN are strictly separated", () => {
   assert.equal(isPlatformAdmin("SYSTEM_ADMIN", false), true);
   assert.equal(isPlatformAdmin("BRANCH_ADMIN", false), false);
 
-  // Branch Admin cannot assign SYSTEM_ADMIN, ADMIN, or GENERAL_MANAGER
+  // A Branch Admin has a Company Admin's rights, but is no System Admin
   assert.equal(canAssignRole("BRANCH_ADMIN", false, "SYSTEM_ADMIN"), false);
-  assert.equal(canAssignRole("BRANCH_ADMIN", false, "ADMIN"), false);
-  assert.equal(canAssignRole("BRANCH_ADMIN", false, "GENERAL_MANAGER"), false);
+  assert.equal(canAssignRole("BRANCH_ADMIN", false, "ADMIN"), true);
+  assert.equal(canAssignRole("BRANCH_ADMIN", false, "GENERAL_MANAGER"), true);
   assert.equal(canAssignRole("BRANCH_ADMIN", false, "SITE_INSPECTOR"), true);
   assert.equal(canAssignRole("BRANCH_ADMIN", false, "STAFF"), true);
 
@@ -77,8 +77,9 @@ test("SYSTEM_ADMIN and BRANCH_ADMIN are strictly separated", () => {
   assert.equal(canAssignRole("GENERAL_MANAGER", false, "SYSTEM_ADMIN"), false);
   assert.equal(canAssignRole("SYSTEM_ADMIN", true, "SYSTEM_ADMIN"), true);
 
-  // Branch Admin does not get company-wide branch access by default
-  assert.equal(hasCompanyWideBranchAccess("BRANCH_ADMIN", false, false), false);
+  // A Branch Admin reaches every branch, a Manager only their own
+  assert.equal(hasCompanyWideBranchAccess("BRANCH_ADMIN", false, false), true);
+  assert.equal(hasCompanyWideBranchAccess("MANAGER", false, false), false);
   assert.equal(hasCompanyWideBranchAccess("SYSTEM_ADMIN", true, false), true);
   assert.equal(hasCompanyWideBranchAccess("GENERAL_MANAGER", false, false), true);
 });
@@ -92,14 +93,14 @@ test("All 7 required roles enforce expected module permissions and approval gate
     assert.equal(canPerform("SYSTEM_ADMIN", m, "delete"), true);
   }
 
-  // BRANCH_ADMIN: full access, including both estimation stages and quotation approval, each with a written reason
+  // BRANCH_ADMIN: full access, including both estimation stages and quotation approval
   assert.equal(canPerform("BRANCH_ADMIN", "crm", "create"), true);
   assert.equal(canPerform("BRANCH_ADMIN", "crm", "approve"), true);
   assert.equal(canPerform("BRANCH_ADMIN", "settings", "create"), true);
   assert.equal(canManageWorkspaceUsers("BRANCH_ADMIN"), true);
   assert.equal(canApproveEstimationStage("BRANCH_ADMIN", "MANAGER"), true);
   assert.equal(canApproveEstimationStage("BRANCH_ADMIN", "GENERAL_MANAGER"), true);
-  assert.equal(needsApprovalReason("BRANCH_ADMIN"), true);
+  assert.equal(needsApprovalReason("BRANCH_ADMIN"), false);
   assert.equal(needsApprovalReason("GENERAL_MANAGER"), false);
   assert.equal(getAllowedCrmPanels("BRANCH_ADMIN", { panels: ["leads"] }).length, ALL_CRM_PANELS.length);
   assert.equal(canApproveQuotation("BRANCH_ADMIN"), true);
@@ -256,9 +257,9 @@ test("Tenant isolation, session token hashing, and CSRF protection work as expec
 test("New branch-restricted users cannot receive allBranchesAccess = true when branchIds is missing", () => {
   const companyBranches = ["branch-hq", "branch-dubai"];
 
-  // 1. Creating BRANCH_ADMIN without branchIds -> rejected (400)
+  // 1. Creating MANAGER without branchIds -> rejected (400)
   const resBranchAdmin = resolveNewMembershipBranchPolicy({
-    targetRole: "BRANCH_ADMIN",
+    targetRole: "MANAGER",
     requestedBranchIds: [],
     actorAllBranchesAccess: true,
     actorAllowedBranchIds: [],
@@ -386,7 +387,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     shouldUpdateBranches: true,
   });
 
-  // 4. ADMIN downgraded to BRANCH_ADMIN -> allBranchesAccess false + default HQ assigned
+  // 4. ADMIN downgraded to MANAGER -> allBranchesAccess false + default HQ assigned
   const adminToBranchAdmin = resolveRoleChangePolicy({
     actorUserId: "user-super",
     actorRole: "ADMIN",
@@ -397,7 +398,7 @@ test("[Unit] Role change policy prevents self-escalation and enforces branch res
     targetCurrentRole: "ADMIN",
     targetCurrentAllBranchesAccess: true,
     targetCurrentBranchIds: [],
-    newRole: "BRANCH_ADMIN",
+    newRole: "MANAGER",
     companyValidBranchIds: companyBranches,
     defaultBranchId: "branch-hq",
   });
@@ -496,16 +497,17 @@ test("[API Route Handler] /api/v1/settings enforces CSRF and authentication befo
 });
 
 test("Lower roles cannot change the company Admin or anyone who outranks them", () => {
-  assert.equal(canModifyMember("BRANCH_ADMIN", false, "ADMIN"), false);
-  assert.equal(canModifyMember("BRANCH_ADMIN", false, "GENERAL_MANAGER"), false);
+  assert.equal(canModifyMember("BRANCH_ADMIN", false, "ADMIN"), true);
+  assert.equal(canModifyMember("BRANCH_ADMIN", false, "GENERAL_MANAGER"), true);
   assert.equal(canModifyMember("GENERAL_MANAGER", false, "ADMIN"), false);
+  assert.equal(canModifyMember("GENERAL_MANAGER", false, "BRANCH_ADMIN"), false);
   assert.equal(canModifyMember("MANAGER", false, "STAFF"), false);
   assert.equal(canModifyMember("ADMIN", false, "STAFF", true), false);
   assert.equal(canModifyMember("ADMIN", false, "ADMIN"), true);
   assert.equal(canModifyMember("GENERAL_MANAGER", false, "MANAGER"), true);
   assert.equal(canModifyMember("BRANCH_ADMIN", false, "STAFF"), true);
 
-  for (const actorRole of ["GENERAL_MANAGER", "BRANCH_ADMIN"]) {
+  for (const actorRole of ["GENERAL_MANAGER", "MANAGER"]) {
     const demoteAdmin = resolveRoleChangePolicy({
       actorUserId: "user-actor",
       actorRole,

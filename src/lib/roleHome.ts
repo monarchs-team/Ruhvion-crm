@@ -1,3 +1,4 @@
+import { dateWaitsFor } from "@/lib/visitDate";
 import { prisma } from "./prisma";
 import type { TenantContext } from "./auth";
 import { daysUntil, dueText, listAlerts, type AlertItem, type AlertTone } from "./alerts";
@@ -167,7 +168,7 @@ async function hr(ctx: TenantContext, alerts: AlertItem[]): Promise<Page> {
 
 const INSPECTION_LABELS: Record<string, string> = {
   COMPLETED: "Finished, the report is being written",
-  REPORT_CREATED: "Report waiting for the Manager",
+  REPORT_CREATED: "Report waiting for approval",
   VERIFIED: "Report approved",
   REPORT_VERIFIED: "Report approved",
 };
@@ -199,7 +200,7 @@ async function siteInspector(ctx: TenantContext): Promise<Page> {
         title: "Your visits", empty: "No inspection is planned for you.", path: "/crm#inspections",
         items: visits.map((i) => {
           const days = daysUntil(i.scheduledAt, now);
-          return { ...item(i, [dueText(days), day(i.scheduledAt), i.enquiry.pocName, place(i)].filter(Boolean).join(" · "), days < 0 ? "red" : days === 0 ? "amber" : null), phone: i.enquiry.pocMobile || undefined, address: place(i) || undefined };
+          return { ...item(i, [dateWaitsFor(i) === "VISITOR" ? "Accept the date" : dateWaitsFor(i) === "OFFICE" ? "The office answers your date" : "", dueText(days), day(i.scheduledAt), i.enquiry.pocName, place(i)].filter(Boolean).join(" · "), days < 0 ? "red" : days === 0 ? "amber" : null), phone: i.enquiry.pocMobile || undefined, address: place(i) || undefined };
         }),
       },
       { title: "Sent back to you", empty: "Nothing was sent back.", path: "/crm#inspections", items: back.map((i) => ({ ...item(i, i.notes || "Open it to see what needs to change", "red"), phone: i.enquiry.pocMobile || undefined, address: place(i) || undefined })) },

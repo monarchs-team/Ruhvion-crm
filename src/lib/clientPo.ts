@@ -23,6 +23,22 @@ export const PO_RECEIVED_WHERE: Prisma.QuotationWhereInput = {
 /** The client's PO is in the CRM, verified or not, so nobody has to ask the client for it. */
 export const hasClientPo = (q: { poStatus: string }) => q.poStatus === "RECEIVED" || q.poStatus === "TO_VERIFY";
 
+type NamedQuote = { id: string; estimationId?: string | null; subject?: string | null };
+
+/** The one quotation for the client. An approved estimation names it "… — Overall Quotation" and the others "… — supplier". */
+export const isOverallQuote = (q: { subject?: string | null }) => /\boverall\b/i.test((q.subject ?? "").split(" — ").pop() ?? "");
+
+/** A supplier's part of an overall quotation. It is only printed: the client gets, and orders, the overall one. */
+export function isSupplierCopy(q: NamedQuote, others: NamedQuote[]): boolean {
+  return Boolean(q.estimationId) && !isOverallQuote(q) && others.some((o) => o.id !== q.id && o.estimationId === q.estimationId && isOverallQuote(o));
+}
+
+/** The overall quotation keeps its name when its subject is edited, because the rules above go by it. */
+export function keepOverallName(saved: string | null, next: string | null): string | null {
+  if (!isOverallQuote({ subject: saved }) || isOverallQuote({ subject: next })) return next;
+  return next ? `${next} — Overall Quotation` : "Overall Quotation";
+}
+
 /** The quotations of one job: every quotation of the same enquiry, or without one, of the same estimation. */
 export function jobKey(q: { id: string; enquiryId: string | null; estimationId: string | null }): string {
   return q.enquiryId ?? q.estimationId ?? q.id;

@@ -673,6 +673,9 @@ model SiteInspection {
   inspectorUserId String?
   inspectorName   String
   scheduledAt     DateTime
+  dateStatus           String?   // PROPOSED | AGREED, the same as for a site visit
+  dateWith             String?
+  dateLog              Json?
   actualDate           DateTime?
   measurements         String?
   siteConditions       String?
@@ -977,12 +980,14 @@ model Quotation {
   approvedAt      DateTime?
   rejectionReason String?
   clientStage     String    @default("OPEN")  // OPEN | SENT | CONFIRMED | DECLINED
-  poStatus        String    @default("NONE")  // NONE | AWAITING_PO | TO_VERIFY | RECEIVED | REVISED
+  poStatus        String    @default("NONE")  // NONE | AWAITING_PO | TO_VERIFY | RECEIVED | REVISED | NOT_SELECTED
   poRemarks       String?
   clientPoNumber      String?
   clientPoDate        DateTime?
   clientPoUrl         String?
   sentAt              DateTime?
+  sentOffline         Boolean   @default(false) // handed over without an email from the CRM
+  sentNote            String?   // how and why it was sent that way
   confirmedAt         DateTime?
   scopeIncludes       String?
   scopeExcludes       String?
@@ -1378,7 +1383,17 @@ model SiteVisit {
   readyToStart   Boolean?
   notes          String?
   recordedBy     String?
-  status         String    @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED
+  dateStatus     String?   // PROPOSED | AGREED, empty for visits from before dates were agreed
+  dateWith       String?   // who answers a proposed date: VISITOR | OFFICE
+  dateLog        Json?     // every planned, asked and accepted date
+  scopeOfWorks   String?   // the scope as found on site
+  files          Json?     // photos, videos and documents of the visit
+  submittedBy    String?
+  submittedAt    DateTime?
+  verifiedBy     String?
+  verifiedAt     DateTime?
+  returnReason   String?   // why the report was sent back
+  status         String    @default("SCHEDULED") // SCHEDULED | SUBMITTED | COMPLETED (verified) | CANCELLED
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

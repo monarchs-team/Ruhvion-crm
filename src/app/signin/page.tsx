@@ -4,10 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowUpRight, Eye, EyeOff, Moon, Sun } from "lucide-react";
 
+/** Only the email address stays on the device. The password is never kept here. */
+const EMAIL_KEY = "ruvian:sign-in-email";
+
 export default function SignInPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [nvTheme, setNvTheme] = useState<"dark" | "light">("dark");
@@ -18,6 +22,7 @@ export default function SignInPage() {
       const active: "dark" | "light" = saved === "light" ? "light" : "dark";
       setNvTheme(active);
       document.documentElement.classList.toggle("dark", active === "dark");
+      setEmail((typed) => typed || localStorage.getItem(EMAIL_KEY) || "");
     } catch {
       // ignore
     }
@@ -42,7 +47,7 @@ export default function SignInPage() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, remember: true }),
+        body: JSON.stringify({ email, password, remember }),
       });
       const raw = await res.text();
       let json: any = null;
@@ -55,6 +60,12 @@ export default function SignInPage() {
       }
       if (!res.ok || !json) {
         throw new Error(json?.error || `Sign in failed (HTTP ${res.status})`);
+      }
+      try {
+        if (remember) localStorage.setItem(EMAIL_KEY, email.trim());
+        else localStorage.removeItem(EMAIL_KEY);
+      } catch {
+        // Private windows can refuse storage. The sign-in itself still works.
       }
       window.location.href = `/app/${json.company.slug}/dashboard`;
     } catch (err) {
@@ -128,6 +139,7 @@ export default function SignInPage() {
               </label>
               <input
                 type="email"
+                autoComplete="username"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -172,6 +184,11 @@ export default function SignInPage() {
                 </button>
               </div>
             </div>
+
+            <label className="flex cursor-pointer items-center gap-2.5 py-1 text-sm" style={{ color: "var(--nv-ink)" }}>
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="h-4 w-4 accent-[#f45d22]" />
+              Remember me on this device for 30 days
+            </label>
 
             <button
               type="submit"

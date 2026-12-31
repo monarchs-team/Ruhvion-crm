@@ -59,7 +59,7 @@ export interface UserExtraAccess {
 }
 
 export const ROLE_LABELS: Record<string, string> = {
-  BRANCH_ADMIN: "Branch Admin (Full Branch Access)",
+  BRANCH_ADMIN: "Branch Admin (Full Access)",
   MANAGER: "Manager (Full Operations)",
   SALES: "Sales (Leads, Enquiries, Inspections, Follow-ups)",
   ENGINEER: "Engineer (Site Reports, BOR & Projects, No Prices)",
@@ -173,7 +173,7 @@ const NO_ACCESS: ModulePermissions = { view: false, create: false, edit: false, 
 export function getPermissionsForRole(role: string, module: AppModule): ModulePermissions {
   const tier = getRoleTier(role);
 
-  if (tier === "SYSTEM_ADMIN" || tier === "ADMIN") return FULL;
+  if (tier === "SYSTEM_ADMIN" || hasAdminRights(tier)) return FULL;
 
   if (tier === "GENERAL_MANAGER") {
     return module === "settings" ? MGR_SETTINGS : MGR;
@@ -270,7 +270,7 @@ export function hasCompanyWideBranchAccess(
   isSystemAdmin = false,
   allBranchesAccess = false,
 ): boolean {
-  if (isSystemAdmin || role === "SYSTEM_ADMIN" || role === "ADMIN" || role === "GENERAL_MANAGER") {
+  if (isSystemAdmin || role === "SYSTEM_ADMIN" || hasAdminRights(role) || role === "GENERAL_MANAGER") {
     return true;
   }
   return allBranchesAccess;
@@ -294,11 +294,11 @@ export function canAssignRole(
   if (targetRole === "SYSTEM_ADMIN") {
     return actorIsSystemAdmin || actorRole === "SYSTEM_ADMIN";
   }
-  if (actorIsSystemAdmin || actorRole === "SYSTEM_ADMIN" || actorRole === "ADMIN") {
+  if (actorIsSystemAdmin || actorRole === "SYSTEM_ADMIN" || hasAdminRights(actorRole)) {
     return true;
   }
   if (actorRole === "GENERAL_MANAGER") {
-    return targetRole !== "ADMIN";
+    return !hasAdminRights(targetRole);
   }
   if (actorRole === "BRANCH_ADMIN") {
     return !["ADMIN", "GENERAL_MANAGER"].includes(targetRole);
@@ -353,7 +353,16 @@ export const ACCESS_CHOICES = {
   accountantOrdersAndHires: false,
   hrApprovesPayroll: false,
   viewerSeesPrices: false,
+  /** A Branch Admin has everything a Company Admin has: all branches, all settings and every user. */
+  branchAdminIsAdmin: true,
+  /** The General Manager may also take the Manager's steps. Off: the Manager approves an estimation first, then the GM. */
+  gmTakesManagerSteps: false,
+  /** A Branch Admin writes a reason with every approval, as someone standing in for the Manager or GM. */
+  branchAdminWritesReason: false,
 };
+
+/** Roles with a Company Admin's rights inside the company. */
+const hasAdminRights = (role: string) => role === "ADMIN" || (role === "BRANCH_ADMIN" && ACCESS_CHOICES.branchAdminIsAdmin);
 
 /** Budget, actual cost and margin of a project. The quoted value only needs price access. */
 export function canViewCosts(role: string, isSystemAdmin = false, extraAccess?: UserExtraAccess | null): boolean {
@@ -411,9 +420,9 @@ export function isFullAccessApprover(role: string, isSystemAdmin = false): boole
   return isSystemAdmin || role === "SYSTEM_ADMIN" || role === "ADMIN" || role === "BRANCH_ADMIN";
 }
 
-/** A Branch Admin decides in place of the Manager or GM, so each decision needs a written reason. */
+/** Whether each approval of this person needs a written reason. Sending something back always needs one. */
 export function needsApprovalReason(role: string, isSystemAdmin = false): boolean {
-  return !isSystemAdmin && role === "BRANCH_ADMIN";
+  return !isSystemAdmin && role === "BRANCH_ADMIN" && ACCESS_CHOICES.branchAdminWritesReason;
 }
 
 /**
@@ -437,9 +446,14 @@ export function canApproveEstimationStage(
   isSystemAdmin = false,
 ): boolean {
   if (isFullAccessApprover(role, isSystemAdmin)) return true;
-  if (stage === "MANAGER") return role === "MANAGER";
+  if (stage === "MANAGER") return role === "MANAGER" || (role === "GENERAL_MANAGER" && ACCESS_CHOICES.gmTakesManagerSteps);
   if (stage === "GENERAL_MANAGER") return role === "GENERAL_MANAGER";
   return false;
+}
+
+/** Gives the Manager's and the GM's approval of an estimation in one step. */
+export function approvesBothStages(role: string, isSystemAdmin = false): boolean {
+  return canApproveEstimationStage(role, "MANAGER", isSystemAdmin) && canApproveEstimationStage(role, "GENERAL_MANAGER", isSystemAdmin);
 }
 
 /** Checks readiness, prepares schedules and reviews an engineer's date changes before the Manager does. */
@@ -471,7 +485,7 @@ export function canApproveQuotation(role: string, isSystemAdmin = false): boolea
 }
 
 export function isCompanyWideRole(role: string): boolean {
-  return role === "SYSTEM_ADMIN" || role === "ADMIN" || role === "GENERAL_MANAGER";
+  return role === "SYSTEM_ADMIN" || hasAdminRights(role) || role === "GENERAL_MANAGER";
 }
 
 export interface NewMembershipBranchInput {

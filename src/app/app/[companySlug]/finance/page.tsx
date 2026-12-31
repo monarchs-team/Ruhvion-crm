@@ -14,6 +14,7 @@ import { canViewBank } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 const TABS = ["invoices", "billing", "payments", "receivables", "expenses", "cheques", "accounts", "pnl", "daybook"] as const;
 type TabId = (typeof TABS)[number];
@@ -275,7 +276,7 @@ export default function FinancePage() {
                       {e.billUrl && <a className="block font-semibold text-brand-700 hover:underline" href={e.billUrl} target="_blank" rel="noreferrer">{e.billName || "Bill"}</a>}
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      <span className="font-mono text-[11px]">{e.project?.projectCode || "Overhead"}</span>
+                      <span className="font-mono text-[11px]">{e.project?.projectCode || "Overhead"}</span><JobCode id={e.projectId} />
                       {e.project && <span className="block text-slate-500">{isCategory(e.category) ? CATEGORY_LABELS[e.category as CostCategory] : "No category"}</span>}
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(e.totalAmount, "")}</td>

@@ -63,7 +63,7 @@ interface DashboardData {
 }
 
 /**
- * Overview. The address decides the view: #portfolio, or #portfolio/7F3A-91C2 for one deal, and #figures for the
+ * Overview. The address decides the view: #portfolio, or #portfolio/L10-E45-Q1 for one job, and #figures for the
  * company's numbers where the role starts with its own work.
  */
 export default function OverviewPage() {
@@ -100,7 +100,7 @@ export default function OverviewPage() {
           { id: "portfolio", label: "#portfolio" },
         ]}
       />
-      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.split("/")[1] ?? "") || null} /> : inFigures ? <TodayView companySlug={companySlug} /> : today}
+      {inPortfolio ? <PortfolioExplorer key={hash} companySlug={companySlug} openHash={decodeURIComponent(hash.slice("#portfolio/".length)) || null} /> : inFigures ? <TodayView companySlug={companySlug} /> : today}
     </div>
   );
 }

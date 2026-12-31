@@ -10,6 +10,7 @@ import { daysBetween, lastFinish } from "@/lib/schedule";
 import { DailyReportForm } from "@/components/app/DailyReportForm";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, TableRecordsSkeleton, Tabs, Textarea } from "@/components/ui/primitives";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 export type Send = (body: Record<string, unknown>, message: string) => Promise<void>;
@@ -97,6 +98,7 @@ export function SiteWork({ apiFetch, openId, onOpen, onChanged, onNewDates }: { 
               <div className="min-w-0">
                 <p className="text-base font-bold text-slate-900 dark:text-stone-100">{p.name}</p>
                 <p className={muted}><span className="font-mono">{p.projectCode}</span> · {p.clientName}{p.siteLocation ? ` · ${p.siteLocation}` : ""}</p>
+                <JobCode id={p.id} className="mt-0.5 max-w-none" />
                 <p className="mt-1.5 text-sm text-slate-700 dark:text-stone-300">{statusLine(p, today)}</p>
               </div>
               <div className="flex shrink-0 flex-wrap gap-2">
@@ -253,18 +255,44 @@ function People({ project: p, data, today, send }: { project: SiteProject; data:
   );
 }
 
+/** The company's employees to choose from. Somebody who is busy on these days can't be chosen, and the list says why. */
+export function PeoplePicker({ employees, busy, from, to, requestId, chosen, onChange }: { employees: Employee[]; busy: BusyPeriod[]; from: string; to: string; requestId?: string; chosen: string[]; onChange: (ids: string[]) => void }) {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const shown = employees.filter((e) => !query || `${e.fullName} ${e.designation}`.toLowerCase().includes(query));
+  return (
+    <>
+      <Field label="Find by name or trade"><Input type="search" value={search} placeholder="For example: welder" onChange={(e) => setSearch(e.target.value)} /></Field>
+      <ul className="max-h-80 divide-y divide-stone-200/80 overflow-y-auto rounded-2xl border border-stone-200 px-3 dark:divide-zinc-800 dark:border-zinc-700">
+        {shown.map((e) => {
+          const busyText = clash(busy, e.id, from, to, requestId);
+          return (
+            <li key={e.id}>
+              <label className={cn("flex min-h-12 items-center gap-3 py-2", busyText ? "opacity-60" : "cursor-pointer")}>
+                <input type="checkbox" className="h-5 w-5 accent-brand-600" disabled={Boolean(busyText)} checked={!busyText && chosen.includes(e.id)} onChange={(ev) => onChange(ev.target.checked ? [...chosen, e.id] : chosen.filter((x) => x !== e.id))} />
+                <span className="min-w-0">
+                  <span className={cn("block text-sm", strong)}>{e.fullName}</span>
+                  <span className={cn("block", muted)}>{e.designation}{busyText ? `. ${busyText}` : ""}</span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+        {shown.length === 0 && <li className="py-4 text-sm text-stone-500">Nobody found</li>}
+      </ul>
+    </>
+  );
+}
+
 function PeopleForm({ project: p, request, data, today, send, onDone }: { project: SiteProject; request?: ManpowerRequest; data: SiteData; today: string; send: Send; onDone: () => void }) {
   const firstStart = p.activities.reduce((first, a) => (a.startDate < first ? a.startDate : first), p.activities[0]?.startDate ?? today);
   const [from, setFrom] = useState(request?.people[0]?.startDate ?? (firstStart > today ? firstStart : today));
   const [to, setTo] = useState(request?.people[0]?.finishDate ?? lastFinishOf(p, today));
   const [chosen, setChosen] = useState<string[]>(request?.people.map((x) => x.employeeId) ?? []);
   const [note, setNote] = useState(request?.note ?? "");
-  const [search, setSearch] = useState("");
   const { busy, error, setError, run } = useAction();
 
   const reason = new Map(data.employees.map((e) => [e.id, clash(data.busy, e.id, from, to, request?.id)]));
-  const query = search.trim().toLowerCase();
-  const shown = data.employees.filter((e) => !query || `${e.fullName} ${e.designation}`.toLowerCase().includes(query));
   const free = chosen.filter((id) => !reason.get(id));
 
   return (
@@ -282,24 +310,7 @@ function PeopleForm({ project: p, request, data, today, send, onDone }: { projec
         <Field label="First day" required><Input type="date" required value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="Last day" required><Input type="date" required min={from} value={to} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
-      <Field label="Find by name or trade"><Input type="search" value={search} placeholder="For example: welder" onChange={(e) => setSearch(e.target.value)} /></Field>
-      <ul className="max-h-80 divide-y divide-stone-200/80 overflow-y-auto rounded-2xl border border-stone-200 px-3 dark:divide-zinc-800 dark:border-zinc-700">
-        {shown.map((e) => {
-          const busyText = reason.get(e.id);
-          return (
-            <li key={e.id}>
-              <label className={cn("flex min-h-12 items-center gap-3 py-2", busyText ? "opacity-60" : "cursor-pointer")}>
-                <input type="checkbox" className="h-5 w-5 accent-brand-600" disabled={Boolean(busyText)} checked={!busyText && chosen.includes(e.id)} onChange={(ev) => setChosen(ev.target.checked ? [...chosen, e.id] : chosen.filter((id) => id !== e.id))} />
-                <span className="min-w-0">
-                  <span className={cn("block text-sm", strong)}>{e.fullName}</span>
-                  <span className={cn("block", muted)}>{e.designation}{busyText ? `. ${busyText}` : ""}</span>
-                </span>
-              </label>
-            </li>
-          );
-        })}
-        {shown.length === 0 && <li className="py-4 text-sm text-stone-500">Nobody found</li>}
-      </ul>
+      <PeoplePicker employees={data.employees} busy={data.busy} from={from} to={to} requestId={request?.id} chosen={chosen} onChange={setChosen} />
       <Field label="Note for HR (optional)"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <ErrorNote text={error} />
       <FormDraft

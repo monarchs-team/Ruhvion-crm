@@ -11,6 +11,7 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, EmptyState, Field, Modal, PageHeader, PageRecordsSkeleton, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 type Item = Omit<ApprovalItem, "waitingSince"> & { waitingSince: string };
 
@@ -117,6 +118,7 @@ export default function ApprovalsPage() {
                   </Link>
                   <span className="text-sm font-semibold text-slate-900 dark:text-stone-100">{item.title}</span>
                 </div>
+                <JobCode id={item.projectId ?? item.key.split(":")[1]} className="max-w-none" />
                 {item.detail && <p className="line-clamp-2 text-xs text-stone-600 first-letter:uppercase dark:text-zinc-400">{item.detail}</p>}
                 <p className="text-xs text-stone-500 dark:text-zinc-400" title={formatDate(item.waitingSince)}>
                   {waitingText(item.waitingSince)}
@@ -162,7 +164,7 @@ export default function ApprovalsPage() {
           >
             <p className="text-sm text-stone-600 dark:text-stone-300">
               {request.decision === "approve"
-                ? "You are approving in place of the Manager or GM. Your reason is kept on record and they are told."
+                ? "Your reason is kept on record."
                 : `${kindLabel(request.item.kind)} for ${request.item.title} will not be approved.`}
             </p>
             {keepsReason && (

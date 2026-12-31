@@ -107,7 +107,8 @@ export async function endSessions(where: { id: string } | { userId: string; comp
   await Promise.all(sessions.flatMap((s) => [cache.delete(`ctx:${s.id}:*`), cache.delete(`ctx:${s.id}:${s.company.slug}`)])).catch(() => {});
 }
 
-export async function setSessionCookie(jwt: string, expiresAt: Date) {
+/** Without `remember` the browser forgets the sign-in when it is closed. */
+export async function setSessionCookie(jwt: string, expiresAt: Date, remember = true) {
   const cookieStore = await cookies();
   const isHttps = (process.env.APP_URL || "").startsWith("https://");
   cookieStore.set(SESSION_COOKIE_NAME, jwt, {
@@ -115,7 +116,7 @@ export async function setSessionCookie(jwt: string, expiresAt: Date) {
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production" && isHttps,
     path: "/",
-    expires: expiresAt,
+    ...(remember ? { expires: expiresAt } : {}),
   });
 }
 
@@ -159,7 +160,7 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
     if (session.userId !== uid || session.companyId !== cid) return null;
     if (!session.user.isActive || !session.company.isActive) return null;
 
-    const [membership, defaultBranch] = await Promise.all([
+    const [membership, branches] = await Promise.all([
       prisma.membership.findUnique({
         where: {
           companyId_userId: {
@@ -171,9 +172,9 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
           branchAssignments: { select: { branchId: true } },
         },
       }),
-      prisma.branch.findFirst({
-        where: { companyId: session.companyId, isDefault: true, isActive: true },
-        select: { id: true },
+      prisma.branch.findMany({
+        where: { companyId: session.companyId, isActive: true },
+        select: { id: true, isDefault: true },
       }),
     ]);
 
@@ -203,8 +204,8 @@ export async function getTenantContext(expectedSlug?: string): Promise<TenantCon
       role: membership.role,
       extraAccess: normalizeExtraAccess(membership.extraAccess),
       allBranchesAccess,
-      allowedBranchIds: membership.branchAssignments.map((b) => b.branchId),
-      defaultBranchId: defaultBranch?.id ?? null,
+      allowedBranchIds: branchesOfMember(membership.branchAssignments.map((b) => b.branchId), branches.map((b) => b.id)),
+      defaultBranchId: branches.find((b) => b.isDefault)?.id ?? null,
       sessionId: session.id,
     };
     await getHybridCache().set(cacheKey, tenantCtx, 30).catch(() => {});
@@ -263,6 +264,10 @@ export async function requireTenant(
   noteWho({ companyId: ctx.companyId, userId: ctx.userId, sessionId: ctx.sessionId });
   return { ctx };
 }
+
+/** A company with one branch has nothing to divide, so a member without a branch works in that one. */
+export const branchesOfMember = (assigned: string[], companyBranches: string[]) =>
+  assigned.length === 0 && companyBranches.length === 1 ? companyBranches : assigned;
 
 export function canAccessBranchRecord(
   ctx: Pick<TenantContext, "allBranchesAccess" | "allowedBranchIds">,

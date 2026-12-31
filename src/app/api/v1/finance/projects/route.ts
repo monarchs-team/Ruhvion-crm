@@ -156,7 +156,7 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
         }
 
         case "ask_budget": {
-          if (project.budgetRequests.some((r) => r.status === "PENDING" && r.category === body.category)) return refuse("A request for this category is already waiting for the Manager", 409);
+          if (project.budgetRequests.some((r) => r.status === "PENDING" && r.category === body.category)) return refuse("A request for this category is already waiting for approval", 409);
           await tx.budgetRequest.create({ data: { companyId: ctx.companyId, projectId: project.id, category: body.category, amount: body.amount, reason: body.reason, requestedById: ctx.userId, requestedByName: ctx.userName } });
           return { audit: `Asked for ${ctx.currency} ${body.amount} more ${body.category.toLowerCase()} budget for ${project.projectCode}: ${body.reason}` };
         }

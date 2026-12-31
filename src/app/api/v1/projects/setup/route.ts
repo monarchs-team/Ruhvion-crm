@@ -226,7 +226,7 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
     }
 
     const sendsBack = body.decision === "SEND_BACK";
-    const inPlaceOf = body.status === "PENDING_APPROVAL" ? "the Manager" : "the engineer";
+    const inPlaceOf = body.status === "PENDING_APPROVAL" ? "the approver" : "the engineer";
     const result = await locked(async (tx) => {
       const schedule = await tx.projectSchedule.findUnique({ where: { id: body.scheduleId } });
       if (!schedule || schedule.status !== body.status) return refuse("Someone has already decided this. Reload the page to see the current state.", 409);

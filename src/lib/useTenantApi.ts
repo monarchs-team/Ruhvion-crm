@@ -2,6 +2,7 @@
 
 import { useCallback } from "react";
 import { trackSave } from "@/lib/drafts";
+import { jobCodesChanged } from "@/lib/useJobCodes";
 
 /** A refused request, with whatever the server sent along with the message. */
 export class ApiError extends Error {
@@ -65,7 +66,9 @@ export function useTenantApi(companySlug: string) {
         }
       }
 
-      return run;
+      const saved = await run;
+      jobCodesChanged(companySlug);
+      return saved;
     },
     [companySlug],
   );

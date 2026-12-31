@@ -7,7 +7,9 @@ import { useHashView } from "@/lib/useHashView";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { EngineerFields, PoHandover } from "@/components/app/PoHandover";
+import { JobCode } from "@/components/app/JobCode";
 import { HandoverDocuments } from "@/components/app/HandoverDocuments";
+import { ReasonDialog } from "@/components/app/ReasonDialog";
 import { ProjectSchedules } from "@/components/app/ProjectSchedules";
 import { SiteWork } from "@/components/app/SiteWork";
 import { canViewSiteWork } from "@/lib/permissions";
@@ -18,6 +20,9 @@ import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["handover", "site_visits", "projects", "schedule", "site", "work_orders", "drawings", "variance"] as const;
 type TabId = (typeof TABS)[number];
+
+/** Work that had started goes on where it was. Otherwise the project waits to be started. */
+const resumeTo = (p: { progressPct: number; schedules: { status: string }[] }) => (p.progressPct > 0 && p.schedules.some((s) => s.status === "ACTIVE") ? "IN_PROGRESS" : "OPEN");
 
 export default function ProjectsPage() {
   const { companySlug } = useParams<{ companySlug: string }>();
@@ -33,6 +38,7 @@ export default function ProjectsPage() {
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirm, setConfirm] = useState<{ entity: string; id: string; label: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState<{ title: string; confirmLabel: string; payload: Record<string, string>; done: string } | null>(null);
   const [scheduleOf, setScheduleOf] = useState<string | null>(null);
   const [siteOf, setSiteOf] = useState<string | null>(null);
   const [newDates, setNewDates] = useState<{ code: string; finishDate: string } | null>(null);
@@ -50,7 +56,7 @@ export default function ProjectsPage() {
     // Open on received POs when any are waiting, or when CRM sent the person here for one.
     const po = new URLSearchParams(window.location.search).get("po");
     setFocusPo(po);
-    setTab((t) => t ?? (po || json.handover.length > 0 ? "handover" : "projects"));
+    setTab((t) => t ?? (po || json.handover.length + json.waiting.length > 0 ? "handover" : "projects"));
     return json;
   }, [apiFetch]);
 
@@ -59,7 +65,7 @@ export default function ProjectsPage() {
   }, [load]);
 
   useHashView((view, id) => {
-    if (view === "documents") setTab("work_orders");
+    if (view === "documents") setTab((t) => (t === "handover" ? t : "work_orders"));
     setDocumentsOf(view === "documents" ? id || null : null);
     setScheduleOf(view === "schedule" ? id || null : null);
     setSiteOf(view === "site" ? id || null : null);
@@ -140,7 +146,7 @@ export default function ProjectsPage() {
         active={tab}
         onChange={(id) => setTab(id as TabId)}
         tabs={[
-          { id: "handover", label: "Received POs", count: data.handover.length },
+          { id: "handover", label: "Client POs", count: data.handover.length + data.waiting.length },
           { id: "work_orders", label: "Work Orders (IWO)", count: data.workOrders.length },
           { id: "site_visits", label: "Site Visits", count: data.siteVisits.length },
           { id: "projects", label: "Projects & Jobcards", count: data.projects.length },
@@ -154,6 +160,9 @@ export default function ProjectsPage() {
       {tab === "handover" && (
         <PoHandover
           items={data.handover}
+          waiting={data.waiting}
+          isEngineer={role === "PROJECT_ENGINEER"}
+          onDocuments={(id) => openInAddress(`documents/${id}`)}
           employees={data.employees}
           canCreate={canCreate && role !== "PROJECT_ENGINEER"}
           canEdit={canEdit}
@@ -197,15 +206,15 @@ export default function ProjectsPage() {
               <tbody className="divide-y divide-slate-100">
                 {data.siteVisits.map((v: any) => (
                   <tr key={v.id}>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{v.visitNo}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{v.visitNo}<JobCode id={v.id} /></td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono">{v.workOrder.iwoNo}</td>
                     <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{v.workOrder.clientName || "—"}</p><p className="text-[10px] text-slate-500">{v.workOrder.siteLocation}</p></td>
                     <td className="py-2.5 pr-3">{v.visitorName}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.visitedAt || v.scheduledAt)}</td>
                     <td className="py-2.5 pr-3 max-w-xs">{v.findings || v.notes || "—"}</td>
-                    <td className="py-2.5 pr-3"><Badge status={v.status} label={v.status === "COMPLETED" ? (v.readyToStart ? "Ready to start" : "Site not ready") : undefined} /></td>
+                    <td className="py-2.5 pr-3"><Badge status={v.status} label={v.stage} /></td>
                     <td className="py-2.5 whitespace-nowrap">
-                      {canManage && v.status === "SCHEDULED" && <Button size="sm" variant="ghost" onClick={() => patch({ entity: "site_visit", id: v.id, status: "CANCELLED" }, `${v.visitNo} cancelled`)}>Cancel visit</Button>}
+                      {canManage && ["SCHEDULED", "SUBMITTED"].includes(v.status) && <Button size="sm" variant="ghost" onClick={() => patch({ entity: "site_visit", id: v.id, status: "CANCELLED" }, `${v.visitNo} cancelled`)}>Cancel visit</Button>}
                     </td>
                   </tr>
                 ))}
@@ -217,13 +226,13 @@ export default function ProjectsPage() {
 
       {tab === "projects" && (
         <Card className="p-4 overflow-x-auto">
-          {data.projects.length === 0 ? <EmptyState title="No projects yet" description="Follow the handover flow: PO Received → Work Order → Site Visits → Project Craft." /> : (
+          {data.projects.length === 0 ? <EmptyState title="No projects yet" description="Follow the handover flow: Client PO, work order, site visit, job order." /> : (
             <table className="w-full text-left text-xs">
               <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name / Client</th><th className="py-2 pr-3">Engineers</th>{showPrices && <><th className="py-2 pr-3 whitespace-nowrap">Quoted</th>{showCosts && <><th className="py-2 pr-3 whitespace-nowrap">Budget</th><th className="py-2 pr-3 whitespace-nowrap">Actual</th></>}</>}<th className="py-2 pr-3">Progress</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {data.projects.map((p: any) => (
                   <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{p.projectCode}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{p.projectCode}<JobCode id={p.id} /></td>
                     <td className="py-2.5 pr-3"><Badge label={p.jobType} /></td>
                     <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{p.name}</p><p className="text-[10px] text-slate-500">{p.clientName}</p></td>
                     <td className="py-2.5 pr-3 text-[11px]">
@@ -240,23 +249,19 @@ export default function ProjectsPage() {
                       </>
                     )}
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      {canEdit && p.schedules.length === 0 ? (
-                        <select className="rounded border border-slate-200 px-1.5 py-1 text-[11px]" value={p.progressPct} onChange={(e) => patch({ entity: "project_update", id: p.id, progressPct: Number(e.target.value) }, "Progress updated")}>
-                          {[0, 15, 30, 45, 55, 70, 85, 100].map((pct) => <option key={pct} value={pct}>{pct}%</option>)}
-                        </select>
-                      ) : `${p.progressPct}%`}
+                      {p.progressPct}%
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">
-                      {canManage ? (
-                        <select className="rounded border border-slate-200 px-1.5 py-1 text-[11px]" value={p.status} onChange={(e) => patch({ entity: "project_update", id: p.id, status: e.target.value }, "Project status updated")}>
-                          {["OPEN", "IN_PROGRESS", "ON_HOLD", "COMPLETED", "CANCELLED"].map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
-                        </select>
-                      ) : <Badge status={p.status} />}
-                      <p className="mt-1 text-[11px] text-slate-500">{p.stage}</p>
+                      <Badge status={p.status} label={p.stage} />
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         {showCosts && <Button size="sm" variant="secondary" onClick={() => setSelected(p)}><Eye className="h-3 w-3" /> Costing</Button>}
+                        {canManage && p.status === "IN_PROGRESS" && <Button size="sm" onClick={() => patch({ entity: "project_update", id: p.id, status: "COMPLETED" }, `${p.projectCode} is finished`)}>Finish</Button>}
+                        {canManage && p.status === "ON_HOLD" && <Button size="sm" onClick={() => patch({ entity: "project_update", id: p.id, status: resumeTo(p) }, `${p.projectCode} goes on`)}>Resume</Button>}
+                        {canManage && ["OPEN", "IN_PROGRESS"].includes(p.status) && <Button size="sm" variant="ghost" onClick={() => setAsking({ title: `Put ${p.projectCode} on hold`, confirmLabel: "Put on hold", payload: { entity: "project_update", id: p.id, status: "ON_HOLD" }, done: `${p.projectCode} is on hold` })}>Hold</Button>}
+                        {canManage && ["OPEN", "IN_PROGRESS", "ON_HOLD"].includes(p.status) && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setAsking({ title: `Cancel ${p.projectCode}`, confirmLabel: "Cancel the project", payload: { entity: "project_update", id: p.id, status: "CANCELLED" }, done: `${p.projectCode} is cancelled` })}>Cancel</Button>}
+                        {canManage && ["COMPLETED", "CANCELLED"].includes(p.status) && <Button size="sm" variant="ghost" onClick={() => patch({ entity: "project_update", id: p.id, status: resumeTo(p) }, `${p.projectCode} is open again`)}>Reopen</Button>}
                         {canManage && <Button size="sm" variant="ghost" aria-label="Edit project" onClick={() => { setEditingId(p.id); setForm(p); setModal("project"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete project" onClick={() => setConfirm({ entity: "project", id: p.id, label: `${p.projectCode} (${p.name})` })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
@@ -277,23 +282,17 @@ export default function ProjectsPage() {
               <tbody className="divide-y divide-slate-100">
                 {data.workOrders.map((w: any) => (
                   <tr key={w.id}>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{w.iwoNo}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{w.iwoNo}<JobCode id={w.id} /></td>
                     <td className="py-2.5 pr-3 font-semibold">{w.project ? `${w.project.projectCode} — ${w.project.clientName}` : `${w.clientName || "—"} (project not created yet)`}</td>
                     <td className="py-2.5 pr-3">{w.clientPoNumber || "—"}</td>
                     <td className="py-2.5 pr-3">{w.assignedTo || "—"}</td>
                     <td className="py-2.5 pr-3">
-                      {canManage ? (
-                        <select className="rounded border border-slate-200 px-1.5 py-1 text-[11px]" value={w.status} onChange={(e) => patch({ entity: "work_order_status", id: w.id, status: e.target.value }, `Work order set to ${e.target.value}`)}>
-                          {["OPEN", "DRAFT", "PREPARED", "VERIFIED", "ISSUED", "IN_PROGRESS", "COMPLETED", "CANCELLED"].map((s) => (
-                            <option key={s} value={s}>{s.replace(/_/g, " ")}</option>
-                          ))}
-                        </select>
-                      ) : <Badge status={w.status} />}
+                      <Badge status={w.status} label={w.stage} />
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         <Button size="sm" variant="secondary" onClick={() => setDocumentsOf(w.id)}><FileText className="h-3 w-3" /> Documents</Button>
-                        {canManage && w.status !== "COMPLETED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "work_order_status", id: w.id, status: "COMPLETED" }, "Work order completed")}>Complete</Button>}
+                        {canManage && !w.projectId && w.status !== "CANCELLED" && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setAsking({ title: `Cancel ${w.iwoNo}`, confirmLabel: "Cancel the work order", payload: { entity: "work_order_status", id: w.id, status: "CANCELLED" }, done: `${w.iwoNo} is cancelled` })}>Cancel</Button>}
                         {canManage && <Button size="sm" variant="ghost" aria-label="Edit work order" onClick={() => { setEditingId(w.id); setForm(w); setModal("work_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete work order" onClick={() => setConfirm({ entity: "work_order", id: w.id, label: w.iwoNo })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
@@ -446,6 +445,10 @@ export default function ProjectsPage() {
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>
+
+      {asking && (
+        <ReasonDialog id={`${asking.payload.id}-${asking.payload.status}`} title={asking.title} label="Reason" confirmLabel={asking.confirmLabel} onClose={() => setAsking(null)} onConfirm={async (reason) => { await patch({ ...asking.payload, reason }, asking.done); setAsking(null); }} />
+      )}
 
       <ConfirmDialog
         open={Boolean(confirm)}

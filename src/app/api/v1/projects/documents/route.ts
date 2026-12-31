@@ -58,7 +58,7 @@ export async function GET(req: Request) {
         quotation: {
           include: {
             estimation: { include: { vendorQuotes: { select: { vendorName: true, quoteValue: true, quotationDocUrl: true } } } },
-            enquiry: { include: { drawings: true, inspections: { where: { status: { in: ["REPORT_CREATED", "REPORT_VERIFIED"] } }, orderBy: { createdAt: "desc" } } } },
+            enquiry: { include: { drawings: true, inspections: { where: { status: { in: ["REPORT_CREATED", "REPORT_VERIFIED"] } }, orderBy: { createdAt: "desc" } }, clarifications: true, bors: { where: { status: "FINALIZED" }, orderBy: { updatedAt: "desc" }, take: 1, include: { lines: true } } } },
           },
         },
       },
@@ -79,7 +79,7 @@ export async function GET(req: Request) {
     const site: HandoverDocument[] = [
       { name: `Work order ${order.iwoNo}`, detail: "Copy without prices, to print", path: printPath("engineer") },
       ...(enquiry?.inspections ?? []).flatMap((i) => {
-        const state = i.verifiedAt ? "approved" : "not approved yet";
+        const state = i.verifiedAt || i.status === "REPORT_VERIFIED" ? "approved" : "not approved yet";
         return [
           { name: "Site inspection report", detail: `To print, ${state}`, path: `/print/site-report/${i.id}` },
           ...(i.externalReportUrl ? [{ name: i.externalReportName || "Site inspection report", detail: `Site inspection report, ${state}`, url: safeUrl(i.externalReportUrl) }] : []),
@@ -114,6 +114,19 @@ export async function GET(req: Request) {
         showCosts && estimation
           ? [["Materials", estimation.purchaseTotal], ["Labour", estimation.labourTotal], ["Overheads", estimation.overheadTotal], ["Other", estimation.miscTotal]].map(([label, amount]) => ({ label, amount: num(amount) }))
           : [],
+      // What the engineers need to know about the job, without a single amount.
+      job: enquiry && {
+        enquiry: {
+          inquiryNo: enquiry.inquiryNo, companyName: enquiry.companyName, projectTitle: enquiry.projectTitle, scopeOfWorks: enquiry.scopeOfWorks, enquiryDate: enquiry.enquiryDate, deadlineDate: enquiry.deadlineDate,
+          pocName: enquiry.pocName, pocMobile: enquiry.pocMobile, pocEmail: enquiry.pocEmail, sitePersonName: enquiry.sitePersonName, siteContactNo: enquiry.siteContactNo, siteEmail: enquiry.siteEmail,
+          location: enquiry.location, address: enquiry.address, mapUrl: enquiry.mapUrl, referenceDrawingNo: enquiry.referenceDrawingNo, remarks: enquiry.remarks, clarifications: enquiry.clarifications,
+        },
+        inspection: enquiry.inspections[0] && {
+          inspectorName: enquiry.inspections[0].inspectorName, date: enquiry.inspections[0].actualDate ?? enquiry.inspections[0].scheduledAt, findings: enquiry.inspections[0].findings,
+          measurements: enquiry.inspections[0].measurements, siteConditions: enquiry.inspections[0].siteConditions, requirements: enquiry.inspections[0].requirements,
+        },
+        bor: enquiry.bors[0] && { borNo: enquiry.bors[0].borNo, notes: enquiry.bors[0].notes, items: enquiry.bors[0].lines.map((l) => ({ category: l.description, itemName: l.itemName, unit: l.unit, qty: num(l.qty), duration: l.notes })) },
+      },
       site,
       commercial,
     });

@@ -9,32 +9,15 @@ import { canPerform, canViewPrices, canViewSiteWork } from "@/lib/permissions";
 import { getOwnProjectScope, projectRights } from "@/lib/projectScope";
 import { MONEY_INCLUDE, projectAdvanceProblem } from "@/lib/projectCosts";
 import { withPortfolio } from "@/lib/portfolio/record";
+import { busyPeriods, saveManpowerRequest } from "@/lib/manpower";
 import { addDays, isDay } from "@/lib/schedule";
-import { clash, latestToday, projectProgress, REPORT_EDIT_DAYS, startProblem, validRange, workedHours, type BusyPeriod, type SiteFile } from "@/lib/siteWork";
+import { clash, latestToday, projectProgress, REPORT_EDIT_DAYS, startProblem, validRange, workedHours, type SiteFile } from "@/lib/siteWork";
 
 type Tx = Prisma.TransactionClient;
 
 const refuse = (error: string, status = 403) => NextResponse.json({ error }, { status });
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const REPORTS_SHOWN = 30;
-
-/** Approved leave and other manpower requests, from a day on. A request that waits for HR already holds its people. */
-async function busyPeriods(tx: Tx, companyId: string, from: Date): Promise<BusyPeriod[]> {
-  const [leaves, people] = await Promise.all([
-    tx.leaveRequest.findMany({ where: { companyId, status: "APPROVED", endDate: { gte: from } } }),
-    tx.manpowerPerson.findMany({
-      where: { finishDate: { gte: from }, request: { companyId, status: { in: ["PENDING", "CONFIRMED"] }, project: { status: { notIn: ["COMPLETED", "CANCELLED"] } } } },
-      include: { request: { select: { status: true, project: { select: { projectCode: true } } } } },
-    }),
-  ]);
-  return [
-    ...leaves.map((l) => ({ employeeId: l.employeeId, from: day(l.startDate), to: day(l.endDate), label: "On leave" })),
-    ...people.map((p) => ({
-      employeeId: p.employeeId, from: day(p.startDate), to: day(p.finishDate), requestId: p.requestId,
-      label: `${p.request.status === "CONFIRMED" ? "Works on" : "Asked for"} ${p.request.project.projectCode}`,
-    })),
-  ];
-}
 
 /** Progress of each activity from the latest report that mentions it. A finished activity is at 100. */
 function progressByCode(reports: { activities: unknown }[], finished: { activityCode: string }[]): Map<string, number> {
@@ -129,7 +112,7 @@ export async function GET(req: Request) {
     });
 
     // Who is free matters to the people who ask for them and to HR.
-    const planning = confirms || projects.some((p) => p.can.work);
+    const planning = confirms || Boolean(own) || projects.some((p) => p.can.work);
     const [employees, busy] = planning
       ? await Promise.all([
           prisma.employee.findMany({ where: { companyId: ctx.companyId, isActive: true }, select: { id: true, fullName: true, designation: true }, orderBy: [{ designation: "asc" }, { fullName: "asc" }] }),
@@ -206,25 +189,15 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
 
       switch (body.action) {
         case "request_people": {
-          if (!schedule) return refuse("Ask for people after the schedule is accepted", 409);
+          if (!schedule && !body.requestId) return refuse("Ask for people after the schedule is accepted", 409);
           if (!validRange(body.startDate, body.finishDate)) return refuse("The last day is before the first day", 400);
           const existing = body.requestId ? await tx.manpowerRequest.findFirst({ where: { id: body.requestId, projectId: project.id } }) : null;
           if (body.requestId && existing?.status !== "SENT_BACK") return refuse("This request can no longer be changed", 409);
           const waiting = await tx.manpowerRequest.findFirst({ where: { projectId: project.id, status: { not: "CONFIRMED" }, NOT: { id: body.requestId || "" } } });
           if (waiting) return refuse("Finish the request that is still open first", 409);
-          const employeeIds = [...new Set(body.employeeIds)];
-          const employees = await tx.employee.findMany({ where: { companyId: ctx.companyId, isActive: true, id: { in: employeeIds } }, select: { id: true, fullName: true } });
-          if (employees.length !== employeeIds.length) return refuse("One of the chosen people is not an active employee", 400);
-          const busy = await busyPeriods(tx, ctx.companyId, new Date(body.startDate));
-          for (const e of employees) {
-            const reason = clash(busy, e.id, body.startDate, body.finishDate, existing?.id);
-            if (reason) return refuse(`${e.fullName} is not free: ${reason}`, 409);
-          }
-          const data = { status: "PENDING", note: body.note || null, requestedById: ctx.userId, requestedByName: ctx.userName, requestedAt: new Date(), decidedByName: null, decidedAt: null, answer: null };
-          const people = { create: employeeIds.map((employeeId) => ({ employeeId, startDate: new Date(body.startDate), finishDate: new Date(body.finishDate) })) };
-          if (existing) await tx.manpowerRequest.update({ where: { id: existing.id }, data: { ...data, people: { deleteMany: {}, ...people } } });
-          else await tx.manpowerRequest.create({ data: { ...data, companyId: ctx.companyId, projectId: project.id, people } });
-          return { audit: `Asked HR for ${employees.length} people for ${project.projectCode}` };
+          const asked = await saveManpowerRequest(tx, ctx, { projectId: project.id, employeeIds: body.employeeIds, startDate: body.startDate, finishDate: body.finishDate, note: body.note, requestId: existing?.id });
+          if ("error" in asked) return refuse(asked.error, 409);
+          return { audit: `Asked HR for ${asked.count} people for ${project.projectCode}` };
         }
 
         case "decide_people": {
@@ -267,6 +240,7 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
           const problem = startProblem({ hasSchedule: Boolean(schedule), hasPeople: current.manpowerRequests.length > 0, advance: projectAdvanceProblem(current) });
           if (problem) return refuse(problem, 409);
           await tx.project.update({ where: { id: project.id }, data: { status: "IN_PROGRESS" } });
+          await tx.workOrder.updateMany({ where: { projectId: project.id, status: { not: "CANCELLED" } }, data: { status: "IN_PROGRESS" } });
           return { audit: `Started work on ${project.projectCode}` };
         }
 

@@ -7,14 +7,14 @@ import { z } from "zod";
 import { Enquiry, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite, TenantContext } from "@/lib/auth";
-import { canApproveEstimationStage, canApproveQuotation, canViewDirectory, canViewUserList, canViewPrices, isFullAccessApprover, needsApprovalReason, normalizeExtraAccess } from "@/lib/permissions";
+import { approvesBothStages, canApproveEstimationStage, canApproveQuotation, canPerform, canViewDirectory, canViewUserList, canViewPrices, isFullAccessApprover, needsApprovalReason, normalizeExtraAccess } from "@/lib/permissions";
 import { followUpsInBranch } from "@/lib/branchScope";
-import { getOwnInspections, mayReadList, panelsOf, refuseOtherPanel, refuseOtherRecords } from "@/lib/crmAccess";
+import { getOwnInspections, isMyInspection, mayReadList, panelsOf, refuseOtherPanel, refuseOtherRecords } from "@/lib/crmAccess";
 import { deleteWithCopy, type BinModel } from "@/lib/recycleBin";
 import { hidePrices } from "@/lib/redact";
 import { handleApiError, num, round2 } from "@/lib/api";
 import { withPortfolio } from "@/lib/portfolio/record";
-import { hasClientPo, isPoReceived, poDetailsChanged } from "@/lib/clientPo";
+import { hasClientPo, isOverallQuote, isPoReceived, isSupplierCopy, keepOverallName, poDetailsChanged } from "@/lib/clientPo";
 import { borLineMissing } from "@/lib/borState";
 import { withLeadFiles } from "@/lib/leadFiles";
 import { isBelowFloor } from "@/lib/approvals";
@@ -27,7 +27,8 @@ import { missingForInspection } from "@/lib/enquiryReady";
 import { canVisitSites, crmJobsOf, isVisitingJob } from "@/lib/nameLists";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
 import { borStep } from "@/lib/borState";
-import { deselectOthers, otherHasWork, refuseSecondPo, reselectOthers } from "@/lib/jobPo";
+import { answerDate, dateWaitsFor, proposeDate } from "@/lib/visitDate";
+import { deselectOthers, otherHasWork, overallQuotes, refuseSecondPo, reselectOthers, supplierCopyProblem } from "@/lib/jobPo";
 
 /** Records that carry amounts. People who cannot see prices cannot change them either. */
 const PRICED_ENTITIES = new Set([
@@ -44,10 +45,10 @@ function refusePricedEntity(ctx: TenantContext, entity: string) {
 
 const decisionNote = (body: any) => String(body.comments || body.rejectionReason || "").trim();
 
-/** A Branch Admin approves in place of the Manager or GM, so the record must say why. */
+/** Some roles have to write why they approve, see needsApprovalReason. */
 function refuseWithoutReason(ctx: TenantContext, body: any) {
   if (!needsApprovalReason(ctx.role, ctx.isSystemAdmin) || decisionNote(body).length >= 3) return null;
-  return NextResponse.json({ error: "Write a reason. A Branch Admin approves in place of the Manager or GM, and the reason is kept on record.", needsReason: true }, { status: 400 });
+  return NextResponse.json({ error: "Write a reason. It is kept on record.", needsReason: true }, { status: 400 });
 }
 
 function recordApproval(
@@ -71,9 +72,9 @@ function recordApproval(
   });
 }
 
-/** Final approval follows the Manager's, except below the commercial floor, where only the GM may decide. */
+/** Final approval follows the first one, unless this person may give both or the price is below the commercial floor. */
 function canGiveFinalApproval(ctx: TenantContext, est: { status: string; proposedQuoteValue: unknown; commercialFloor: unknown }) {
-  return est.status === "MANAGER_APPROVED" || isFullAccessApprover(ctx.role, ctx.isSystemAdmin) || isBelowFloor(est);
+  return est.status === "MANAGER_APPROVED" || approvesBothStages(ctx.role, ctx.isSystemAdmin) || isBelowFloor(est);
 }
 
 async function refuseInspectionStart(companyId: string, enq: Enquiry) {
@@ -570,7 +571,7 @@ export async function GET(req: Request) {
         })),
         listed("boqs", () => prisma.boq.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, quotation: { select: { quoteNo: true } } }, orderBy: { updatedAt: "desc" } })),
         listed("bors", () => prisma.bor.findMany({ where: { companyId, ...bf.where }, include: { lines: true, supplierOffers: { orderBy: { createdAt: "asc" } }, enquiry: { select: { inquiryNo: true } }, estimations: { select: { id: true, estNo: true, status: true } } }, orderBy: { updatedAt: "desc" } })),
-        listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } }, activities: { where: { stage: "QUOTATION", status: "OPEN" }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } })),
+        listed("quotations", () => prisma.quotation.findMany({ where: { companyId, ...bf.where }, include: { lines: true, enquiry: { select: { inquiryNo: true } }, estimation: { select: { estNo: true } }, workOrders: { where: { status: { not: "CANCELLED" } }, select: { id: true, iwoNo: true }, take: 1 }, projects: { select: { id: true, projectCode: true }, take: 1 }, activities: { where: { stage: "QUOTATION", status: "OPEN" }, select: { id: true, status: true, title: true } } }, orderBy: { updatedAt: "desc" } })),
         prisma.serviceItem.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.gradeCategory.findMany({ where: { companyId, isActive: true }, orderBy: { name: "asc" } }),
         prisma.invoice.findMany({ where: { companyId, status: { not: "VOID" } }, select: { clientId: true, grandTotal: true, paidAmount: true } }),
@@ -1352,13 +1353,14 @@ async function postHandler(req: Request) {
       const notReady = await refuseInspectionStart(ctx.companyId, enq);
       if (notReady) return notReady;
 
+      const inspectionDate = { ...proposeDate({}, "OFFICE", ctx.userName, new Date(data.scheduledAt)) };
       const insp = await prisma.siteInspection.create({
         data: {
           companyId: ctx.companyId,
           branchId: enq.branchId,
           enquiryId: enq.id,
           inspectorName: data.inspectorName,
-          scheduledAt: new Date(data.scheduledAt),
+          ...inspectionDate,
           actualDate: data.actualDate ? new Date(data.actualDate) : null,
           measurements: data.measurements || null,
           siteConditions: data.siteConditions || null,
@@ -1715,7 +1717,7 @@ async function postHandler(req: Request) {
       const est = await prisma.estimation.findFirst({ where: { id: data.estimationId, companyId: ctx.companyId } });
       if (!est) return NextResponse.json({ error: "Linked estimation not found" }, { status: 404 });
       if (est.status !== "APPROVED") {
-        return NextResponse.json({ error: "Linked estimation must be approved by both Manager and GM before creating a quotation" }, { status: 409 });
+        return NextResponse.json({ error: "The estimation must have its final approval before creating a quotation" }, { status: 409 });
       }
 
       const netTotal = Math.max(0, round2(data.subtotal - data.discountAmount));
@@ -1913,7 +1915,7 @@ async function patchHandler(req: Request) {
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
 
-  if (ctx.role === Role.SITE_INSPECTOR && !["inspection", "inspection_update", "activity", "activity_toggle"].includes(entity)) {
+  if (ctx.role === Role.SITE_INSPECTOR && !["inspection", "inspection_update", "inspection_date", "activity", "activity_toggle"].includes(entity)) {
     return NextResponse.json({ error: "Site Inspector can only update inspections and follow-up activities" }, { status: 403 });
   }
   const refused = (needsApprove ? null : refuseOtherPanel(ctx, entity)) || refusePricedEntity(ctx, entity) || (needsApprove && entity !== "po_choose" ? refuseWithoutReason(ctx, body) : null);
@@ -2504,11 +2506,26 @@ async function patchHandler(req: Request) {
       return NextResponse.json({ ok: true, status: "VERIFIED" });
     }
 
+    if (entity === "inspection_date") {
+      const existing = await prisma.siteInspection.findFirst({ where: { id, companyId: ctx.companyId }, include: { enquiry: { select: { inquiryNo: true } } } });
+      if (!existing) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      const visitor = await isMyInspection(ctx, existing);
+      if (!visitor && !canPerform(ctx.role, "crm", "approve")) return NextResponse.json({ error: "Only the inspector or a Branch Admin answers this date" }, { status: 403 });
+      if (existing.status !== "SCHEDULED") return NextResponse.json({ error: "This inspection has already been done" }, { status: 409 });
+      const answer = answerDate(existing, visitor ? "VISITOR" : "OFFICE", ctx.userName, { accept: body.accept === true, date: body.date ? String(body.date) : undefined, reason: body.reason ? String(body.reason) : undefined });
+      if ("error" in answer) return NextResponse.json({ error: answer.error }, { status: 409 });
+      await prisma.siteInspection.update({ where: { id: existing.id }, data: answer.data });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteInspection", existing.id, `${body.accept === true ? "Accepted the date" : `Asked for ${String(body.date).slice(0, 10)}`} for the inspection of ${existing.enquiry.inquiryNo}`);
+      return NextResponse.json({ ok: true });
+    }
+
     if (entity === "inspection" || entity === "inspection_update") {
       const existing = await prisma.siteInspection.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
+      const ownInspection = ctx.role === "SITE_INSPECTOR" && !ctx.isSystemAdmin;
       let nextStatus = body.status ? String(body.status) : existing.status;
       if (nextStatus === "AUTO") {
         if (body.externalReportUrl || body.externalReportName || body.reportPdfName || existing.externalReportUrl || existing.reportPdfName) {
@@ -2530,11 +2547,19 @@ async function patchHandler(req: Request) {
         return NextResponse.json({ error: "Upload the site report before verifying it" }, { status: 409 });
       }
 
+      const side = ownInspection ? "VISITOR" : "OFFICE";
+      if (ownInspection && dateWaitsFor(existing) && ["COMPLETED", "REPORT_CREATED"].includes(nextStatus)) {
+        return NextResponse.json({ error: dateWaitsFor(existing) === "VISITOR" ? "Accept the inspection date first" : "The office still has to answer your date" }, { status: 409 });
+      }
+      const asked = body.scheduledAt ? new Date(body.scheduledAt) : null;
+      // Another day has to be agreed again. Another hour, or another inspector on the same day, is only saved.
+      const changedDay = asked && asked.toISOString().slice(0, 10) !== existing.scheduledAt.toISOString().slice(0, 10);
+      const newDate = existing.status === "SCHEDULED" && (changedDay || (body.inspectorName && String(body.inspectorName) !== existing.inspectorName)) ? (asked ?? existing.scheduledAt) : null;
       const updatedInsp = await prisma.siteInspection.update({
         where: { id: existing.id },
         data: {
           inspectorName: body.inspectorName ? String(body.inspectorName) : undefined,
-          scheduledAt: body.scheduledAt ? new Date(body.scheduledAt) : undefined,
+          ...(newDate ? { ...proposeDate(existing, side, ctx.userName, newDate, body.rescheduleReason ? String(body.rescheduleReason) : undefined) } : {}),
           actualDate: body.actualDate ? new Date(body.actualDate) : nextStatus === "VERIFIED" || nextStatus === "COMPLETED" ? new Date() : undefined,
           status: nextStatus,
           measurements: body.measurements !== undefined ? String(body.measurements || "") || null : undefined,
@@ -2788,12 +2813,12 @@ async function patchHandler(req: Request) {
             return NextResponse.json({ error: "Only the General Manager, a Branch Admin or an Admin can give the final approval" }, { status: 403 });
           }
           if (!canGiveFinalApproval(ctx, existing)) {
-            return NextResponse.json({ error: "Manager approval is required before GM approval" }, { status: 409 });
+            return NextResponse.json({ error: "The first approval is required before the final one" }, { status: 409 });
           }
           const noReason = refuseWithoutReason(ctx, body);
           if (noReason) return noReason;
           const record = { branchId: existing.branchId, entityType: "ESTIMATION" as const, entityId: existing.id, revision: existing.version };
-          if (existing.status !== "MANAGER_APPROVED" && isFullAccessApprover(ctx.role, ctx.isSystemAdmin)) await recordApproval(ctx, record, "MANAGER", body);
+          if (existing.status !== "MANAGER_APPROVED" && approvesBothStages(ctx.role, ctx.isSystemAdmin)) await recordApproval(ctx, record, "MANAGER", body);
           await recordApproval(ctx, record, "GENERAL_MANAGER", body);
         }
         const now = new Date();
@@ -2809,7 +2834,7 @@ async function patchHandler(req: Request) {
                   approvedAt: now,
                   gmApprovedBy: ctx.userName,
                   gmApprovedAt: now,
-                  ...(existing.status !== "MANAGER_APPROVED" && isFullAccessApprover(ctx.role, ctx.isSystemAdmin) ? { managerApprovedBy: ctx.userName, managerApprovedAt: now } : {}),
+                  ...(existing.status !== "MANAGER_APPROVED" && approvesBothStages(ctx.role, ctx.isSystemAdmin) ? { managerApprovedBy: ctx.userName, managerApprovedAt: now } : {}),
                 }
               : {}),
           },
@@ -2817,7 +2842,7 @@ async function patchHandler(req: Request) {
         });
 
         const autoCreatedQuotations: any[] = [];
-        const hasConfirmedQuote = updated.quotations.some((q) => q.clientStage === "CONFIRMED" || q.approvalStatus === "APPROVED");
+        const hasConfirmedQuote = updated.quotations.some((q) => q.clientStage === "CONFIRMED" || (q.approvalStatus === "APPROVED" && !isSupplierCopy(q, updated.quotations)));
         if (!hasConfirmedQuote || body.regenerateQuotations) {
           // Replace any unconfirmed draft quotations for this estimation so Verify always matches current selections
           if (updated.quotations.length > 0) {
@@ -3171,9 +3196,9 @@ async function patchHandler(req: Request) {
         return NextResponse.json({ error: "This estimation is already approved" }, { status: 409 });
       }
       if (stage === "GENERAL_MANAGER" && !canGiveFinalApproval(ctx, existing)) {
-        return NextResponse.json({ error: "Manager approval is required before GM approval" }, { status: 409 });
+        return NextResponse.json({ error: "The first approval is required before the final one" }, { status: 409 });
       }
-      if (stage === "MANAGER" && isBelowFloor(existing) && !isFullAccessApprover(ctx.role, ctx.isSystemAdmin)) {
+      if (stage === "MANAGER" && isBelowFloor(existing) && !approvesBothStages(ctx.role, ctx.isSystemAdmin)) {
         return NextResponse.json({ error: `Quote value (${num(existing.proposedQuoteValue)}) is below Commercial Floor (${num(existing.commercialFloor)}). GM exception approval required.` }, { status: 409 });
       }
 
@@ -3369,7 +3394,7 @@ async function patchHandler(req: Request) {
               }
             : {}),
           companyName: body.companyName ? String(body.companyName) : existing.companyName,
-          subject: body.subject !== undefined ? String(body.subject || "") || null : existing.subject,
+          subject: body.subject !== undefined ? keepOverallName(existing.subject, String(body.subject || "") || null) : existing.subject,
           projectName: body.projectName !== undefined ? String(body.projectName || "") || null : existing.projectName,
           formatType: ["OVERVIEW", "FULL_QUOTE", "DETAILED_QUOTE", "CONCISE", "DETAILED"].includes(String(body.formatType))
             ? String(body.formatType)
@@ -3453,12 +3478,16 @@ async function patchHandler(req: Request) {
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       if (existing.approvalStatus !== "APPROVED") {
-        return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
+        return NextResponse.json({ error: "The Manager has to approve this quotation before it goes to the client" }, { status: 409 });
       }
+      const printOnly = await supplierCopyProblem(existing);
+      if (printOnly) return NextResponse.json({ error: printOnly }, { status: 409 });
       const second = hasClientPo(existing) ? null : await refuseSecondPo(existing);
       if (second) return second;
-      await markQuotationSent(ctx, existing);
-      await logAudit(ctx.companyId, ctx.userId, "SEND", "Quotation", existing.id, `Marked quotation ${existing.quoteNo} as sent to the client`);
+      const reason = String(body.reason || "").trim();
+      if (reason.length < 3) return NextResponse.json({ error: "Write how it was sent and why not by email" }, { status: 400 });
+      await markQuotationSent(ctx, existing, reason);
+      await logAudit(ctx.companyId, ctx.userId, "SEND", "Quotation", existing.id, `Marked quotation ${existing.quoteNo} as sent without email: ${reason}`);
       return NextResponse.json({ ok: true });
     }
 
@@ -3471,8 +3500,10 @@ async function patchHandler(req: Request) {
         return NextResponse.json({ error: "Record the client's purchase order to confirm this quotation" }, { status: 409 });
       }
       if (body.clientStage === "SENT" && (body.approvalStatus || existing.approvalStatus) !== "APPROVED") {
-        return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
+        return NextResponse.json({ error: "The Manager has to approve this quotation before it goes to the client" }, { status: 409 });
       }
+      const printOnly = body.clientStage === "SENT" ? await supplierCopyProblem(existing) : null;
+      if (printOnly) return NextResponse.json({ error: printOnly }, { status: 409 });
       if (body.clientStage === "SENT" && !hasClientPo(existing)) {
         const second = await refuseSecondPo(existing);
         if (second) return second;
@@ -3517,24 +3548,27 @@ async function patchHandler(req: Request) {
       const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      const poNo = String(body.clientPoNumber || "").trim();
-      if (!poNo) return NextResponse.json({ error: "PO Number is required" }, { status: 400 });
       // A PO that is already recorded can still have its number or document corrected.
       const received = isPoReceived(existing);
       const recorded = received || existing.poStatus === "TO_VERIFY";
+      const printOnly = received ? null : await supplierCopyProblem(existing);
+      if (printOnly) return NextResponse.json({ error: printOnly }, { status: 409 });
       if (!recorded && (existing.approvalStatus !== "APPROVED" || existing.clientStage !== "SENT")) {
         return NextResponse.json({ error: "Approve this quotation and send it to the client before recording their purchase order" }, { status: 409 });
       }
       const second = received ? null : await refuseSecondPo(existing);
       if (second) return second;
 
-      // Recording it counts as verifying it for the people who verify, with a reason from a Branch Admin.
-      const verifies = canApproveQuotation(ctx.role, ctx.isSystemAdmin) && (!needsApprovalReason(ctx.role, ctx.isSystemAdmin) || decisionNote(body).length >= 3);
+      // A PO that the office (Admin, Branch Admin) records still goes to the Manager. They may verify it themselves as a second step.
+      const verifies = canApproveQuotation(ctx.role, ctx.isSystemAdmin) && (received || !isFullAccessApprover(ctx.role, ctx.isSystemAdmin));
       const staysVerified = received && !poDetailsChanged(existing, body);
       if (received && !staysVerified && !verifies && (await prisma.workOrder.count({ where: { quotationId: existing.id, status: { not: "CANCELLED" } } }))) {
         return NextResponse.json({ error: "This purchase order already has a work order. Ask the Manager to correct it." }, { status: 409 });
       }
       const poStatus = verifies || staysVerified ? "RECEIVED" : "TO_VERIFY";
+      if (!body.clientPoUrl && !existing.clientPoUrl && !existing.clientPoNumber) return NextResponse.json({ error: "Upload the client's PO first" }, { status: 400 });
+      // A client who gives no number still gets one, so the job can be found by it.
+      const poNo = String(body.clientPoNumber || "").trim() || existing.clientPoNumber || (await nextDocNumber(ctx.companyId, "CLIENT_PO", "CPO-"));
 
       await prisma.quotation.update({
         where: { id: existing.id },
@@ -3571,7 +3605,7 @@ async function patchHandler(req: Request) {
       });
 
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `${poStatus === "RECEIVED" ? "PO received and verified" : "PO recorded, waiting to be verified"} (${poNo}) for ${existing.quoteNo}`);
-      return NextResponse.json({ ok: true, poStatus });
+      return NextResponse.json({ ok: true, poStatus, clientPoNumber: poNo });
     }
 
     // The Manager compares the client's PO with the approved quotation. Only then can the work order start.
@@ -3590,6 +3624,8 @@ async function patchHandler(req: Request) {
         return NextResponse.json({ error: "This purchase order was changed meanwhile. Look at it again before you decide." }, { status: 409 });
       }
 
+      const printOnly = verified ? await supplierCopyProblem(existing) : null;
+      if (printOnly) return NextResponse.json({ error: printOnly }, { status: 409 });
       const second = verified ? await refuseSecondPo(existing) : null;
       if (second) return second;
 
@@ -3628,11 +3664,10 @@ async function patchHandler(req: Request) {
       if (!canApproveQuotation(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: `Role ${ctx.role} cannot choose the client's purchase order` }, { status: 403 });
       if (!isPoReceived(existing)) return NextResponse.json({ error: `${existing.quoteNo} has no verified PO` }, { status: 409 });
       if (await otherHasWork(existing)) return NextResponse.json({ error: "Work already started on another quotation of this job" }, { status: 409 });
-      const clientPoNumber = existing.clientPoNumber || String(body.clientPoNumber || "").trim();
-      if (!clientPoNumber) return NextResponse.json({ error: "Enter the client's PO number" }, { status: 400 });
-      await prisma.quotation.update({ where: { id: existing.id }, data: { clientPoNumber, poStatus: "RECEIVED" } });
+      const overall = isOverallQuote(existing) ? null : (await overallQuotes(ctx.companyId, [existing.estimationId])).find((o) => hasClientPo(o));
+      if (overall) return NextResponse.json({ error: `The client's PO is on the overall quotation ${overall.quoteNo}` }, { status: 409 });
       await deselectOthers(existing);
-      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Chose ${existing.quoteNo} as the job's client PO (${clientPoNumber}). The other quotations are marked as not selected.`);
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Chose ${existing.quoteNo} as the job's client PO. The other quotations are marked as not selected.`);
       return NextResponse.json({ ok: true });
     }
 

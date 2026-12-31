@@ -63,7 +63,7 @@ export async function POST(req: Request) {
 
     await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     const { jwt, expiresAt, session } = await createSession(user.id, selected.company.id, data.remember);
-    await setSessionCookie(jwt, expiresAt);
+    await setSessionCookie(jwt, expiresAt, data.remember);
     await logAudit(selected.company.id, user.id, "LOGIN", "User", user.id, `${user.fullName} signed in`, session.id);
 
     return NextResponse.json({

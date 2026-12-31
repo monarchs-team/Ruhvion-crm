@@ -44,7 +44,7 @@ export function FilePicker({ name, url, label = "Attach the bill", accept = "ima
   );
 }
 
-/** Shown when a cost was refused: what is missing, and a request to the Manager for exactly that. */
+/** Shown when a cost was refused: what is missing, and a request for exactly that. */
 export function AskBudget({ over, apiFetch, onAsked }: { over: { error: string; projectId: string; category: CostCategory; amount: number }; apiFetch: Api; onAsked: () => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,7 +67,7 @@ export function AskBudget({ over, apiFetch, onAsked }: { over: { error: string; 
       <p>{over.error}</p>
       <Textarea aria-label="Why is more budget needed?" rows={2} placeholder={`Why is more ${CATEGORY_LABELS[over.category].toLowerCase()} budget needed?`} value={reason} onChange={(e) => setReason(e.target.value)} />
       {error && <p className="font-semibold">{error}</p>}
-      <Button type="button" size="sm" disabled={busy || reason.trim().length < 3} onClick={ask}>{busy ? "Sending..." : "Ask the Manager"}</Button>
+      <Button type="button" size="sm" disabled={busy || reason.trim().length < 3} onClick={ask}>{busy ? "Sending..." : "Ask for more budget"}</Button>
     </div>
   );
 }

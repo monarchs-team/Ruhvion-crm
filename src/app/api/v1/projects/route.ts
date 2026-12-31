@@ -12,11 +12,13 @@ import { deleteWithCopy } from "@/lib/recycleBin";
 import { hideCosts, hidePrices } from "@/lib/redact";
 import { billingStates, MONEY_INCLUDE, projectAdvanceProblem, projectTotals } from "@/lib/projectCosts";
 import { projectStage } from "@/lib/projectStage";
-import { startProblem } from "@/lib/siteWork";
-import { shortHash } from "@/lib/portfolio/chain";
+import { startProblem, validRange } from "@/lib/siteWork";
+import { saveManpowerRequest } from "@/lib/manpower";
+import { answerDate, dateWaitsFor, proposeDate } from "@/lib/visitDate";
+import { handoverStage, visitStage } from "@/lib/handoverStage";
 import { withPortfolio } from "@/lib/portfolio/record";
-import { isPoReceived, PO_RECEIVED_WHERE } from "@/lib/clientPo";
-import { hasOtherReceivedPo, oneCardPerJob, otherHasWork } from "@/lib/jobPo";
+import { isPoReceived, isSupplierCopy, jobKey, PO_RECEIVED_WHERE } from "@/lib/clientPo";
+import { deselectOthers, hasOtherReceivedPo, oneCardPerJob, otherHasWork, overallQuotes } from "@/lib/jobPo";
 
 const ENGINEER_KEYS = ["projectEngineerId", "siteEngineerId", "technicalEngineerId"] as const;
 
@@ -26,8 +28,11 @@ async function areActiveEmployees(companyId: string, ids: string[]): Promise<boo
 }
 
 /** What a Project Engineer may do here. Everything else in Projects stays with managers and admins. */
-const ENGINEER_POST = ["drawing"];
-const ENGINEER_PATCH = ["site_visit_complete", "project_update", "drawing"];
+const ENGINEER_POST = ["drawing", "project_from_work_order"];
+const ENGINEER_PATCH = ["site_visit_complete", "site_visit_date", "project_update", "drawing"];
+
+/** Stops the whole job order when somebody of the team is busy, so nothing is half created. */
+class TeamNotFree extends Error {}
 
 const refuse = (error: string, status = 403) => NextResponse.json({ error }, { status });
 
@@ -48,7 +53,7 @@ export async function GET(req: Request) {
 
   try {
     const own = await getOwnProjectScope(ctx);
-    const [projects, workOrders, siteVisits, handoverQuotes, drawings, clients, employees] = await Promise.all([
+    const [projects, workOrders, siteVisits, handoverQuotes, drawings, clients, employees, waitingQuotes] = await Promise.all([
       prisma.project.findMany({
         where: { companyId, ...bf.where, ...(own ? { AND: [own.project] } : {}) },
         include: {
@@ -63,17 +68,15 @@ export async function GET(req: Request) {
         orderBy: { createdAt: "desc" },
       }),
       // Work orders made before branches were stored on them have no branch and stay visible, as they were.
-      prisma.workOrder.findMany({ where: { companyId, ...(Object.keys(bf.where).length ? { OR: [{ branchId: null }, bf.where] } : {}), ...(own ? { AND: [own.workOrder] } : {}) }, include: { project: { select: { projectCode: true, name: true, clientName: true } } }, orderBy: { createdAt: "desc" } }),
+      prisma.workOrder.findMany({ where: { companyId, ...(Object.keys(bf.where).length ? { OR: [{ branchId: null }, bf.where] } : {}), ...(own ? { AND: [own.workOrder] } : {}) }, include: { project: { select: { id: true, projectCode: true, name: true, clientName: true } }, siteVisits: { orderBy: { createdAt: "desc" } } }, orderBy: { createdAt: "desc" } }),
       prisma.siteVisit.findMany({ where: { companyId, ...bf.where, ...(own ? { workOrder: own.workOrder } : {}) }, include: { workOrder: { select: { iwoNo: true, clientName: true, siteLocation: true, projectId: true } } }, orderBy: { scheduledAt: "desc" } }),
       prisma.quotation.findMany({
         where: {
           companyId,
           ...(Object.keys(bf.where).length ? { AND: [{ OR: [{ branchId: null }, bf.where] }, PO_RECEIVED_WHERE] } : PO_RECEIVED_WHERE),
           ...(own ? { workOrders: { some: { status: { not: "CANCELLED" }, ...own.workOrder } } } : {}),
-          OR: [
-            { projects: { none: {} } },
-            { workOrders: { none: { status: { not: "CANCELLED" } } } },
-          ],
+          // An older project can have a work order that isn't linked to its quotation. Its PO is not waiting any more.
+          projects: { none: {} },
         },
         select: {
           id: true, quoteNo: true, companyName: true, projectName: true, subject: true, grandTotal: true, enquiryId: true, estimationId: true, clientPoNumber: true, clientPoDate: true, clientPoUrl: true, confirmedAt: true, scopeIncludes: true, scopeExcludes: true, paymentTerms: true, termsConditions: true,
@@ -85,6 +88,12 @@ export async function GET(req: Request) {
       prisma.drawing.findMany({ where: { companyId, ...drawingsInBranch(ctx), ...(own ? { project: own.project } : {}) }, include: { project: { select: { projectCode: true, name: true } }, enquiry: { select: { inquiryNo: true } } }, orderBy: { createdAt: "desc" } }),
       prisma.client.findMany({ where: { companyId, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
       prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, fullName: true, designation: true }, orderBy: { fullName: "asc" } }),
+      // Sent to the client, but the PO is not in or not verified yet. Engineers come in after the work order.
+      own ? [] : prisma.quotation.findMany({
+        where: { companyId, ...(Object.keys(bf.where).length ? { AND: [{ OR: [{ branchId: null }, bf.where] }] } : {}), clientStage: "SENT", poStatus: { in: ["AWAITING_PO", "TO_VERIFY"] } },
+        select: { id: true, quoteNo: true, companyName: true, projectName: true, subject: true, enquiryId: true, estimationId: true, poStatus: true, sentAt: true, sentOffline: true, sentNote: true, clientPoNumber: true },
+        orderBy: { updatedAt: "desc" },
+      }),
     ]);
 
     const showPrices = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
@@ -107,34 +116,37 @@ export async function GET(req: Request) {
       };
     });
 
-    const portfolios = await prisma.dealPortfolio.findMany({
-      where: {
-        companyId,
-        OR: [
-          { enquiryId: { in: handoverQuotes.map((q) => q.enquiryId).filter((x): x is string => Boolean(x)) } },
-          { quotationId: { in: handoverQuotes.map((q) => q.id) } },
-        ],
-      },
-      select: { enquiryId: true, quotationId: true, genesisHash: true },
-    });
-    const handover = (await oneCardPerJob(companyId, handoverQuotes)).map(({ quote: { workOrders: orders, enquiryId, estimationId: _estimation, grandTotal: _total, ...q }, choices }) => {
-      const portfolio = portfolios.find((p) => (enquiryId ? p.enquiryId === enquiryId : p.quotationId === q.id));
+    const handover = (await oneCardPerJob(companyId, handoverQuotes)).map(({ quote: { workOrders: orders, enquiryId: _enquiry, estimationId: _estimation, grandTotal: _total, ...q }, choices }) => {
       return {
         ...q,
         choices: choices.map((c) => ({ id: c.id, quoteNo: c.quoteNo, subject: c.subject, clientPoNumber: c.clientPoNumber, grandTotal: num(c.grandTotal) })),
-        workOrder: orders[0] ?? null, portfolioHash: portfolio ? shortHash(portfolio.genesisHash) : null,
+        workOrder: orders[0] ?? null,
       };
     });
+
+    const received = await prisma.quotation.findMany({ where: { companyId, AND: [PO_RECEIVED_WHERE] }, select: { id: true, enquiryId: true, estimationId: true, subject: true } });
+    // A supplier's copy is never at the client, and gives way as soon as the overall quotation has a PO to verify.
+    const overall = await overallQuotes(companyId, [...waitingQuotes, ...received].map((q) => q.estimationId));
+    const overallWithPo = overall.filter((q) => q.poStatus === "TO_VERIFY");
+    const receivedJobs = new Set(received.filter((q) => !isSupplierCopy(q, overallWithPo)).map(jobKey));
+    const waitingJobs = new Map<string, (typeof waitingQuotes)[number][]>();
+    for (const q of waitingQuotes) if (!receivedJobs.has(jobKey(q)) && !isSupplierCopy(q, overall)) waitingJobs.set(jobKey(q), [...(waitingJobs.get(jobKey(q)) ?? []), q]);
+    const waiting = [...waitingJobs.values()].map((job) => {
+      const { enquiryId: _enquiry, estimationId: _estimation, ...first } = job.find((q) => q.poStatus === "TO_VERIFY") ?? job[0];
+      return { ...first, stage: handoverStage(first), otherQuotes: job.filter((q) => q.id !== first.id).map((q) => q.quoteNo) };
+    });
+    const stageOfProject = new Map(enrichedProjects.map((p) => [p.id, p.stage]));
 
     const priced = <T,>(value: T): T => (showPrices ? value : hidePrices(value));
     return NextResponse.json({
       showPrices,
       projects: showPrices && !showCosts ? hideCosts(enrichedProjects) : priced(enrichedProjects),
-      handover: priced(handover),
+      handover: priced(handover.map((h) => ({ ...h, stage: handoverStage({ poNumber: h.clientPoNumber, workOrder: h.workOrder }) }))),
+      waiting,
       canChoosePo: canApproveQuotation(ctx.role, ctx.isSystemAdmin),
       canCreateFromPo: canPerform(ctx.role, "projects", "approve"),
-      workOrders: priced(workOrders),
-      siteVisits,
+      workOrders: priced(workOrders.map(({ siteVisits: visits, ...w }) => ({ ...w, stage: (w.projectId && stageOfProject.get(w.projectId)) || handoverStage({ workOrder: { status: w.status, siteVisits: visits } }) }))),
+      siteVisits: siteVisits.map((v) => ({ ...v, stage: v.workOrder.projectId && v.status === "COMPLETED" ? "Visit verified" : visitStage(v) })),
       drawings,
       clients: own ? [] : clients,
       employees,
@@ -163,7 +175,10 @@ async function postHandler(req: Request) {
     }
     const own = await getOwnProjectScope(ctx);
     if (own) {
-      if (!ENGINEER_POST.includes(entity)) return refuse("A Project Engineer can add drawings to their own projects");
+      if (!ENGINEER_POST.includes(entity)) return refuse("A Project Engineer can add drawings and create the job order of their own work orders");
+      if (entity === "project_from_work_order" && !(await prisma.workOrder.count({ where: { id: String(body.workOrderId || ""), companyId: ctx.companyId, projectEngineerId: ctx.extraAccess.linkedEmployeeId || "none", AND: [own.workOrder] } }))) {
+        return refuse("The project engineer of this work order creates the job order");
+      }
       const projectId = String(body.projectId || "");
       if (entity === "drawing" && (!projectId || body.enquiryId)) return refuse("Choose one of your projects for this drawing", 400);
       if (projectId && !(await prisma.project.count({ where: { id: projectId, companyId: ctx.companyId, ...own.project } }))) {
@@ -210,6 +225,7 @@ async function postHandler(req: Request) {
       const quote = await prisma.quotation.findFirst({ where: { id: data.quotationId, companyId: ctx.companyId } });
       if (!quote) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (isPoReceived(quote) && !quote.clientPoNumber) return NextResponse.json({ error: "Submit the client's PO in CRM & Sales, PO, before creating a work order" }, { status: 409 });
       if (!isPoReceived(quote)) return NextResponse.json({ error: quote.poStatus === "TO_VERIFY" ? "The Manager still has to verify the client's purchase order" : "Record the client's purchase order before creating a work order" }, { status: 409 });
       if (await otherHasWork(quote)) return NextResponse.json({ error: "Work already started on another quotation of this job. One job has one PO." }, { status: 409 });
       if (await hasOtherReceivedPo(quote)) return NextResponse.json({ error: "This job has more than one received PO. Choose the real one first." }, { status: 409 });
@@ -247,6 +263,7 @@ async function postHandler(req: Request) {
         });
       });
       if (!wo) return NextResponse.json({ error: "This purchase order already has its first work order" }, { status: 409 });
+      await deselectOthers(quote);
       await logAudit(ctx.companyId, ctx.userId, "CREATE", "WorkOrder", wo.id, `Issued first work order ${wo.iwoNo} for ${quote.quoteNo}`);
       return NextResponse.json(canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess) ? wo : hidePrices(wo), { status: 201 });
     }
@@ -265,7 +282,7 @@ async function postHandler(req: Request) {
       const wo = await prisma.workOrder.findFirst({ where: { id: data.workOrderId, companyId: ctx.companyId } });
       if (!wo) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
       if (wo.branchId && !canAccessBranchRecord(ctx, wo.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      const open = await prisma.siteVisit.findFirst({ where: { workOrderId: wo.id, status: "SCHEDULED" } });
+      const open = await prisma.siteVisit.findFirst({ where: { workOrderId: wo.id, status: { in: ["SCHEDULED", "SUBMITTED"] } } });
       if (open) return NextResponse.json({ error: `Site visit ${open.visitNo} is already scheduled for this work order` }, { status: 409 });
 
       // The first visit starts the handover: the three engineers are named and everyone gets their documents.
@@ -299,7 +316,7 @@ async function postHandler(req: Request) {
           visitNo,
           workOrderId: wo.id,
           visitorName: data.visitorName,
-          scheduledAt: new Date(data.scheduledAt),
+          ...proposeDate({}, "OFFICE", ctx.userName, new Date(data.scheduledAt)),
           notes: data.notes || null,
         },
       });
@@ -311,8 +328,8 @@ async function postHandler(req: Request) {
     }
 
     if (entity === "project_from_work_order") {
-      if (!canPerform(ctx.role, "projects", "approve")) {
-        return NextResponse.json({ error: `Your role (${ctx.role}) cannot create a project from a purchase order` }, { status: 403 });
+      if (!own && !canPerform(ctx.role, "projects", "approve")) {
+        return NextResponse.json({ error: `Your role (${ctx.role}) cannot create a job order` }, { status: 403 });
       }
       const data = z.object({
         workOrderId: z.string().min(1),
@@ -321,6 +338,10 @@ async function postHandler(req: Request) {
         siteLocation: z.string().optional(),
         startDate: z.string().optional(),
         dueDate: z.string().optional(),
+        materials: z.string().trim().max(3000).optional(),
+        team: z.array(z.string().min(1)).max(200).default([]),
+        teamFrom: z.string().optional(),
+        teamTo: z.string().optional(),
         projectEngineerId: z.string().min(1, "Choose a project engineer"),
         siteEngineerId: z.string().min(1, "Choose a site engineer"),
         technicalEngineerId: z.string().min(1, "Choose a technical engineer"),
@@ -337,6 +358,11 @@ async function postHandler(req: Request) {
       if (!wo.siteVisits[0]?.readyToStart) {
         return NextResponse.json({ error: "Complete a site visit that confirms the site is ready before creating the project" }, { status: 409 });
       }
+
+      // The Branch Admin chose the engineers. The project engineer sets up the job, not who leads it.
+      if (own && ENGINEER_KEYS.some((key) => data[key] !== wo[key])) return refuse("Ask the Branch Admin to change the engineers");
+      const teamDates = [data.teamFrom || "", data.teamTo || ""] as const;
+      if (data.team.length && !validRange(...teamDates)) return refuse("Choose the first and last day of the team", 400);
 
       const roles = [
         [data.projectEngineerId, "Project Engineer"],
@@ -400,14 +426,19 @@ async function postHandler(req: Request) {
         });
         await tx.quotation.update({ where: { id: quote.id }, data: { clientId: client.id, clientStage: "CONFIRMED", confirmedAt: quote.confirmedAt ?? new Date() } });
         if (quote.enquiryId) await tx.enquiry.update({ where: { id: quote.enquiryId }, data: { status: "CONVERTED", clientId: client.id } });
+        if (data.team.length) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`manpower:${ctx.companyId}`}))`;
+          const asked = await saveManpowerRequest(tx, ctx, { projectId: created.id, employeeIds: data.team, startDate: teamDates[0], finishDate: teamDates[1], note: data.materials && `Materials and equipment: ${data.materials}` });
+          if ("error" in asked) throw new TeamNotFree(asked.error);
+        }
         return created;
       });
       if (!project) return NextResponse.json({ error: "A project already exists for this purchase order" }, { status: 409 });
-      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Project", project.id, `Created ${project.projectCode} from ${quote.quoteNo} and ${wo.iwoNo}`);
+      await logAudit(ctx.companyId, ctx.userId, "CREATE", "Project", project.id, `Created job order ${project.projectCode} from ${quote.quoteNo} and ${wo.iwoNo}${data.materials ? `. Materials and equipment: ${data.materials}` : ""}`);
       // Most engineers were told at the site visit already; this reaches the ones who were changed since.
       const emails = await prepareAssignments(ctx, wo.id, ENGINEER_KEYS.map((key) => wo[key]));
       after(() => sendAssignments(emails.ids));
-      return NextResponse.json({ ...project, emailed: emails.ids.length, noAddress: emails.noAddress }, { status: 201 });
+      return NextResponse.json({ ...(canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess) ? project : hidePrices(project)), emailed: emails.ids.length, noAddress: emails.noAddress }, { status: 201 });
     }
 
     if (entity === "drawing") {
@@ -454,6 +485,7 @@ async function postHandler(req: Request) {
 
     return NextResponse.json({ error: "Unsupported entity" }, { status: 400 });
   } catch (err) {
+    if (err instanceof TeamNotFree) return refuse(err.message, 409);
     return handleApiError(err);
   }
 }
@@ -479,7 +511,7 @@ async function patchHandler(req: Request) {
       const mine =
         entity === "project_update"
           ? await prisma.project.count({ where: { ...base, ...own.project } })
-          : entity === "site_visit_complete"
+          : entity === "site_visit_complete" || entity === "site_visit_date"
             ? await prisma.siteVisit.count({ where: { ...base, workOrder: own.workOrder } })
             : await prisma.drawing.count({ where: { ...base, project: own.project } });
       if (!mine) return refuse("You can only work on your own projects");
@@ -509,7 +541,9 @@ async function patchHandler(req: Request) {
         }
         data[key] = employeeId || null;
       }
+      const reason = String(body.reason || "").trim();
       if (body.status) data.status = String(body.status);
+      if (data.status !== existing.status && ["ON_HOLD", "CANCELLED"].includes(String(data.status)) && reason.length < 3) return refuse("Write the reason", 400);
       if (["OPEN", "ON_HOLD"].includes(existing.status) && ["IN_PROGRESS", "COMPLETED"].includes(String(data.status))) {
         const [schedules, people, money] = await Promise.all([
           prisma.projectSchedule.count({ where: { projectId: existing.id, status: "ACTIVE" } }),
@@ -524,7 +558,39 @@ async function patchHandler(req: Request) {
       }
       if (body.progressPct !== undefined) data.progressPct = Math.min(100, Math.max(0, Number(body.progressPct)));
       await prisma.project.update({ where: { id: existing.id }, data });
-      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Project", id, `Updated project ${id}`);
+      // The work order follows its project, so nobody has to set it as well.
+      if (data.status === "IN_PROGRESS" || data.status === "COMPLETED") await prisma.workOrder.updateMany({ where: { projectId: existing.id, status: { not: "CANCELLED" } }, data: { status: data.status } });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Project", id, data.status && data.status !== existing.status ? `${existing.projectCode}: ${existing.status} to ${data.status}${reason ? `. ${reason}` : ""}` : `Updated project ${existing.projectCode}`);
+      return NextResponse.json({ ok: true });
+    }
+
+    if (entity === "site_visit_date") {
+      const existing = await prisma.siteVisit.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return refuse("Site visit not found", 404);
+      if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return refuse("Branch access denied");
+      if (!own && !canPerform(ctx.role, "projects", "approve")) return refuse("Only the engineer or a Branch Admin answers this date");
+      if (existing.status !== "SCHEDULED") return refuse("This visit has already been done", 409);
+      const answer = answerDate(existing, own ? "VISITOR" : "OFFICE", ctx.userName, { accept: body.accept === true, date: body.date ? String(body.date) : undefined, reason: body.reason ? String(body.reason) : undefined });
+      if ("error" in answer) return refuse(answer.error, 409);
+      await prisma.siteVisit.update({ where: { id: existing.id }, data: answer.data });
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteVisit", existing.id, `${body.accept === true ? "Accepted the date" : `Asked for ${String(body.date).slice(0, 10)}`} for ${existing.visitNo}`);
+      return NextResponse.json({ ok: true });
+    }
+
+    // The Branch Admin checks the engineer's visit report. Only then can the job order be created.
+    if (entity === "site_visit_verify") {
+      if (!canPerform(ctx.role, "projects", "approve")) return refuse(`Your role (${ctx.role}) cannot verify a visit report`);
+      const existing = await prisma.siteVisit.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return refuse("Site visit not found", 404);
+      if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return refuse("Branch access denied");
+      if (existing.status !== "SUBMITTED") return refuse("This visit report is not waiting to be verified", 409);
+      const reason = String(body.reason || "").trim();
+      if (body.approve !== true && reason.length < 3) return refuse("Write what has to change", 400);
+      await prisma.siteVisit.update({
+        where: { id: existing.id },
+        data: body.approve === true ? { status: "COMPLETED", verifiedBy: ctx.userName, verifiedAt: new Date(), returnReason: null } : { status: "SCHEDULED", dateStatus: "AGREED", dateWith: null, returnReason: reason },
+      });
+      await logAudit(ctx.companyId, ctx.userId, body.approve === true ? "APPROVE" : "REJECT", "SiteVisit", existing.id, `${body.approve === true ? "Verified" : "Sent back"} the visit report ${existing.visitNo}${reason ? `: ${reason}` : ""}`);
       return NextResponse.json({ ok: true });
     }
 
@@ -532,7 +598,7 @@ async function patchHandler(req: Request) {
       const existing = await prisma.siteVisit.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Site visit not found" }, { status: 404 });
       if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
-      if (existing.status !== "SCHEDULED") return NextResponse.json({ error: "This site visit is already closed" }, { status: 409 });
+      if (existing.status !== "SCHEDULED" && !(existing.status === "SUBMITTED" && entity === "site_visit")) return NextResponse.json({ error: "This site visit is already closed" }, { status: 409 });
 
       if (entity === "site_visit_complete") {
         const data = z.object({
@@ -540,8 +606,12 @@ async function patchHandler(req: Request) {
           siteConditions: z.string().optional(),
           measurements: z.string().optional(),
           findings: z.string().trim().min(2, "Write what was found on site"),
+          scopeOfWorks: z.string().trim().max(5000).optional(),
+          files: z.array(z.object({ name: z.string().max(300), url: z.string().max(1000).startsWith("/api/v1/files?key="), kind: z.enum(["photo", "video", "voice", "document"]) })).max(40).optional(),
           readyToStart: z.boolean(),
         }).parse(body);
+        const verifies = !own && canPerform(ctx.role, "projects", "approve");
+        if (!verifies && dateWaitsFor(existing)) return refuse(dateWaitsFor(existing) === "VISITOR" ? "Accept the visit date first" : "The office still has to answer your date", 409);
         await prisma.siteVisit.update({
           where: { id: existing.id },
           data: {
@@ -550,11 +620,16 @@ async function patchHandler(req: Request) {
             measurements: data.measurements || null,
             findings: data.findings,
             readyToStart: data.readyToStart,
+            scopeOfWorks: data.scopeOfWorks || null,
+            files: data.files ?? undefined,
             recordedBy: ctx.userName,
-            status: "COMPLETED",
+            submittedBy: ctx.userName,
+            submittedAt: new Date(),
+            returnReason: null,
+            ...(verifies ? { status: "COMPLETED", dateStatus: "AGREED", dateWith: null, verifiedBy: ctx.userName, verifiedAt: new Date() } : { status: "SUBMITTED" }),
           },
         });
-        await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteVisit", existing.id, `Completed site visit ${existing.visitNo}: ${data.readyToStart ? "ready to start" : "not ready"}`);
+        await logAudit(ctx.companyId, ctx.userId, "UPDATE", "SiteVisit", existing.id, `${verifies ? "Completed" : "Submitted the report of"} site visit ${existing.visitNo}: ${data.readyToStart ? "ready to start" : "not ready"}`);
         return NextResponse.json({ ok: true });
       }
 
@@ -568,7 +643,7 @@ async function patchHandler(req: Request) {
         where: { id: existing.id },
         data: {
           visitorName: data.visitorName,
-          scheduledAt: data.scheduledAt ? new Date(data.scheduledAt) : undefined,
+          ...(data.scheduledAt ? proposeDate(existing, own ? "VISITOR" : "OFFICE", ctx.userName, new Date(data.scheduledAt)) : {}),
           notes: data.notes,
           status: data.status,
         },
@@ -578,14 +653,21 @@ async function patchHandler(req: Request) {
     }
 
     if (entity === "work_order" || entity === "work_order_status") {
-      const existing = await prisma.workOrder.findFirst({ where: { id, companyId: ctx.companyId }, select: { branchId: true } });
+      const existing = await prisma.workOrder.findFirst({ where: { id, companyId: ctx.companyId }, select: { branchId: true, projectId: true, iwoNo: true, status: true } });
       if (!existing) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
       if (existing.branchId && !canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const data: Record<string, unknown> = {};
       if (body.clientPoNumber !== undefined) data.clientPoNumber = String(body.clientPoNumber || "");
       if (body.assignedTo !== undefined) data.assignedTo = String(body.assignedTo || "");
       if (body.scopeOfWorks !== undefined) data.scopeOfWorks = String(body.scopeOfWorks || "");
-      if (body.status) data.status = String(body.status);
+      // Its status follows the site visit and the project. Only cancelling is somebody's own decision.
+      if (body.status && body.status !== existing.status) {
+        if (body.status !== "CANCELLED") return refuse("The status of a work order follows its site visit and project by itself", 409);
+        if (existing.projectId) return refuse("This work order already has a project. Cancel the project instead.", 409);
+        if (String(body.reason || "").trim().length < 3) return refuse("Write the reason", 400);
+        data.status = "CANCELLED";
+        await logAudit(ctx.companyId, ctx.userId, "UPDATE", "WorkOrder", id, `Cancelled ${existing.iwoNo}: ${String(body.reason).trim()}`);
+      }
       const updated = await prisma.workOrder.updateMany({ where: { id, companyId: ctx.companyId }, data });
       if (updated.count === 0) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
       return NextResponse.json({ ok: true });

@@ -1,3 +1,4 @@
+import { supplierCopyProblem } from "./jobPo";
 import { prisma } from "./prisma";
 import type { Prisma } from "@prisma/client";
 import type { TenantContext } from "./auth";
@@ -33,7 +34,7 @@ export async function draftEmail(ctx: TenantContext, type: EmailType, id: string
       to: q.enquiry?.pocEmail || q.client?.email || "",
       subject: `Quotation ${q.quoteNo}: ${q.projectName || q.subject || q.companyName}`,
       message: write(q.enquiry?.pocName, `Thank you for your enquiry. Please find our quotation ${q.quoteNo} below.`, `It is valid for ${q.validityDays} days. To go ahead, please reply with your purchase order.`),
-      problem: q.approvalStatus === "APPROVED" ? null : "A Manager has to approve this quotation before it is sent",
+      problem: (await supplierCopyProblem(q)) ?? (q.approvalStatus === "APPROVED" ? null : "The Manager has to approve this quotation before it is sent"),
     };
   }
 

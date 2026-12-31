@@ -1,27 +1,35 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Check } from "lucide-react";
 import { cn, formatDate, formatMoney } from "@/lib/utils";
-import { Button, Card, EmptyState, Field, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, Skeleton, Textarea } from "@/components/ui/primitives";
+import { BorItems } from "@/components/app/HandoverDocuments";
+import { PeoplePicker, SiteFiles } from "@/components/app/SiteWork";
+import { ReasonDialog } from "@/components/app/ReasonDialog";
+import { VisitDate } from "@/components/app/VisitDate";
+import { VisitFiles } from "@/components/app/VisitFiles";
+import { dateWaitsFor } from "@/lib/visitDate";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
-type Step = "work_order" | "schedule_visit" | "record_visit" | "project";
+type Step = "submit_po" | "work_order" | "schedule_visit" | "record_visit" | "verify_visit" | "project";
 
-const STEPS = ["PO received", "Work order", "Site visit", "Project"];
+const STEPS = ["Client PO", "Work order", "Site visit", "Job order"];
 
 /** The next thing to do for a received PO, worked out from what exists already. */
 function nextStep(item: any): Step {
-  if (!item.workOrder) return "work_order";
+  if (!item.workOrder) return item.clientPoNumber ? "work_order" : "submit_po";
   const visit = item.workOrder.siteVisits[0];
   if (!visit) return "schedule_visit";
   if (visit.status === "SCHEDULED") return "record_visit";
+  if (visit.status === "SUBMITTED") return "verify_visit";
   return visit.readyToStart ? "project" : "schedule_visit";
 }
 
-const doneCount: Record<Step, number> = { work_order: 1, schedule_visit: 2, record_visit: 2, project: 3 };
+const doneCount: Record<Step, number> = { submit_po: 0, work_order: 1, schedule_visit: 2, record_visit: 2, verify_visit: 2, project: 3 };
 
 const DEFAULT_WO_TERMS = `1. This Internal Work Order is issued for execution as per the approved scope of works and reference drawings.
 2. All works shall comply with STARFAB quality, safety (HSE) and workmanship standards.
@@ -62,22 +70,35 @@ function initialForm(step: Step, item: any, employees: { id: string; fullName: s
     const lead = employees.find((p) => (wo.projectEngineerId ? p.id === wo.projectEngineerId : p.fullName === wo.engineerName));
     return { ...engineersOf(wo), projectEngineerId: lead?.id || "", scheduledAt: today, visitorName: lead?.fullName || wo.assignedTo || "" };
   }
-  if (step === "record_visit") return { visitedAt: today, readyToStart: "" };
+  if (step === "record_visit" || step === "verify_visit") {
+    // A report that was sent back opens with what was written.
+    const visit = wo.siteVisits[0];
+    return {
+      visitedAt: visit.visitedAt ? String(visit.visitedAt).slice(0, 10) : today,
+      readyToStart: visit.readyToStart === true ? "yes" : visit.readyToStart === false ? "no" : "",
+      findings: visit.findings || "", measurements: visit.measurements || "", siteConditions: visit.siteConditions || "",
+      scopeOfWorks: visit.scopeOfWorks || wo.scopeOfWorks || "", files: visit.files || [],
+    };
+  }
   return {
     name: item.projectName || item.enquiry?.projectTitle || item.subject || `${item.companyName}, ${item.quoteNo}`,
     jobType: "PROJECT",
     siteLocation: wo.siteLocation || "",
     startDate: wo.commenceDate ? formatDate(wo.commenceDate) : today,
     dueDate: wo.completionDate ? formatDate(wo.completionDate) : "",
+    materials: "",
+    team: [],
     ...engineersOf(wo),
   };
 }
 
 const TITLES: Record<Step, string> = {
+  submit_po: "Submit the client's PO",
   work_order: "Start Work Order",
-  schedule_visit: "Assign engineers and plan the visit",
-  record_visit: "Record site visit",
-  project: "Create project",
+  schedule_visit: "Assign site visit",
+  record_visit: "Fill in the visit report",
+  verify_visit: "Verify the visit report",
+  project: "Create job order",
 };
 
 /** Which engineers get an email about their new work, and who can't because no address is saved. */
@@ -90,7 +111,9 @@ function emailNote(res: { emailed?: number; noAddress?: string[] }): string {
 
 export function PoHandover({
   items,
+  waiting,
   employees,
+  isEngineer,
   canCreate,
   canEdit,
   canCreateProject,
@@ -99,9 +122,15 @@ export function PoHandover({
   focusId,
   apiFetch,
   reload,
+  onDocuments,
   onDone,
 }: {
   items: any[];
+  /** Sent quotations whose PO is not in or not verified yet. */
+  waiting: any[];
+  /** A Project Engineer, who answers dates, reports the visit and creates the job order. */
+  isEngineer: boolean;
+  onDocuments: (workOrderId: string) => void;
   employees: { id: string; fullName: string; designation: string }[];
   canCreate: boolean;
   canEdit: boolean;
@@ -113,10 +142,24 @@ export function PoHandover({
   reload: () => Promise<any>;
   onDone: (message: string) => void;
 }) {
-  const [active, setActive] = useState<{ step: Step; item: any } | null>(null);
-  const [form, setForm] = useState<Record<string, any>>({});
+  // "Start work order" in CRM & Sales leads here with the PO in the address, straight into its form.
+  const [asked] = useState<any>(() => {
+    const po = canCreate && new URLSearchParams(window.location.search).get("po");
+    return items.find((i) => i.id === po && i.clientPoNumber && !i.workOrder && !i.choices?.length) ?? null;
+  });
+  const [active, setActive] = useState<{ step: Step; item: any } | null>(() => asked && { step: "work_order", item: asked });
+  const [form, setForm] = useState<Record<string, any>>(() => (asked ? initialForm("work_order", asked, employees) : {}));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [sendingBack, setSendingBack] = useState(false);
+  const [people, setPeople] = useState<{ employees: any[]; busy: any[] } | null>(null);
+  const [job, setJob] = useState<any>(null);
+
+  // Once opened, the address no longer asks for it, so closing the form keeps it closed.
+  useEffect(() => {
+    if (asked) window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+  }, [asked]);
 
   const set = (key: string) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -186,16 +229,49 @@ export function PoHandover({
     setForm(initialForm(step, item, employees));
     setError("");
     setActive({ step, item });
+    if (step !== "project") return;
+    // Who is free, and what the BOR asks for.
+    setPeople(null);
+    setJob(null);
+    apiFetch("/api/v1/site-work").then(setPeople).catch(() => setPeople({ employees: [], busy: [] }));
+    apiFetch(`/api/v1/projects/documents?workOrderId=${encodeURIComponent(item.workOrder.id)}`).then((d) => setJob(d.job)).catch(() => {});
   }
 
-  const allowed = (step: Step) => (step === "record_visit" ? canEdit : step === "work_order" ? canCreate : canCreateProject);
+  const allowed = (step: Step) => (step === "record_visit" ? canEdit : step === "work_order" ? canCreate : step === "project" ? canCreateProject || isEngineer : canCreateProject);
+
+  async function answerDate(visitId: string, answer: { accept: boolean; date?: string; reason?: string }) {
+    try {
+      await apiFetch("/api/v1/projects", { method: "PATCH", body: JSON.stringify({ entity: "site_visit_date", id: visitId, ...answer }) });
+      await reload();
+      setNote("");
+      return true;
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : "Could not save. Try again.");
+      return false;
+    }
+  }
+
+  async function verifyVisit(visitId: string, approve: boolean, reason?: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/v1/projects", { method: "PATCH", body: JSON.stringify({ entity: "site_visit_verify", id: visitId, approve, reason }) });
+      await reload();
+      setActive(null);
+      setSendingBack(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!active) return;
     const { step, item } = active;
     const wo = item.workOrder;
-    const requests: Record<Step, [string, Record<string, any>]> = {
+    const requests: Partial<Record<Step, [string, Record<string, any>]>> = {
       work_order: [
         "POST",
         {
@@ -207,9 +283,11 @@ export function PoHandover({
       ],
       schedule_visit: ["POST", { entity: "site_visit", workOrderId: wo?.id, ...form }],
       record_visit: ["PATCH", { entity: "site_visit_complete", id: wo?.siteVisits[0]?.id, ...form, readyToStart: form.readyToStart === "yes" }],
-      project: ["POST", { entity: "project_from_work_order", workOrderId: wo?.id, ...form }],
+      project: ["POST", { entity: "project_from_work_order", workOrderId: wo?.id, ...form, teamFrom: form.startDate, teamTo: form.dueDate }],
     };
-    const [method, body] = requests[step];
+    const request = requests[step];
+    if (!request) return;
+    const [method, body] = request;
     setBusy(true);
     setError("");
     try {
@@ -217,15 +295,15 @@ export function PoHandover({
       const fresh = await reload();
       if (step === "project") {
         setActive(null);
-        onDone([`${res.projectCode} created. Next, check that it is ready to schedule.`, emailNote(res)].filter(Boolean).join(" "));
+        onDone([`Job order ${res.projectCode} created.${form.team?.length ? " HR confirms the team." : ""} Next, check that it is ready to schedule.`, emailNote(res)].filter(Boolean).join(" "));
         return;
       }
       // Go straight to the next step, except after scheduling: the visit has to happen first.
       const updated = fresh.handover.find((h: any) => h.id === item.id);
       const upcoming = updated && nextStep(updated);
-      if (updated && upcoming && step !== "schedule_visit" && allowed(upcoming)) open(updated, upcoming);
+      if (updated && upcoming && step !== "schedule_visit" && step !== "record_visit" && allowed(upcoming)) open(updated, upcoming);
       else setActive(null);
-      if (step === "schedule_visit") onDone([`${res.visitNo} is scheduled.`, emailNote(res)].filter(Boolean).join(" "));
+      if (step === "schedule_visit") onDone([`${res.visitNo} is planned. The engineer now accepts the date.`, emailNote(res)].filter(Boolean).join(" "));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save. Try again.");
     } finally {
@@ -233,24 +311,41 @@ export function PoHandover({
     }
   }
 
-  if (items.length === 0) {
-    return <EmptyState title="No purchase orders waiting" description="When a client PO is recorded and verified in CRM & Sales, it appears here to start its first work order." />;
+  if (items.length === 0 && waiting.length === 0) {
+    return <EmptyState title="No jobs waiting" description="A quotation appears here as soon as it is sent to the client, and stays until its job order is created." />;
   }
 
   const step = active?.step;
   const item = active?.item;
   return (
     <>
+      {note && <p role="alert" className="mb-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{note}</p>}
       <div className="space-y-3">
+        {waiting.map((w) => (
+          <Card key={w.id} className="flex flex-wrap items-start justify-between gap-3 p-4 sm:p-5">
+            <div className="min-w-0">
+              <p className="text-base font-bold text-slate-900 dark:text-stone-100">{w.companyName}</p>
+              <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400">
+                <span className="font-mono">{[w.quoteNo, ...w.otherQuotes].join(", ")}</span>
+                {w.sentAt && <span className="ml-2">Sent {formatDate(w.sentAt)}{w.sentOffline ? ` without email: ${w.sentNote}` : ""}</span>}
+              </p>
+              <JobCode id={w.id} className="mt-0.5 max-w-none text-xs" />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge status="PENDING" label={w.stage} />
+              {canCreateProject && <Link href={`${base}/crm#client-po/${w.id}`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-400">Open in CRM &amp; Sales</Link>}
+            </div>
+          </Card>
+        ))}
         {items.map((it) => {
           if (it.choices?.length) return <ChoosePo key={it.id} item={it} canChoose={canChoosePo} apiFetch={apiFetch} reload={reload} />;
           const next = nextStep(it);
           const done = doneCount[next];
           const visit = it.workOrder?.siteVisits[0];
           const details = [
-            [it.clientPoNumber || "No PO number", formatDate(it.clientPoDate || it.confirmedAt)],
-            it.workOrder && [it.workOrder.iwoNo, it.workOrder.assignedTo || "Nobody assigned"],
-            visit && [visit.visitNo, visit.status === "SCHEDULED" ? `${visit.visitorName}, ${formatDate(visit.scheduledAt)}` : visit.readyToStart ? "Ready to start" : "Site not ready"],
+            [it.clientPoNumber || "Not submitted", it.clientPoNumber ? formatDate(it.clientPoDate || it.confirmedAt) : ""],
+            it.workOrder && [it.workOrder.iwoNo, it.workOrder.assignedTo || visit?.visitorName || "Nobody assigned"],
+            visit && [visit.visitNo, visit.status === "SCHEDULED" ? `${visit.visitorName}, ${formatDate(visit.scheduledAt)}` : visit.status === "SUBMITTED" ? "Report to be verified" : visit.readyToStart ? "Ready to start" : "Site not ready"],
             null,
           ];
           return (
@@ -260,22 +355,25 @@ export function PoHandover({
                   <p className="text-base font-bold text-slate-900 dark:text-stone-100">{it.companyName}</p>
                   <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400">
                     <span className="font-mono">{it.quoteNo}</span>
-                    {it.portfolioHash && (
-                      <>
-                        {" "}
-                        <Link href={`${base}/dashboard#portfolio/${it.portfolioHash.slice(1)}`} className="ml-2 font-mono font-bold text-brand-700 hover:underline dark:text-brand-400">
-                          {it.portfolioHash}
-                        </Link>
-                      </>
-                    )}
                   </p>
+                  <JobCode id={it.id} className="mt-0.5 max-w-none text-xs" />
                 </div>
-                {allowed(next) ? (
-                  <Button size="sm" onClick={() => open(it)}>{TITLES[next]}</Button>
-                ) : (
-                  <span className="text-xs text-stone-500 dark:text-zinc-400">Waiting for: {TITLES[next].toLowerCase()}</span>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge status={next === "submit_po" ? "PENDING" : "IN_PROGRESS"} label={it.stage} />
+                  {it.workOrder && <Button size="sm" variant="secondary" onClick={() => onDocuments(it.workOrder.id)}>Job details</Button>}
+                  {next === "submit_po" ? (
+                    canCreateProject && <Link href={`${base}/crm#client-po/${it.id}`} className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-400">Submit PO in CRM &amp; Sales</Link>
+                  ) : allowed(next) && !(isEngineer && next === "record_visit" && dateWaitsFor(visit)) && (
+                    <Button size="sm" onClick={() => open(it)}>{next === "record_visit" && !isEngineer ? "Record visit" : TITLES[next]}</Button>
+                  )}
+                </div>
               </div>
+              {visit?.status === "SCHEDULED" && (
+                <div className="mt-3 rounded-xl bg-stone-50 p-3 dark:bg-zinc-800/60">
+                  <VisitDate id={visit.id} visit={visit} person={visit.visitorName} side={isEngineer ? "VISITOR" : canCreateProject ? "OFFICE" : null} onAnswer={(answer) => answerDate(visit.id, answer)} />
+                  {visit.returnReason && <p className="mt-2 text-xs font-semibold text-rose-700 dark:text-rose-300">Report sent back: {visit.returnReason}</p>}
+                </div>
+              )}
               <ol className="mt-4 grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-4">
                 {STEPS.map((label, i) => (
                   <li key={label} className={cn("border-t-2 pt-2.5", i < done ? "border-brand-600 dark:border-brand-400" : "border-stone-200 dark:border-zinc-700")}>
@@ -391,6 +489,7 @@ export function PoHandover({
             )}
             {step === "record_visit" && (
               <>
+                <Field label="Scope of work as found on site"><Textarea rows={3} value={form.scopeOfWorks || ""} onChange={set("scopeOfWorks")} /></Field>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Visited on" required><Input required type="date" value={form.visitedAt} onChange={set("visitedAt")} /></Field>
                   <Field label="Is the site ready to start?" required>
@@ -404,6 +503,8 @@ export function PoHandover({
                 <Field label="What was found" required><Textarea required minLength={2} rows={3} value={form.findings || ""} onChange={set("findings")} /></Field>
                 <Field label="Measurements"><Textarea rows={2} value={form.measurements || ""} onChange={set("measurements")} /></Field>
                 <Field label="Site conditions"><Textarea rows={2} value={form.siteConditions || ""} onChange={set("siteConditions")} /></Field>
+                <VisitFiles files={form.files || []} onChange={(change) => setForm((f) => ({ ...f, files: change(f.files || []) }))} />
+                {isEngineer && <p className="text-sm text-stone-600 dark:text-zinc-400">The Branch Admin verifies your report. After that you create the job order.</p>}
               </>
             )}
             {step === "project" && (
@@ -421,21 +522,43 @@ export function PoHandover({
                   <Field label="Start date"><Input type="date" value={form.startDate} onChange={set("startDate")} /></Field>
                   <Field label="Due date"><Input type="date" min={form.startDate} value={form.dueDate} onChange={set("dueDate")} /></Field>
                 </div>
-                {employees.length === 0 ? <NoEmployees base={base} /> : (
+                {!isEngineer && (employees.length === 0 ? <NoEmployees base={base} /> : (
                   <EngineerFields form={form} employees={employees} onChange={(key, value) => setForm((f) => ({ ...f, [key]: value }))} required />
-                )}
+                ))}
+                {job?.bor && <BorItems bor={job.bor} />}
+                <Field label="Materials and equipment needed"><Textarea rows={2} value={form.materials || ""} onChange={set("materials")} /></Field>
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-stone-100">Team{form.team?.length ? `: ${form.team.length} chosen` : " (optional)"}</p>
+                  <p className="mb-2 text-xs text-stone-600 dark:text-zinc-400">From HR&apos;s employees, for the days between start and due date. HR confirms them.</p>
+                  {!people ? <Skeleton className="h-20 w-full" /> : !form.startDate || !form.dueDate ? <p className="text-sm text-stone-600 dark:text-zinc-400">Fill in the start and due date first.</p> : (
+                    <PeoplePicker employees={people.employees} busy={people.busy} from={form.startDate} to={form.dueDate} chosen={form.team || []} onChange={(team) => setForm((f) => ({ ...f, team }))} />
+                  )}
+                </div>
               </>
             )}
+            {step === "verify_visit" && <VisitReport visit={item.workOrder.siteVisits[0]} />}
             {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
-            <FormDraft key={`${active.step}-${item.id}`} id={`handover-${active.step}-${item.id}`} value={form} onChange={setForm} />
+            {step !== "verify_visit" && <FormDraft key={`${active.step}-${item.id}`} id={`handover-${active.step}-${item.id}`} value={form} onChange={setForm} />}
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setActive(null)}>Cancel</Button>
-              <Button type="submit" disabled={busy}>{busy ? "Saving" : TITLES[active.step]}</Button>
+              {step === "verify_visit" ? (
+                <>
+                  <Button type="button" variant="secondary" disabled={busy} onClick={() => setSendingBack(true)}>Send back</Button>
+                  <Button type="button" disabled={busy} onClick={() => verifyVisit(item.workOrder.siteVisits[0].id, true)}>{busy ? "Saving" : "Verify"}</Button>
+                </>
+              ) : (
+                <>
+                  <Button type="button" variant="secondary" onClick={() => setActive(null)}>Cancel</Button>
+                  <Button type="submit" disabled={busy}>{busy ? "Saving" : step === "record_visit" ? (isEngineer ? "Submit report" : "Save report") : TITLES[active.step]}</Button>
+                </>
+              )}
             </div>
             <datalist id="handover-people">{employees.map((p) => <option key={p.id} value={p.fullName}>{p.designation}</option>)}</datalist>
           </form>
         )}
       </Modal>
+      {sendingBack && active && (
+        <ReasonDialog id={`visit-${item.workOrder.siteVisits[0].id}`} title="Send the visit report back" label="What has to change" confirmLabel="Send back" onClose={() => setSendingBack(false)} onConfirm={(reason) => verifyVisit(item.workOrder.siteVisits[0].id, false, reason)} />
+      )}
     </>
   );
 }
@@ -443,16 +566,16 @@ export function PoHandover({
 /** A job with several received POs: the person says which one is real, and the job goes on with that one. */
 function ChoosePo({ item, canChoose, apiFetch, reload }: { item: any; canChoose: boolean; apiFetch: Api; reload: () => Promise<any> }) {
   const [chosen, setChosen] = useState("");
-  const [number, setNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const quote = item.choices.find((c: any) => c.id === chosen);
   return (
     <Card className="space-y-3 p-4 sm:p-5">
       <div>
-        <p className="text-base font-bold text-slate-900 dark:text-stone-100">{item.companyName}{item.portfolioHash && <span className="ml-2 font-mono text-xs text-brand-700 dark:text-brand-400">{item.portfolioHash}</span>}</p>
+        <p className="text-base font-bold text-slate-900 dark:text-stone-100">{item.companyName}</p>
+        <JobCode id={item.id} className="mt-0.5 max-w-none text-xs" />
         <p className="mt-0.5 text-sm text-stone-600 dark:text-zinc-400">
-          {item.choices.length} quotations of this job are marked as PO received. {canChoose ? "Choose the one the client really ordered. The others stay on record as not selected." : "A Manager or Branch Admin has to choose the real one before the work order."}
+          {item.choices.length} quotations of this job are marked as PO received. {canChoose ? "Choose the one the client really ordered. The others stay on record as not selected." : "The Manager has to choose the real one before the work order."}
         </p>
       </div>
       <form
@@ -462,7 +585,7 @@ function ChoosePo({ item, canChoose, apiFetch, reload }: { item: any; canChoose:
           setBusy(true);
           setError("");
           try {
-            await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "po_choose", id: chosen, clientPoNumber: number }) });
+            await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "po_choose", id: chosen }) });
             await reload();
           } catch (err) {
             setError(err instanceof Error ? err.message : "Could not save. Try again.");
@@ -481,13 +604,25 @@ function ChoosePo({ item, canChoose, apiFetch, reload }: { item: any; canChoose:
             </label>
           ))}
         </div>
-        {canChoose && quote && !quote.clientPoNumber && (
-          <Field label="Client's PO number" required><Input required value={number} onChange={(e) => setNumber(e.target.value)} /></Field>
-        )}
+        {canChoose && quote && !quote.clientPoNumber && <p className="text-sm text-stone-600 dark:text-zinc-400">Its PO was never submitted. You upload it in the next step.</p>}
         {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
         {canChoose && <Button type="submit" size="sm" disabled={busy || !chosen}>{busy ? "Saving" : "Use this PO"}</Button>}
       </form>
     </Card>
+  );
+}
+
+/** What the engineer sent from the site. */
+function VisitReport({ visit }: { visit: any }) {
+  const facts = [["Visited on", formatDate(visit.visitedAt)], ["Ready to start", visit.readyToStart ? "Yes" : "No, another visit is needed"], ["Scope of work", visit.scopeOfWorks], ["What was found", visit.findings], ["Measurements", visit.measurements], ["Site conditions", visit.siteConditions]];
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-stone-600 dark:text-zinc-400">{visit.visitNo}, sent by {visit.submittedBy || visit.visitorName}</p>
+      <dl className="space-y-2">
+        {facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt className="text-xs text-stone-500 dark:text-zinc-400">{label}</dt><dd className="whitespace-pre-wrap text-slate-900 dark:text-stone-100">{value}</dd></div>)}
+      </dl>
+      <SiteFiles files={visit.files || []} />
+    </div>
   );
 }
 

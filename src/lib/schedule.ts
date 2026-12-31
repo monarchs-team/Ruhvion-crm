@@ -108,7 +108,7 @@ export const SETUP_LABELS: Record<SetupStep, string> = {
   READINESS: "Waiting for the readiness check",
   SCHEDULE: "Waiting for the schedule",
   REVIEW: "Schedule waiting for Branch Admin",
-  APPROVAL: "Schedule waiting for Manager",
+  APPROVAL: "Schedule waiting for approval",
   ACCEPTANCE: "Waiting for the engineer to accept",
   READY: "Schedule accepted",
 };

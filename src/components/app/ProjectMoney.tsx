@@ -11,6 +11,7 @@ import {
 } from "@/lib/projectMoney";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, TableRecordsSkeleton, Textarea } from "@/components/ui/primitives";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 type Send = (body: Record<string, unknown>, message: string) => Promise<void>;
@@ -73,6 +74,7 @@ export function ProjectMoney({ view, apiFetch, openId, onOpen, onChanged }: { vi
             <span className="min-w-0">
               <span className={cn("block text-sm", strong)}>{p.name}</span>
               <span className={cn("block", muted)}><span className="font-mono">{p.projectCode}</span> · {p.clientName}</span>
+              <JobCode id={p.id} plain className="mt-0.5 max-w-none" />
             </span>
             {view === "billing" ? <BillingSummary project={p} /> : <ProfitSummary project={p} />}
           </button>
@@ -308,7 +310,7 @@ function AskForm({ project: p, send }: { project: MoneyProject; send: Send }) {
       <Field label="Why is it needed?" required><Textarea rows={2} required minLength={3} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} /></Field>
       <ErrorNote text={error} />
       <FormDraft id={`ask-budget-${p.id}`} value={form} onChange={setForm} />
-      <div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setForm(null)}>Cancel</Button><Button type="submit" disabled={busy}>Ask the Manager</Button></div>
+      <div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setForm(null)}>Cancel</Button><Button type="submit" disabled={busy}>Ask for more budget</Button></div>
     </form>
   );
 }

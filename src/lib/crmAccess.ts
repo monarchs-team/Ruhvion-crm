@@ -23,7 +23,7 @@ const CHANGE_PANELS: Record<string, CrmPanelId[]> = {
   lead: ["leads"], lead_status: ["leads"], leads_sync: ["leads"], lead_confirm_to_enquiry: ["leads"],
   enquiry: ["enquiries"], enquiry_clarification: ["enquiries"], enquiry_clarification_resolve: ["enquiries"], enquiry_finalize: ["enquiries"],
   enquiry_link_client: ["enquiries"], enquiry_status: ["enquiries"], inspection_decision: ["enquiries", "inspections"],
-  inspection: ["inspections", "report_creation", "enquiries"], inspection_update: ["inspections", "report_creation"], inspector: ["inspections", "enquiries"],
+  inspection: ["inspections", "report_creation", "enquiries"], inspection_update: ["inspections", "report_creation"], inspection_date: ["inspections"], inspector: ["inspections", "enquiries"],
   inspection_report_send: ["report_creation"], inspection_confirm_scope: ["report_creation"],
   bor: ["bor"],
   boq: ["bor", "estimations", "quotations"], boq_status: ["bor", "estimations", "quotations"],
@@ -42,7 +42,7 @@ export const mayReadList = (panels: Set<CrmPanelId>, list: CrmList) => LIST_PANE
 /** Checks the panel of a change. An approval is decided by role instead, so it is not asked for here. */
 export function refuseOtherPanel(ctx: TenantContext, entity: string): NextResponse | null {
   if (entity.startsWith("mail_config") && !ctx.isSystemAdmin && !canPerform(ctx.role, "settings", "edit")) {
-    return NextResponse.json({ error: "Only an Admin or Manager can change the lead mailbox" }, { status: 403 });
+    return NextResponse.json({ error: "Only an Admin, Branch Admin or Manager can change the lead mailbox" }, { status: 403 });
   }
   const needed = CHANGE_PANELS[entity];
   const panels = panelsOf(ctx);
@@ -58,6 +58,15 @@ export async function getOwnInspections(ctx: TenantContext): Promise<Prisma.Site
     : null;
   const names = [...new Set([ctx.userName, ...(employee ? [employee.fullName] : [])])];
   return { OR: [{ inspectorUserId: ctx.userId }, ...names.map((name) => ({ inspectorName: { equals: name, mode: "insensitive" as const } }))] };
+}
+
+/** The person who goes to this inspection, whatever their role. */
+export async function isMyInspection(ctx: TenantContext, inspection: { inspectorUserId: string | null; inspectorName: string }): Promise<boolean> {
+  if (ctx.role === "SITE_INSPECTOR" || inspection.inspectorUserId === ctx.userId) return true;
+  const employee = ctx.extraAccess.linkedEmployeeId
+    ? await prisma.employee.findFirst({ where: { id: ctx.extraAccess.linkedEmployeeId, companyId: ctx.companyId }, select: { fullName: true } })
+    : null;
+  return [ctx.userName, employee?.fullName].some((name) => name?.trim().toLowerCase() === inspection.inspectorName.trim().toLowerCase());
 }
 
 /** Fields that name another CRM record in a request, and where to look it up. */

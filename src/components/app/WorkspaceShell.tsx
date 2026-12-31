@@ -114,7 +114,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
     ...nav,
     { href: `${base}/alerts`, label: "Alerts", fullLabel: "Assignments, due dates, decisions and warnings", icon: Bell },
     ...(canViewDirectory(user.role)
-      ? [{ href: `${base}/dashboard#portfolio`, label: "#portfolio", fullLabel: "Find any deal by hash, client or document number", icon: Link2 }]
+      ? [{ href: `${base}/dashboard#portfolio`, label: "#portfolio", fullLabel: "Find any job by its number, client or document", icon: Link2 }]
       : []),
     { href: `${base}/settings`, label: "Settings", fullLabel: "Company Settings, Users & Masters", icon: Settings },
   ];
@@ -412,7 +412,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
           {canViewDirectory(user.role) && (
             <button
               type="button"
-              title="#portfolio — Search & Open Full Deal Flow"
+              title="#portfolio: find and open any job"
               aria-label="Open #portfolio search"
               onClick={() => setPortfolioOpen(true)}
               className={cn(
@@ -517,7 +517,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
         <Modal
           open={portfolioOpen}
           onClose={() => setPortfolioOpen(false)}
-          title="#portfolio — Full Deal Flow & Hash Search"
+          title="#portfolio"
           maxWidth="max-w-5xl"
         >
           {portfolioOpen && <PortfolioExplorer companySlug={company.slug} openHash={null} />}

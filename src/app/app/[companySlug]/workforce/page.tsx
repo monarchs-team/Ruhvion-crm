@@ -11,6 +11,7 @@ import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Inp
 import { SiteWork } from "@/components/app/SiteWork";
 import { formatDate, formatMoney } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 const TABS = ["employees", "attendance", "manpower", "leaves", "payroll", "fleet"] as const;
 type TabId = (typeof TABS)[number];
@@ -213,7 +214,7 @@ export default function WorkforcePage() {
                   <tr key={a.id}>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(a.workDate)}</td>
                     <td className="py-2.5 pr-3 font-semibold">{a.employee?.fullName}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{a.project?.projectCode || "General"}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{a.project?.projectCode || "General"}<JobCode id={a.projectId} /></td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{a.hoursWorked}h / {a.overtimeHours}h</td>
                     {data.canViewSalaries && <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(a.labourCost, "")}</td>}
                     <td className="py-2.5 pr-3"><Badge status={a.status} /></td>

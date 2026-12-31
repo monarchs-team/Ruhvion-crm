@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { isPoReceived, jobKey, PO_RECEIVED_WHERE, sameJobWhere } from "@/lib/clientPo";
+import { isOverallQuote, isPoReceived, isSupplierCopy, jobKey, PO_RECEIVED_WHERE, sameJobWhere } from "@/lib/clientPo";
 import { cancelFollowUps, findFollowUpRecord } from "@/lib/followUps";
 
 /*
@@ -9,17 +9,34 @@ import { cancelFollowUps, findFollowUpRecord } from "@/lib/followUps";
  * them becomes the job. The others stay on record as NOT_SELECTED.
  */
 
-type Quote = { id: string; companyId: string; enquiryId: string | null; estimationId: string | null };
+type Quote = { id: string; companyId: string; enquiryId: string | null; estimationId: string | null; subject: string | null };
 
 const HAS_WORK: Prisma.QuotationWhereInput = { OR: [{ workOrders: { some: { status: { not: "CANCELLED" } } } }, { projects: { some: {} } }] };
+
+/** The overall quotations of these estimations. Older estimations have none, only quotations per supplier. */
+export async function overallQuotes(companyId: string, estimationIds: (string | null)[]) {
+  const quotes = await prisma.quotation.findMany({
+    where: { companyId, estimationId: { in: [...new Set(estimationIds.filter((id): id is string => Boolean(id)))] }, subject: { contains: "overall", mode: "insensitive" } },
+    select: { id: true, quoteNo: true, estimationId: true, subject: true, poStatus: true },
+  });
+  return quotes.filter(isOverallQuote);
+}
+
+/** What is wrong with sending this quotation to the client or recording their PO on it, or null. */
+export async function supplierCopyProblem(quote: Quote & { quoteNo: string }): Promise<string | null> {
+  const overall = (await overallQuotes(quote.companyId, [quote.estimationId])).find((o) => isSupplierCopy(quote, [o]));
+  return overall ? `${quote.quoteNo} is the supplier's copy, for printing only. The client gets and orders the overall quotation ${overall.quoteNo}.` : null;
+}
 
 /** Refuses when another quotation of the job already holds the client's PO, verified or waiting to be verified. */
 export async function refuseSecondPo(quote: Quote): Promise<NextResponse | null> {
   const others = await prisma.quotation.findMany({
     where: { companyId: quote.companyId, ...sameJobWhere(quote) },
-    select: { quoteNo: true, poStatus: true, clientStage: true, clientPoNumber: true },
+    select: { id: true, quoteNo: true, estimationId: true, subject: true, poStatus: true, clientStage: true, clientPoNumber: true, _count: { select: { projects: true, workOrders: { where: { status: { not: "CANCELLED" } } } } } },
   });
-  const holder = others.find(isPoReceived) ?? others.find((q) => q.poStatus === "TO_VERIFY");
+  // A PO that was put on a supplier's copy by mistake doesn't keep the overall quotation from getting it, until work started.
+  const rivals = others.filter((o) => o._count.projects + o._count.workOrders > 0 || !isSupplierCopy(o, [quote]));
+  const holder = rivals.find(isPoReceived) ?? rivals.find((q) => q.poStatus === "TO_VERIFY");
   if (!holder) return null;
   const po = holder.clientPoNumber ? ` (PO ${holder.clientPoNumber})` : "";
   return NextResponse.json({ error: `This job already follows the client's PO on ${holder.quoteNo}${po}. One job has one PO.` }, { status: 409 });
@@ -40,16 +57,22 @@ export async function deselectOthers(quote: Quote) {
 
 /** When the confirmed PO is taken back, every quotation of the job can receive the PO again. */
 export async function reselectOthers(quote: Quote) {
-  const others = { companyId: quote.companyId, ...sameJobWhere(quote), poStatus: "NOT_SELECTED" };
+  const set = await prisma.quotation.findMany({ where: { companyId: quote.companyId, ...sameJobWhere(quote), poStatus: "NOT_SELECTED" }, select: { id: true, estimationId: true, subject: true } });
+  const overall = [quote, ...(await overallQuotes(quote.companyId, set.map((q) => q.estimationId)))];
+  const copies = set.filter((q) => isSupplierCopy(q, overall)).map((q) => q.id);
+  await prisma.quotation.updateMany({ where: { id: { in: copies } }, data: { poStatus: "NONE", clientStage: "OPEN" } });
+  const others = { id: { in: set.map((q) => q.id).filter((id) => !copies.includes(id)) } };
   await prisma.quotation.updateMany({ where: { ...others, sentAt: { not: null } }, data: { poStatus: "AWAITING_PO", clientStage: "SENT" } });
   await prisma.quotation.updateMany({ where: { ...others, sentAt: null }, data: { poStatus: "NONE", clientStage: "OPEN" } });
 }
 
 /**
- * One card for each job. A received quotation goes when work started on another one of its job. When a job has several
+ * One card for each job. The overall quotation goes before its suppliers' copies. A received quotation goes when work started on another one of its job. When a job has several
  * received quotations and no work yet, they become one card to choose the real PO from.
  */
-export async function oneCardPerJob<T extends { id: string; enquiryId: string | null; estimationId: string | null; workOrders: unknown[] }>(companyId: string, quotes: T[]): Promise<{ quote: T; choices: T[] }[]> {
+export async function oneCardPerJob<T extends { id: string; enquiryId: string | null; estimationId: string | null; subject: string | null; workOrders: unknown[] }>(companyId: string, received: T[]): Promise<{ quote: T; choices: T[] }[]> {
+  const withPo = [...received, ...(await overallQuotes(companyId, received.map((q) => q.estimationId))).filter((q) => q.poStatus === "TO_VERIFY")];
+  const quotes = received.filter((q) => q.workOrders.length > 0 || !isSupplierCopy(q, withPo));
   const ids = (key: "enquiryId" | "estimationId") => quotes.map((q) => q[key]).filter((id): id is string => Boolean(id));
   const withWork = await prisma.quotation.findMany({
     where: { companyId, AND: [HAS_WORK, { OR: [{ enquiryId: { in: ids("enquiryId") } }, { estimationId: { in: ids("estimationId") } }] }] },
@@ -67,8 +90,10 @@ export async function oneCardPerJob<T extends { id: string; enquiryId: string | 
 }
 
 /** True when the job has another received PO, so somebody has to choose the real one first. */
-export const hasOtherReceivedPo = async (quote: Quote) =>
-  (await prisma.quotation.count({ where: { companyId: quote.companyId, AND: [sameJobWhere(quote), PO_RECEIVED_WHERE] } })) > 0;
+export async function hasOtherReceivedPo(quote: Quote): Promise<boolean> {
+  const others = await prisma.quotation.findMany({ where: { companyId: quote.companyId, AND: [sameJobWhere(quote), PO_RECEIVED_WHERE] }, select: { id: true, estimationId: true, subject: true } });
+  return others.some((o) => !isSupplierCopy(o, [quote]));
+}
 
 /** True when work already started on another quotation of the job. */
 export const otherHasWork = async (quote: Quote) =>

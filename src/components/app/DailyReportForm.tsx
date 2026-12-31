@@ -70,6 +70,20 @@ async function upload(file: File, kind: SiteFile["kind"]): Promise<SiteFile> {
 
 const kindOf = (file: File): SiteFile["kind"] => (file.type.startsWith("image/") && !file.type.includes("dwg") ? "photo" : file.type.startsWith("video/") ? "video" : "document");
 
+/** Uploads one file after the other, so a slow connection keeps what has arrived. */
+export async function uploadSiteFiles(files: File[], on: { kind?: SiteFile["kind"]; onCount: (change: number) => void; onFile: (file: SiteFile) => void; onError: (text: string) => void }) {
+  on.onCount(files.length);
+  for (const file of files) {
+    try {
+      on.onFile(await upload(file, on.kind ?? kindOf(file)));
+    } catch (e) {
+      on.onError(e instanceof Error ? e.message : "A file could not be uploaded");
+    } finally {
+      on.onCount(-1);
+    }
+  }
+}
+
 export function DailyReportForm({ project, firstDate, today, crewOn, send }: { project: SiteProject; firstDate: string; today: string; crewOn: (date: string) => { employeeId: string; name: string; designation: string }[]; send: Send }) {
   const { userId } = usePermissions();
   const closeModal = useContext(ModalCloseContext);
@@ -112,17 +126,7 @@ export function DailyReportForm({ project, firstDate, today, crewOn, send }: { p
 
   const add = async (files: File[], kind?: SiteFile["kind"]) => {
     setError("");
-    setUploading((n) => n + files.length);
-    for (const file of files) {
-      try {
-        const stored = await upload(file, kind ?? kindOf(file));
-        change((d) => ({ files: [...d.files, stored] }));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "A file could not be uploaded");
-      } finally {
-        setUploading((n) => n - 1);
-      }
-    }
+    await uploadSiteFiles(files, { kind, onCount: (n) => setUploading((x) => x + n), onFile: (stored) => change((d) => ({ files: [...d.files, stored] })), onError: setError });
   };
 
   const setPerson = (employeeId: string, patch: Partial<Entry>) => change((d) => ({ people: d.people.map((x) => (x.employeeId === employeeId ? { ...x, ...patch } : x)) }));
@@ -240,7 +244,7 @@ export function DailyReportForm({ project, firstDate, today, crewOn, send }: { p
 
 const buttonClass = "inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-stone-300 px-4 text-sm font-semibold text-slate-900 hover:bg-stone-100 focus-within:ring-2 focus-within:ring-brand-500 dark:border-zinc-700 dark:text-stone-100 dark:hover:bg-zinc-800";
 
-function FileButton({ icon: Icon, label, accept, capture, multiple, onFiles }: { icon: typeof Camera; label: string; accept: string; capture?: boolean; multiple?: boolean; onFiles: (files: File[]) => void }) {
+export function FileButton({ icon: Icon, label, accept, capture, multiple, onFiles }: { icon: typeof Camera; label: string; accept: string; capture?: boolean; multiple?: boolean; onFiles: (files: File[]) => void }) {
   return (
     <label className={buttonClass}>
       <Icon className="h-4 w-4" /> {label}

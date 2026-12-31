@@ -7,6 +7,8 @@ import { canViewCosts, canPerform, canViewDirectory, canViewPrices, getAllowedCr
 import { orderFields, parseHashQuery, shortHash, Snapshot, STAGES, StageId, verifyChain } from "@/lib/portfolio/chain";
 import { isPortfolioCostField, isPortfolioPriceField } from "@/lib/redact";
 import { catchUpPortfolios } from "@/lib/portfolio/sync";
+import { jobCodes } from "@/lib/portfolio/jobCodes";
+import { jobNumber, matchJobNumber } from "@/lib/portfolio/jobCode";
 
 export const dynamic = "force-dynamic";
 
@@ -59,9 +61,13 @@ export async function GET(req: Request) {
     const stage = STAGES.find((s) => s.id === params.get("stage"))?.id;
     const skip = Math.max(0, Number(params.get("skip")) || 0);
 
+    const jobs = await jobCodes(ctx.companyId);
+    const codeOf = new Map(jobs.map((j) => [j.id, j.code]));
+    const byNumber = matchJobNumber(query, jobs);
+
     const base: Prisma.DealPortfolioWhereInput = {
       companyId: ctx.companyId,
-      AND: [branchScope(ctx), ...(query ? [searchFilter(query, readable)] : [])],
+      AND: [branchScope(ctx), ...(query ? [byNumber?.length ? { id: { in: byNumber.map((j) => j.id) } } : searchFilter(query, readable)] : [])],
     };
     const [counts, total, deals] = await Promise.all([
       prisma.dealPortfolio.groupBy({ by: ["stage"], where: base, _count: { _all: true } }),
@@ -76,7 +82,7 @@ export async function GET(req: Request) {
       deals: deals.map((d) => ({
         id: d.id,
         hash: d.genesisHash,
-        shortHash: shortHash(d.genesisHash),
+        code: codeOf.get(d.id) || shortHash(d.genesisHash),
         companyName: d.companyName,
         title: d.title,
         stage: d.stage,
@@ -128,11 +134,21 @@ async function getOne(ctx: TenantContext, id: string, readable: Set<string>) {
     };
   });
 
+  const number = jobNumber(
+    chain.map((b) => {
+      const text = (key: string) => (typeof b.snapshot[key] === "string" ? (b.snapshot[key] as string) : null);
+      const version = b.snapshot.revision ?? b.snapshot.version;
+      return { index: b.blockIndex, stage: b.stage, entityId: b.entityId, entityRef: b.entityRef, status: text("status") ?? "", version: typeof version === "number" ? version : null, subject: text("subject"), poDate: text("poDate"), recordedAt: b.recordedAt };
+    }),
+  );
+
   const seesContact = readable.has("LEAD") || readable.has("ENQUIRY");
   const reached = new Set(deal.stagesReached);
   const currentIndex = STAGES.findIndex((s) => s.id === deal.stage);
   return NextResponse.json({
     id: deal.id,
+    code: number.code || shortHash(deal.genesisHash),
+    revisions: number.revisions.filter((r) => readable.has(r.stage)),
     hash: deal.genesisHash,
     shortHash: shortHash(deal.genesisHash),
     headHash: deal.headHash,

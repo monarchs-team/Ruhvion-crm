@@ -3,7 +3,7 @@ import { getBranchFilter, type TenantContext } from "@/lib/auth";
 import { num } from "@/lib/api";
 import { CATEGORY_LABELS, isCategory } from "@/lib/projectMoney";
 import {
-  canApproveBudget, canApproveEstimationStage, canApprovePayroll, canApproveQuotation, canApproveSchedule, canPerform, canPrepareSchedule, canViewPrices, canViewSalaries, isFullAccessApprover, needsApprovalReason,
+  canApproveBudget, canApproveEstimationStage, canApprovePayroll, canApproveQuotation, canApproveSchedule, canPerform, canPrepareSchedule, canViewPrices, canViewSalaries, needsApprovalReason,
 } from "@/lib/permissions";
 
 export type ApprovalKind = "SITE_REPORT" | "ESTIMATION" | "QUOTATION" | "CLIENT_PO" | "SCHEDULE" | "SUPPLY_PO" | "MANPOWER" | "BUDGET" | "LEAVE" | "PAYROLL";
@@ -18,6 +18,8 @@ interface Decision {
 
 export interface ApprovalItem {
   key: string;
+  /** For a decision on a project, so that it shows the project's job number. */
+  projectId?: string | null;
   kind: ApprovalKind;
   ref: string;
   title: string;
@@ -50,7 +52,6 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
   if ("error" in branch) return [];
   const may = (module: "crm" | "procurement" | "workforce") => isSystemAdmin || canPerform(role, module, "approve");
   const prices = canViewPrices(role, isSystemAdmin, ctx.extraAccess);
-  const full = isFullAccessApprover(role, isSystemAdmin);
   const asManager = canApproveEstimationStage(role, "MANAGER", isSystemAdmin);
   const asGm = canApproveEstimationStage(role, "GENERAL_MANAGER", isSystemAdmin);
   const needsReason = needsApprovalReason(role, isSystemAdmin);
@@ -143,7 +144,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
 
   for (const e of estimations) {
     const belowFloor = isBelowFloor(e);
-    const final = full || (asGm && (e.status === "MANAGER_APPROVED" || belowFloor));
+    const final = (asManager && asGm) || (asGm && (e.status === "MANAGER_APPROVED" || belowFloor));
     if (!final && !(asManager && e.status !== "MANAGER_APPROVED" && !belowFloor)) continue;
     items.push({
       key: `estimation:${e.id}`,
@@ -214,6 +215,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
     const ends = new Date(Math.max(...s.items.map((i) => time(i.finishDate))));
     items.push({
       key: `schedule:${s.id}:${s.status}`,
+      projectId: s.projectId,
       kind: "SCHEDULE",
       ref: `${s.project.projectCode} S${s.version}`,
       title: s.project.name,
@@ -234,6 +236,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
   for (const p of orders) {
     items.push({
       key: `po:${p.id}`,
+      projectId: p.projectId,
       kind: "SUPPLY_PO",
       ref: p.poNo,
       title: p.vendor.name,
@@ -253,6 +256,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
     const last = new Date(Math.max(...m.people.map((p) => p.finishDate.getTime())));
     items.push({
       key: `manpower:${m.id}:${m.requestedAt.getTime()}`,
+      projectId: m.projectId,
       kind: "MANPOWER",
       ref: `${m.project.projectCode}, ${m.people.length} ${m.people.length === 1 ? "person" : "people"}`,
       title: m.project.name,
@@ -271,6 +275,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
     const decide = { action: "decide_budget", projectId: b.projectId, requestId: b.id };
     items.push({
       key: `budget:${b.id}`,
+      projectId: b.projectId,
       kind: "BUDGET",
       ref: `${b.project.projectCode}, ${isCategory(b.category) ? CATEGORY_LABELS[b.category].toLowerCase() : b.category}`,
       title: b.project.name,

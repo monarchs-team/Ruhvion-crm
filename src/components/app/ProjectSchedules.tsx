@@ -11,6 +11,7 @@ import {
 } from "@/lib/schedule";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, TableRecordsSkeleton, Textarea } from "@/components/ui/primitives";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 
@@ -108,6 +109,7 @@ export function ProjectSchedules({ apiFetch, openId, newDates, onOpen, onChanged
                 <div className="min-w-0">
                   <p className="text-base font-bold text-slate-900 dark:text-stone-100">{p.name}</p>
                   <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400"><span className="font-mono">{p.projectCode}</span> · {p.clientName}</p>
+                  <JobCode id={p.id} className="mt-0.5 max-w-none" />
                   <p className="mt-1.5 text-sm text-slate-700 dark:text-stone-300">
                     {active && open ? `S${active.version} is in use. S${open.version} status: ${SCHEDULE_STATUS_LABELS[open.status]}` : active ? `S${active.version} is in use, last day ${formatDate(lastFinish(active.activities))}` : open?.status === "SENT_BACK" ? `S${open.version} was sent back` : p.status !== "OPEN" && !open ? "Work started without a schedule" : SETUP_LABELS[step]}
                   </p>
@@ -468,7 +470,7 @@ function ScheduleForm({ project, schedule, base, newDates, showMilestones, send,
         {schedule && <Button type="button" variant="ghost" className="mr-auto text-rose-700" disabled={busy} onClick={() => run(() => send({ action: "withdraw", scheduleId: schedule.id }, `S${version} was withdrawn.`))}>Withdraw S{version}</Button>}
         {onCancel && <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>}
         <Button type="button" variant="secondary" data-draft-send disabled={busy} onClick={() => save(false)}>Save draft</Button>
-        <Button type="submit" disabled={busy}>{busy ? "Saving..." : project.can.prepare ? "Send to Manager" : "Send to Branch Admin"}</Button>
+        <Button type="submit" disabled={busy}>{busy ? "Saving..." : project.can.prepare ? "Send for approval" : "Send to Branch Admin"}</Button>
       </div>
     </form>
   );
@@ -487,7 +489,7 @@ function DecisionForm({ project, schedule, needsReason, send }: { project: Sched
   const verb = status === "APPROVED" ? "Accept" : "Approve";
   const decide = (decision: "APPROVE" | "SEND_BACK") => {
     if ((decision === "SEND_BACK" || standsIn) && comments.trim().length < 3) {
-      return setError(decision === "SEND_BACK" ? "Write what needs to change" : `Write why you decide in place of ${status === "APPROVED" ? "the engineer" : "the Manager"}`);
+      return setError(decision === "SEND_BACK" ? "Write what needs to change" : `Write why you decide in place of ${status === "APPROVED" ? "the engineer" : "the approver"}`);
     }
     run(() => send({ action: "decide", scheduleId: schedule.id, status, decision, comments: comments.trim() }, `S${version} ${decision === "SEND_BACK" ? "sent back" : status === "APPROVED" ? "accepted" : "approved"}.`));
   };
@@ -499,7 +501,7 @@ function DecisionForm({ project, schedule, needsReason, send }: { project: Sched
         decide("APPROVE");
       }}
     >
-      <Field label={standsIn ? `Reason. You are deciding in place of ${status === "APPROVED" ? "the project engineer" : "the Manager"}.` : "Note (needed when you send it back)"} required={standsIn}>
+      <Field label={standsIn ? `Reason. You are deciding in place of ${status === "APPROVED" ? "the project engineer" : "the approver"}.` : "Note (needed when you send it back)"} required={standsIn}>
         <Textarea rows={2} value={comments} onChange={(e) => setComments(e.target.value)} />
       </Field>
       <ErrorNote text={error} />

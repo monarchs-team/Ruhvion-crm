@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FileText, Printer } from "lucide-react";
 import type { HandoverDocument } from "@/app/api/v1/projects/documents/route";
-import { formatMoney } from "@/lib/utils";
+import { formatDate, formatMoney } from "@/lib/utils";
+import { EnquiryDetails } from "@/components/app/EnquiryDetails";
 import { Modal, Skeleton } from "@/components/ui/primitives";
 
 /** The documents of one work order. The server leaves out everything with prices for people who may not see them. */
@@ -55,11 +56,12 @@ export function HandoverDocuments({ workOrderId, base, apiFetch, onClose }: { wo
   );
 
   return (
-    <Modal open={Boolean(workOrderId)} onClose={onClose} title={data ? `Documents for ${data.workOrder.iwoNo}` : "Documents"} maxWidth="max-w-xl">
+    <Modal open={Boolean(workOrderId)} onClose={onClose} title={data ? `Job details and documents: ${data.workOrder.iwoNo}` : "Documents"} maxWidth="max-w-2xl">
       {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
       {!data && !error && <Skeleton className="h-40 w-full" />}
       {data && (
         <div className="space-y-6">
+          {data.job && <JobDetails job={data.job} />}
           {data.full && list("With prices", "For the Accountant and management. Engineers don't see these.", data.commercial)}
           {data.budget.length > 0 && (
             <section>
@@ -78,5 +80,40 @@ export function HandoverDocuments({ workOrderId, base, apiFetch, onClose }: { wo
         </div>
       )}
     </Modal>
+  );
+}
+
+/** The enquiry, site inspection and BOR behind a work order. The server sends no amounts with them. */
+function JobDetails({ job }: { job: any }) {
+  const { enquiry, inspection, bor } = job;
+  const facts: [string, string | null][] = inspection ? [["Findings", inspection.findings], ["Measurements", inspection.measurements], ["Site conditions", inspection.siteConditions], ["Requirements", inspection.requirements]] : [];
+  return (
+    <div className="space-y-3">
+      <EnquiryDetails enquiry={enquiry} openDoc={() => {}} />
+      {inspection && (
+        <section className="rounded-xl border border-slate-200 p-3 text-xs">
+          <p className="font-semibold text-slate-900">Site inspection by {inspection.inspectorName}, {formatDate(inspection.date)}</p>
+          <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+            {facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt className="text-slate-500">{label}</dt><dd className="whitespace-pre-wrap font-medium text-slate-900">{value}</dd></div>)}
+          </dl>
+        </section>
+      )}
+      {bor && <BorItems bor={bor} />}
+    </div>
+  );
+}
+
+export function BorItems({ bor }: { bor: { borNo: string; notes?: string | null; items: { category: string | null; itemName: string; unit: string; qty: number; duration: string | null }[] } }) {
+  return (
+    <section className="overflow-x-auto rounded-xl border border-slate-200 p-3 text-xs">
+      <p className="font-semibold text-slate-900">BOR {bor.borNo}: what the job needs</p>
+      <table className="mt-2 w-full text-left">
+        <thead><tr className="text-slate-500"><th className="py-1 pr-3 font-medium">Item</th><th className="py-1 pr-3 font-medium">Category</th><th className="py-1 pr-3 font-medium">Qty</th><th className="py-1 font-medium">Duration</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {bor.items.map((l, i) => <tr key={i}><td className="py-1.5 pr-3 font-medium text-slate-900">{l.itemName}</td><td className="py-1.5 pr-3">{l.category}</td><td className="whitespace-nowrap py-1.5 pr-3">{l.qty} {l.unit}</td><td className="py-1.5">{l.duration}</td></tr>)}
+        </tbody>
+      </table>
+      {bor.notes && <p className="mt-2 whitespace-pre-wrap text-slate-600">{bor.notes}</p>}
+    </section>
   );
 }

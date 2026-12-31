@@ -7,6 +7,7 @@ import { useTenantApi } from "@/lib/useTenantApi";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 interface Task {
   id: string;
@@ -39,7 +40,6 @@ type View = "mine" | "given" | "all" | "done";
 interface TaskForm { id?: string; title: string; description: string; projectId: string; assignedUserId: string; priority: string; dueDate: string }
 
 const STATUS_LABELS: Record<string, string> = { TODO: "To do", IN_PROGRESS: "In progress", REVIEW: "To check", DONE: "Done" };
-const selectClass = "rounded border border-slate-200 px-2 py-1.5 text-xs";
 const isLate = (t: Task) => t.status !== "DONE" && Boolean(t.dueDate) && t.dueDate!.slice(0, 10) < new Date().toISOString().slice(0, 10);
 
 export default function TasksPage() {
@@ -130,6 +130,7 @@ export default function TasksPage() {
               <div className="min-w-0 text-xs">
                 <p className="text-sm font-semibold text-slate-900">{t.title}</p>
                 {t.description && <p className="mt-0.5 whitespace-pre-line text-slate-600">{t.description}</p>}
+                <JobCode id={t.projectId} className="mt-1 max-w-none" />
                 <p className="mt-1 text-slate-500">
                   {[t.project ? `${t.project.projectCode}, ${t.project.name}` : null, t.isMine ? null : `For ${t.assignedTo || "nobody yet"}`, t.createdByName && t.createdById !== data.me ? `From ${t.createdByName}` : null].filter(Boolean).join(" · ")}
                 </p>
@@ -137,11 +138,10 @@ export default function TasksPage() {
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className={isLate(t) ? "font-semibold text-rose-600" : "text-slate-500"}>{t.dueDate ? `${isLate(t) ? "Was due" : "Due"} ${formatDate(t.dueDate)}` : "No due date"}</span>
                 {t.priority !== "MEDIUM" && <Badge status={t.priority} />}
-                {data.canCreate ? (
-                  <select aria-label={`Status of ${t.title}`} className={selectClass} disabled={busy} value={t.status} onChange={(e) => setStatus(t, e.target.value)}>
-                    {Object.entries(STATUS_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  </select>
-                ) : <Badge label={STATUS_LABELS[t.status] ?? t.status} />}
+                <Badge status={t.status === "DONE" ? "COMPLETED" : t.status === "TODO" ? undefined : "IN_PROGRESS"} label={STATUS_LABELS[t.status] ?? t.status} />
+                {data.canCreate && t.status === "TODO" && <Button size="sm" variant="secondary" disabled={busy} onClick={() => setStatus(t, "IN_PROGRESS")}>Start</Button>}
+                {data.canCreate && t.status !== "DONE" && <Button size="sm" disabled={busy} onClick={() => setStatus(t, "DONE")}>Done</Button>}
+                {data.canCreate && t.status === "DONE" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setStatus(t, "TODO")}>Reopen</Button>}
                 {t.canEdit && (
                   <Button size="sm" variant="ghost" aria-label={`Edit ${t.title}`} onClick={() => setForm({ id: t.id, title: t.title, description: t.description || "", projectId: t.projectId || "", assignedUserId: t.assignedUserId || "", priority: t.priority, dueDate: t.dueDate?.slice(0, 10) || "" })}>
                     <Pencil className="h-3.5 w-3.5" />

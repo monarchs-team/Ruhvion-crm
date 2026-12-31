@@ -1,8 +1,9 @@
+import { branchesOfMember } from "../src/lib/auth";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { auditInBranch, byProject, chequesInBranch, paymentsInBranch } from "../src/lib/branchScope";
 import { mayReadList, panelsOf, refuseOtherPanel } from "../src/lib/crmAccess";
-import { ACCESS_CHOICES, canApprovePayroll, canEditEmployees, canOpenPage, canOrderSupplies, canPerform, canSetOrderLimits, canViewBank, canViewCosts, canViewPrices, canViewUserList } from "../src/lib/permissions";
+import { ACCESS_CHOICES, approvesBothStages, buildPermissionMap, canApproveBudget, canApprovePayroll, canApproveQuotation, canApproveSchedule, canAssignRole, canEditEmployees, canManageWorkspaceUsers, canOpenPage, canOrderSupplies, canPerform, canPrepareSchedule, canSetOrderLimits, canViewAuditTrail, canViewBank, canViewCosts, canViewPrices, canViewUserList, hasCompanyWideBranchAccess, isCompanyWideRole, needsApprovalReason } from "../src/lib/permissions";
 import { hideCosts, hidePrices } from "../src/lib/redact";
 import type { TenantContext } from "../src/lib/auth";
 
@@ -56,7 +57,7 @@ test("a project without its costs keeps the quoted value", () => {
 });
 
 test("each access choice gives back only its own access", () => {
-  const asked: Record<keyof typeof ACCESS_CHOICES, () => boolean> = {
+  const asked: Partial<Record<keyof typeof ACCESS_CHOICES, () => boolean>> = {
     salesSeesProjectCosts: () => canViewCosts("SALES") && canPerform("SALES", "reports", "view"),
     projectManagerSeesBank: () => canViewBank("PROJECT_MANAGER") && canSetOrderLimits("PROJECT_MANAGER"),
     estimatorEditsProjects: () => canPerform("ESTIMATOR", "projects", "edit"),
@@ -67,7 +68,26 @@ test("each access choice gives back only its own access", () => {
   const names = Object.keys(asked) as (keyof typeof ACCESS_CHOICES)[];
   for (const on of names) {
     ACCESS_CHOICES[on] = true;
-    assert.deepEqual(names.filter((n) => asked[n]()), [on]);
+    assert.deepEqual(names.filter((n) => asked[n]!()), [on]);
     ACCESS_CHOICES[on] = false;
   }
+});
+
+test("a Branch Admin has the same rights as the Company Admin", () => {
+  assert.deepEqual(buildPermissionMap("BRANCH_ADMIN"), buildPermissionMap("ADMIN"));
+  for (const may of [canViewCosts, canViewBank, canOrderSupplies, canSetOrderLimits, canEditEmployees, canApprovePayroll, canViewUserList, hasCompanyWideBranchAccess, needsApprovalReason, canPrepareSchedule, canApproveSchedule, canApproveBudget, canApproveQuotation, approvesBothStages, isCompanyWideRole, canViewAuditTrail, canManageWorkspaceUsers]) {
+    assert.equal(may("BRANCH_ADMIN"), may("ADMIN"), may.name);
+  }
+  for (const target of ["ADMIN", "BRANCH_ADMIN", "GENERAL_MANAGER", "HR", "SYSTEM_ADMIN"]) assert.equal(canAssignRole("BRANCH_ADMIN", false, target), canAssignRole("ADMIN", false, target), target);
+});
+
+test("the Manager's step stays before the GM's, and the access switches can be turned", () => {
+  assert.deepEqual([approvesBothStages("GENERAL_MANAGER"), approvesBothStages("MANAGER"), approvesBothStages("BRANCH_ADMIN"), canApproveQuotation("MANAGER"), canApproveQuotation("GENERAL_MANAGER")], [false, false, true, true, true]);
+  Object.assign(ACCESS_CHOICES, { branchAdminIsAdmin: false, gmTakesManagerSteps: true, branchAdminWritesReason: true });
+  assert.deepEqual([approvesBothStages("GENERAL_MANAGER"), needsApprovalReason("BRANCH_ADMIN"), hasCompanyWideBranchAccess("BRANCH_ADMIN"), canAssignRole("BRANCH_ADMIN", false, "ADMIN"), canPerform("BRANCH_ADMIN", "crm", "delete")], [true, true, false, false, true]);
+  Object.assign(ACCESS_CHOICES, { branchAdminIsAdmin: true, gmTakesManagerSteps: false, branchAdminWritesReason: false });
+});
+
+test("a member without a branch works in the company's only branch, and in none when there are more", () => {
+  assert.deepEqual([branchesOfMember([], ["a"]), branchesOfMember([], ["a", "b"]), branchesOfMember(["b"], ["a", "b"])], [["a"], [], ["b"]]);
 });

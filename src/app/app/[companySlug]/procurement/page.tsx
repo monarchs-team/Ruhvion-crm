@@ -12,6 +12,7 @@ import { canOrderSupplies, canSetOrderLimits, canViewBank } from "@/lib/permissi
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
 import { FormDraft } from "@/components/app/FormDraft";
+import { JobCode } from "@/components/app/JobCode";
 
 const TABS = ["vendors", "pos", "bills", "inventory", "movements", "approval_levels", "vendor_soa"] as const;
 type TabId = (typeof TABS)[number];
@@ -174,25 +175,18 @@ export default function ProcurementPage() {
                     <td className="py-2.5 pr-3 whitespace-nowrap font-mono font-bold text-brand-700">{p.poNo}</td>
                     <td className="py-2.5 pr-3"><Badge label={p.poType} /></td>
                     <td className="py-2.5 pr-3 font-semibold">{p.vendor?.name}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{p.project?.projectCode || "General"}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{p.project?.projectCode || "General"}<JobCode id={p.projectId} /></td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{formatMoney(p.grandTotal, "")}</td>
                     <td className="py-2.5 pr-3">{p.retentionPercent > 0 ? `${p.retentionPercent}%` : "—"}</td>
                     <td className="py-2.5 pr-3">
-                      {canOrder ? (
-                        <select
-                          className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
-                          value={p.status}
-                          onChange={(e) => setPoStatus(p, e.target.value, `${p.poNo} status updated to ${e.target.value}`)}
-                        >
-                          {["DRAFT", "APPROVED", "SENT", "CONFIRMED", "PARTIAL", "ISSUED", "RECEIVED", "INVOICED", "REJECTED", "CANCELLED"].map((s) => (
-                            <option key={s} value={s}>{s}</option>
-                          ))}
-                        </select>
-                      ) : <Badge status={p.status} />}
+                      <Badge status={p.status} />
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        {canOrder && p.status !== "RECEIVED" && (
+                        {canOrder && canApprove && ["DRAFT", "REJECTED"].includes(p.status) && <Button size="sm" onClick={() => setPoStatus(p, "APPROVED", `${p.poNo} approved`)}>Approve</Button>}
+                        {canOrder && p.status === "APPROVED" && <Button size="sm" onClick={() => setPoStatus(p, "ISSUED", `${p.poNo} is sent to the supplier`)}>Sent to supplier</Button>}
+                        {canOrder && ["APPROVED", "ISSUED", "SENT"].includes(p.status) && <Button size="sm" variant="ghost" onClick={() => setPoStatus(p, "DRAFT", `${p.poNo} can be changed again and needs approval`)}>Reopen</Button>}
+                        {canOrder && !["DRAFT", "REJECTED", "CANCELLED", "RECEIVED", "INVOICED"].includes(p.status) && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -201,6 +195,7 @@ export default function ProcurementPage() {
                             Receive Goods
                           </Button>
                         )}
+                        {canOrder && !["CANCELLED", "RECEIVED", "INVOICED"].includes(p.status) && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setPoStatus(p, "CANCELLED", `${p.poNo} is cancelled`)}>Cancel</Button>}
                         {canOrder && <Button size="sm" variant="ghost" aria-label="Edit PO" onClick={() => { setEditingId(p.id); setForm(p); setModal("purchase_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}
                         {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete PO" onClick={() => setConfirm({ kind: "delete", entity: "purchase_order", id: p.id, title: "Delete Purchase Order?", desc: `Delete ${p.poNo}? You can restore it in Settings, Deleted records.`, label: "Delete" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
                       </div>
@@ -284,7 +279,7 @@ export default function ProcurementPage() {
                     <td className="py-2.5 pr-3"><Badge label={m.movementType.replace(/_/g, " ")} /></td>
                     <td className="py-2.5 pr-3 font-semibold">{m.item?.name} ({m.item?.sku})</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap font-bold">{m.qty} {m.item?.unit}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{m.project?.projectCode || "Store"}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap font-mono text-[11px]">{m.project?.projectCode || "Store"}<JobCode id={m.projectId} /></td>
                     <td className="py-2.5 pr-3 text-slate-600">{m.notes || m.referenceNo || "—"}</td>
                     <td className="py-2.5 whitespace-nowrap">
                       {canDelete && <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50" aria-label="Delete movement" onClick={() => setConfirm({ kind: "delete", entity: "stock_movement", id: m.id, title: "Reverse Stock Movement?", desc: `Delete this ${m.movementType} entry and roll back ${m.qty} ${m.item?.unit}?`, label: "Reverse" })}><Trash2 className="h-3.5 w-3.5" /></Button>}
@@ -421,9 +416,6 @@ export default function ProcurementPage() {
             <Field label="Subtotal" required><Input type="number" required value={form.subtotal ?? ""} onChange={(e) => setForm({ ...form, subtotal: e.target.value })} /></Field>
             <Field label="Retention %"><Input type="number" value={form.retentionPercent ?? 0} onChange={(e) => setForm({ ...form, retentionPercent: e.target.value })} /></Field>
           </div>
-          {editingId && (
-            <Field label="Status"><Select value={form.status || "APPROVED"} onChange={(e) => setForm({ ...form, status: e.target.value })}>{["DRAFT", "APPROVED", "ISSUED", "RECEIVED", "CLOSED", "CANCELLED"].map((s) => <option key={s} value={s}>{s}</option>)}</Select></Field>
-          )}
           <Field label="Notes / Description"><Input value={form.notes || form.description || ""} onChange={(e) => setForm({ ...form, notes: e.target.value, description: e.target.value })} /></Field>
           <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save PO</Button></div>
