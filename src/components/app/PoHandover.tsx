@@ -11,6 +11,7 @@ import { ReasonDialog } from "@/components/app/ReasonDialog";
 import { VisitDate } from "@/components/app/VisitDate";
 import { VisitFiles } from "@/components/app/VisitFiles";
 import { dateWaitsFor } from "@/lib/visitDate";
+import { isEngineerJob, isVisitingJob } from "@/lib/nameLists";
 import { FormDraft } from "@/components/app/FormDraft";
 import { JobCode } from "@/components/app/JobCode";
 import { shortTitle } from "@/lib/jobScope";
@@ -148,7 +149,7 @@ export function PoHandover({
   reload: () => Promise<any>;
   onDone: (message: string) => void;
 }) {
-  // "Start work order" in CRM & Sales leads here with the PO in the address, straight into its form.
+  // A link with the PO in the address leads straight into its form.
   const [asked] = useState<any>(() => {
     const visitFor = canCreateProject && startVisit && items.find((i) => i.workOrder?.id === startVisit && nextStep(i) === "schedule_visit");
     if (visitFor) return visitFor;
@@ -415,7 +416,7 @@ export function PoHandover({
                   <Field label="Project Engineer">
                     <Select value={form.engineerName || ""} onChange={set("engineerName")}>
                       <option value="">— Select Engineer —</option>
-                      {employees.map((emp) => <option key={emp.id} value={emp.fullName}>{emp.fullName}{emp.designation ? ` (${emp.designation})` : ""}</option>)}
+                      {employees.filter((emp) => isEngineerJob(emp.designation)).map((emp) => <option key={emp.id} value={emp.fullName}>{emp.fullName}{emp.designation ? ` (${emp.designation})` : ""}</option>)}
                     </Select>
                   </Field>
                   <Field label="Client PO Document"><Input value={form.clientPoUrl || ""} onChange={set("clientPoUrl")} placeholder="PO file / URL" /></Field>
@@ -562,7 +563,7 @@ export function PoHandover({
                 </>
               )}
             </div>
-            <datalist id="handover-people">{employees.map((p) => <option key={p.id} value={p.fullName}>{p.designation}</option>)}</datalist>
+            <datalist id="handover-people">{employees.filter((p) => isVisitingJob(p.designation) || isEngineerJob(p.designation)).map((p) => <option key={p.id} value={p.fullName}>{p.designation}</option>)}</datalist>
           </form>
         )}
       </Modal>
@@ -653,6 +654,7 @@ export function EngineerFields({
   onChange: (key: string, value: string) => void;
   required?: boolean;
 }) {
+  const engineerList = employees.filter((p) => isEngineerJob(p.designation));
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {([
@@ -663,7 +665,7 @@ export function EngineerFields({
         <Field key={key} label={label} required={required}>
           <Select required={required} value={form[key] || ""} onChange={(e) => onChange(key, e.target.value)}>
             <option value="">Choose</option>
-            {employees.map((p) => <option key={p.id} value={p.id}>{p.fullName} ({p.designation})</option>)}
+            {engineerList.map((p) => <option key={p.id} value={p.id}>{p.fullName} ({p.designation})</option>)}
           </Select>
         </Field>
       ))}

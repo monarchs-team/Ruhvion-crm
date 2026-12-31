@@ -20,3 +20,6 @@ export const canVisitSites = (role: string) => VISITING_ROLES.has(role);
 
 /** Employees whose job in Workforce covers a site visit. */
 export const isVisitingJob = (designation?: string | null) => /inspect|engineer|survey|supervis|foreman|project manager/i.test(designation || "");
+
+/** Employees eligible for Project / Site / Technical Engineer assignment (excludes Accountant, HR, Sales, etc.). */
+export const isEngineerJob = (designation?: string | null) => /engineer|technical/i.test(designation || "");
