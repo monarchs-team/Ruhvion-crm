@@ -97,6 +97,7 @@ async function main() {
 
   const extraRoleAccounts = [
     { email: "branchadmin@starfabtech.com", username: "branchadmin", fullName: "Branch Admin", role: Role.BRANCH_ADMIN, allBranches: false },
+    { email: "manager@starfabtech.com", username: "managerstarfab", fullName: "Manager", role: Role.MANAGER, allBranches: false },
     { email: "gm@starfabtech.com", username: "gmstarfab", fullName: "General Manager", role: Role.GENERAL_MANAGER, allBranches: true },
     { email: "inspector@starfabtech.com", username: "inspectorstarfab", fullName: "Site Inspector", role: Role.SITE_INSPECTOR, allBranches: false },
     { email: "pe@starfabtech.com", username: "pestarfab", fullName: "Project Engineer", role: Role.PROJECT_ENGINEER, allBranches: false },
