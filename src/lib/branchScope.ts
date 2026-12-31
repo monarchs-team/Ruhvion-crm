@@ -15,6 +15,19 @@ export function byProject(ctx: Scope): { OR?: ({ projectId: null } | { project: 
   return ctx.allBranchesAccess ? {} : { OR: [{ projectId: null }, { project: branches(ctx) }] };
 }
 
+/**
+ * Jobs of the person's branches, and jobs without a branch. Those come from records made before branches were stored,
+ * and a work order without one was visible while its site visit and project were not.
+ */
+export const jobsInBranch = (where: Record<string, unknown>): { OR?: Record<string, unknown>[] } => (Object.keys(where).length ? { OR: [{ branchId: null }, where] } : {});
+
+export const canUseJob = (ctx: Scope, branchId: string | null | undefined) => !branchId || canAccessBranchRecord(ctx, branchId);
+
+/** The branch of a new record of a job: the one it already has, else the person's own, else the company's default. */
+export async function branchOfJob(ctx: Pick<TenantContext, "companyId" | "defaultBranchId">, ...known: (string | null | undefined)[]): Promise<string | null> {
+  return known.find(Boolean) || ctx.defaultBranchId || (await prisma.branch.findFirst({ where: { companyId: ctx.companyId, isActive: true, isDefault: true }, select: { id: true } }))?.id || null;
+}
+
 /** A payment takes its branch from the invoice or vendor bill it settles. */
 export function paymentsInBranch(ctx: Scope): Prisma.PaymentWhereInput {
   if (ctx.allBranchesAccess) return {};
@@ -73,7 +86,7 @@ export async function refuseOtherBranch(ctx: TenantContext, change: { entity?: s
   const { companyId } = ctx;
   if (typeof change.projectId === "string" && change.projectId) {
     const project = await prisma.project.findFirst({ where: { id: change.projectId, companyId }, select: { branchId: true } });
-    if (project && !canAccessBranchRecord(ctx, project.branchId)) return branchDenied();
+    if (project && !canUseJob(ctx, project.branchId)) return branchDenied();
   }
   const named = [[change.entity, change.id], ...Object.entries(change.links ?? {})];
   for (const [entity, id] of named) {

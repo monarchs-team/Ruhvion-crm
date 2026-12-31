@@ -5,17 +5,19 @@ import { prepareAssignments, sendAssignments } from "@/lib/assignmentEmail";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
-import { canApproveQuotation, canViewCosts, canPerform, canViewPrices, canViewSalaries } from "@/lib/permissions";
-import { getOwnProjectScope } from "@/lib/projectScope";
+import { canApproveQuotation, canViewCosts, canPerform, canPrepareSchedule, canViewPrices, canViewSalaries } from "@/lib/permissions";
+import { getOwnProjectScope, projectRights } from "@/lib/projectScope";
 import { inspectionScope, latestScope, readScope } from "@/lib/jobScope";
 import { isStandardScope } from "@/lib/quoteTemplates";
-import { drawingsInBranch, refuseOtherBranch } from "@/lib/branchScope";
+import { branchOfJob, canUseJob, drawingsInBranch, jobsInBranch, refuseOtherBranch } from "@/lib/branchScope";
 import { deleteWithCopy } from "@/lib/recycleBin";
 import { hideCosts, hidePrices } from "@/lib/redact";
 import { billingStates, MONEY_INCLUDE, projectAdvanceProblem, projectTotals } from "@/lib/projectCosts";
-import { projectStage } from "@/lib/projectStage";
+import { projectNext, projectStage } from "@/lib/projectStage";
 import { startProblem, validRange } from "@/lib/siteWork";
 import { saveManpowerRequest } from "@/lib/manpower";
+import { initiationText } from "@/lib/initiation";
+import { durationDays, scheduleProblem } from "@/lib/schedule";
 import { answerDate, dateWaitsFor, proposeDate } from "@/lib/visitDate";
 import { handoverStage, visitStage } from "@/lib/handoverStage";
 import { withPortfolio } from "@/lib/portfolio/record";
@@ -104,11 +106,11 @@ export async function GET(req: Request) {
     const own = await getOwnProjectScope(ctx);
     const [projects, workOrders, siteVisits, handoverQuotes, drawings, clients, employees, waitingQuotes] = await Promise.all([
       prisma.project.findMany({
-        where: { companyId, ...bf.where, ...(own ? { AND: [own.project] } : {}) },
+        where: { companyId, ...jobsInBranch(bf.where), ...(own ? { AND: [own.project] } : {}) },
         include: {
           ...MONEY_INCLUDE,
           attendances: { select: { labourCost: true, hoursWorked: true } },
-          manpowerRequests: { where: { status: "CONFIRMED" }, select: { id: true } },
+          manpowerRequests: { select: { status: true } },
           invoices: { select: { grandTotal: true, paidAmount: true, status: true } },
           ...engineerNames,
           schedules: { where: { status: { not: "SUPERSEDED" } }, select: { version: true, status: true } },
@@ -117,8 +119,8 @@ export async function GET(req: Request) {
         orderBy: { createdAt: "desc" },
       }),
       // Work orders made before branches were stored on them have no branch and stay visible, as they were.
-      prisma.workOrder.findMany({ where: { companyId, ...(Object.keys(bf.where).length ? { OR: [{ branchId: null }, bf.where] } : {}), ...(own ? { AND: [own.workOrder] } : {}) }, include: { project: { select: { id: true, projectCode: true, name: true, clientName: true } }, siteVisits: { orderBy: { createdAt: "desc" } } }, orderBy: { createdAt: "desc" } }),
-      prisma.siteVisit.findMany({ where: { companyId, ...bf.where, ...(own ? { workOrder: own.workOrder } : {}) }, include: { workOrder: { select: { iwoNo: true, clientName: true, siteLocation: true, projectId: true } } }, orderBy: { scheduledAt: "desc" } }),
+      prisma.workOrder.findMany({ where: { companyId, ...jobsInBranch(bf.where), ...(own ? { AND: [own.workOrder] } : {}) }, include: { project: { select: { id: true, projectCode: true, name: true, clientName: true } }, siteVisits: { orderBy: { createdAt: "desc" } } }, orderBy: { createdAt: "desc" } }),
+      prisma.siteVisit.findMany({ where: { companyId, ...jobsInBranch(bf.where), ...(own ? { workOrder: own.workOrder } : {}) }, include: { workOrder: { select: { iwoNo: true, clientName: true, siteLocation: true, projectId: true } } }, orderBy: { scheduledAt: "desc" } }),
       prisma.quotation.findMany({
         where: {
           companyId,
@@ -153,9 +155,11 @@ export async function GET(req: Request) {
       const collected = round2(p.invoices.filter((i) => i.status !== "VOID").reduce((s, i) => s + num(i.paidAmount), 0));
       // The rows behind the totals stay on the server. The money pages have them for people who may read them.
       const { quotation: _quotation, expenses: _expenses, purchaseBills: _bills, stockMovements: _stock, budgetRequests: _requests, billingStages: _stages, finishedActivities: _finished, invoices: _invoices, manpowerRequests, attendances, ...rest } = p;
+      const state = { status: p.status, readinessChecked: Boolean(p.readinessConfirmedAt), schedules: p.schedules, hasPeople: manpowerRequests.some((r) => r.status === "CONFIRMED"), advanceMissing: Boolean(projectAdvanceProblem(p)) };
       return {
         ...rest,
-        stage: projectStage({ status: p.status, readinessChecked: Boolean(p.readinessConfirmedAt), schedules: p.schedules, hasPeople: manpowerRequests.length > 0, advanceMissing: Boolean(projectAdvanceProblem(p)), owed: showPrices && (round2(billed - collected) > 0 || billingStates(p).some((s) => s.state !== "PAID")) }),
+        next: projectNext({ ...state, peopleAsked: manpowerRequests.some((r) => r.status === "PENDING"), can: { ...projectRights(ctx, p), confirmPeople: ctx.isSystemAdmin || canPerform(ctx.role, "workforce", "approve") } }),
+        stage: projectStage({ ...state, owed: showPrices && (round2(billed - collected) > 0 || billingStates(p).some((s) => s.state !== "PAID")) }),
         attendances: showPay ? p.attendances : p.attendances.map((a) => ({ hoursWorked: a.hoursWorked })),
         schedules: p.schedules.filter((v) => v.status === "ACTIVE"),
         quotedValue: num(p.quotedValue),
@@ -278,12 +282,13 @@ async function postHandler(req: Request) {
 
       const quote = await prisma.quotation.findFirst({ where: { id: data.quotationId, companyId: ctx.companyId } });
       if (!quote) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
-      if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!canUseJob(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       if (isPoReceived(quote) && !quote.clientPoNumber) return NextResponse.json({ error: "Submit the client's PO in CRM & Sales, PO, before creating a work order" }, { status: 409 });
       if (!isPoReceived(quote)) return NextResponse.json({ error: quote.poStatus === "TO_VERIFY" ? "The Manager still has to verify the client's purchase order" : "Record the client's purchase order before creating a work order" }, { status: 409 });
       if (await otherHasWork(quote)) return NextResponse.json({ error: "Work already started on another quotation of this job. One job has one PO." }, { status: 409 });
       if (await hasOtherReceivedPo(quote)) return NextResponse.json({ error: "This job has more than one received PO. Choose the real one first." }, { status: 409 });
 
+      const branchId = await branchOfJob(ctx, quote.branchId);
       const iwoNo = await nextDocNumber(ctx.companyId, "WORK_ORDER", "IWO-");
       const wo = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`handover:${quote.id}`}))`;
@@ -293,7 +298,7 @@ async function postHandler(req: Request) {
         return tx.workOrder.create({
           data: {
             companyId: ctx.companyId,
-            branchId: quote.branchId,
+            branchId,
             iwoNo,
             quotationId: quote.id,
             clientName: data.clientName || quote.companyName,
@@ -366,7 +371,7 @@ async function postHandler(req: Request) {
       const visit = await prisma.siteVisit.create({
         data: {
           companyId: ctx.companyId,
-          branchId: wo.branchId,
+          branchId: await branchOfJob(ctx, wo.branchId),
           visitNo,
           workOrderId: wo.id,
           visitorName: data.visitorName,
@@ -394,6 +399,14 @@ async function postHandler(req: Request) {
         startDate: z.string().optional(),
         dueDate: z.string().optional(),
         materials: z.string().trim().max(3000).optional(),
+        /** The project initiation: what the engineer checked before the project starts. */
+        initiation: z.object({
+          materialsChecked: z.literal(true),
+          labourChecked: z.literal(true),
+          scheduleChecked: z.literal(true),
+          materials: z.array(z.object({ name: z.string().trim().min(1).max(300), qty: z.number(), unit: z.string().max(40), supply: z.enum(["STOCK", "BUY", "CLIENT"]) })).max(500),
+          activities: z.array(z.object({ code: z.string().trim().min(1).max(40), phase: z.string().trim().max(120).default(""), name: z.string().trim().max(300), startDate: z.string(), finishDate: z.string() })).max(300),
+        }).optional(),
         team: z.array(z.string().min(1)).max(200).default([]),
         teamFrom: z.string().optional(),
         teamTo: z.string().optional(),
@@ -408,7 +421,7 @@ async function postHandler(req: Request) {
       });
       const quote = wo?.quotation;
       if (!wo || !quote) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
-      if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!canUseJob(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       if (!isPoReceived(quote)) return NextResponse.json({ error: "The client's purchase order is no longer marked as received" }, { status: 409 });
       if (!wo.siteVisits[0]?.readyToStart) {
         return NextResponse.json({ error: "Complete a site visit that confirms the site is ready before creating the project" }, { status: 409 });
@@ -416,6 +429,10 @@ async function postHandler(req: Request) {
 
       // The Branch Admin chose the engineers. The project engineer sets up the job, not who leads it.
       if (own && ENGINEER_KEYS.some((key) => data[key] !== wo[key])) return refuse("Ask the Branch Admin to change the engineers");
+      const check = data.initiation;
+      if (own && !check) return refuse("Check the materials, labour and schedule first", 400);
+      const planProblem = check && scheduleProblem(check.activities);
+      if (planProblem) return refuse(planProblem, 400);
       const teamDates = [data.teamFrom || "", data.teamTo || ""] as const;
       if (data.team.length && !validRange(...teamDates)) return refuse("Choose the first and last day of the team", 400);
 
@@ -427,6 +444,7 @@ async function postHandler(req: Request) {
       const engineerIds = [...new Set(roles.map(([id]) => id))];
       if (!(await areActiveEmployees(ctx.companyId, engineerIds))) return NextResponse.json({ error: "One of the chosen engineers is not an active employee" }, { status: 400 });
 
+      const branchId = await branchOfJob(ctx, quote.branchId, wo.branchId);
       const projectCode = await nextDocNumber(ctx.companyId, "PROJECT", "PRJ-");
       const project = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`handover:${quote.id}`}))`;
@@ -451,7 +469,7 @@ async function postHandler(req: Request) {
         const created = await tx.project.create({
           data: {
             companyId: ctx.companyId,
-            branchId: quote.branchId,
+            branchId,
             projectCode,
             name: data.name,
             jobType: data.jobType,
@@ -466,6 +484,7 @@ async function postHandler(req: Request) {
             projectEngineerId: data.projectEngineerId,
             siteEngineerId: data.siteEngineerId,
             technicalEngineerId: data.technicalEngineerId,
+            ...(check ? { readinessConfirmedAt: new Date(), readinessConfirmedBy: ctx.userName } : {}),
             assignments: {
               create: engineerIds.map((employeeId) => ({
                 companyId: ctx.companyId,
@@ -485,6 +504,24 @@ async function postHandler(req: Request) {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`manpower:${ctx.companyId}`}))`;
           const asked = await saveManpowerRequest(tx, ctx, { projectId: created.id, employeeIds: data.team, startDate: teamDates[0], finishDate: teamDates[1], note: data.materials && `Materials and equipment: ${data.materials}` });
           if ("error" in asked) throw new TeamNotFree(asked.error);
+        }
+        if (check) {
+          const team = data.team.length ? await tx.employee.findMany({ where: { id: { in: data.team }, companyId: ctx.companyId }, select: { fullName: true, designation: true } }) : [];
+          await tx.approvalHistory.create({
+            data: {
+              companyId: ctx.companyId, branchId, entityType: "INITIATION", entityId: created.id, stage: "ENGINEER_CHECK", decision: "APPROVED",
+              approverId: ctx.userId, approverName: ctx.userName, approverRole: ctx.role,
+              comments: initiationText({ materials: check.materials, otherMaterials: data.materials, labour: team.map((t) => `${t.fullName}, ${t.designation}`) }),
+            },
+          });
+          // The engineer's schedule goes to the Branch Admin first. One made by the Branch Admin goes to the Manager.
+          await tx.projectSchedule.create({
+            data: {
+              companyId: ctx.companyId, projectId: created.id, version: 1, status: canPrepareSchedule(ctx.role, ctx.isSystemAdmin) ? "PENDING_APPROVAL" : "PENDING_REVIEW",
+              preparedById: ctx.userId, preparedByName: ctx.userName, submittedAt: new Date(),
+              items: { create: check.activities.map((a) => ({ projectId: created.id, phase: a.phase || "General", activityCode: a.code, activityName: a.name, startDate: new Date(a.startDate), finishDate: new Date(a.finishDate), durationDays: durationDays(a), isInvoiceMilestone: false })) },
+            },
+          });
         }
         return created;
       });
@@ -578,7 +615,7 @@ async function patchHandler(req: Request) {
     if (entity === "project" || entity === "project_update") {
       const existing = await prisma.project.findFirst({ where: { id, companyId: ctx.companyId } });
       if (!existing) return NextResponse.json({ error: "Project not found" }, { status: 404 });
-      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!canUseJob(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       const data: Record<string, unknown> = {};
       if (body.name) data.name = String(body.name);
       if (body.jobType) data.jobType = String(body.jobType);

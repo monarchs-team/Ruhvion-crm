@@ -64,6 +64,8 @@ async function upload(file: File, kind: SiteFile["kind"]): Promise<SiteFile> {
   body.append("file", kind === "photo" ? await smallerPhoto(file) : file);
   const res = await fetch("/api/v1/files", { method: "POST", body });
   const json = await res.json().catch(() => ({}));
+  // Vercel refuses anything above 4.5 MB before the CRM sees it.
+  if (res.status === 413) throw new Error(`${file.name}: too large for the online CRM, which takes about 4 MB. Send a shorter video or a smaller file.`);
   if (!res.ok) throw new Error(`${file.name}: ${json.error || "could not be uploaded"}`);
   return { name: file.name, url: json.url, kind };
 }

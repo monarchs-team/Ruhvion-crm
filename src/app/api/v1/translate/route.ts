@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireTenant } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
+import { readTranslation, translateUrl } from "@/lib/voice";
 
 const ALLOWED_LANGS = new Set(["en", "ta", "ml", "te", "hi", "ar", "ur", "auto"]);
 
@@ -22,15 +23,13 @@ export async function POST(req: Request) {
     }
 
     try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=en&dt=t&q=${encodeURIComponent(body.text)}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(translateUrl(body.text, sl), { signal: AbortSignal.timeout(5000) });
       if (!res.ok) throw new Error(`Translate HTTP ${res.status}`);
-      const json = (await res.json()) as unknown[];
-      const chunks = Array.isArray(json[0]) ? (json[0] as unknown[][]) : [];
-      const translatedText = chunks.map((c) => (typeof c[0] === "string" ? c[0] : "")).join("").trim();
+      const translatedText = readTranslation(await res.json());
+      if (!translatedText) throw new Error("Empty translation");
       return NextResponse.json({
         ok: true,
-        translatedText: translatedText || body.text,
+        translatedText,
         sourceLang: sl,
       });
     } catch {

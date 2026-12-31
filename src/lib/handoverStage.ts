@@ -21,7 +21,7 @@ export function handoverStage(job: { poStatus?: string; approvalStatus?: string;
 export function visitStage(visit: Visit): string {
   if (visit.status === "CANCELLED") return "Cancelled";
   if (visit.status === "SUBMITTED") return "Visit report to be verified";
-  if (visit.status === "COMPLETED") return visit.readyToStart ? "Visit verified, job order next" : "Site not ready, another visit needed";
+  if (visit.status === "COMPLETED") return visit.readyToStart ? "Visit verified, project initiation next" : "Site not ready, another visit needed";
   const waitsFor = dateWaitsFor(visit);
   return waitsFor === "VISITOR" ? "Engineer to accept the date" : waitsFor === "OFFICE" ? "Engineer asked for another date" : "Site visit planned";
 }

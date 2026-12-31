@@ -59,7 +59,7 @@ function nextAction(p: ScheduledProject): string | null {
     if (open.status === "APPROVED") return p.can.accept ? `Accept S${open.version}` : null;
     return p.can.prepare || open.isMine ? `Continue S${open.version}` : null;
   }
-  if (inUse(p) || !p.can.prepare) return null;
+  if (inUse(p) || !(p.can.prepare || p.can.lead)) return null;
   return p.readinessConfirmedAt ? "Prepare the schedule" : "Check readiness";
 }
 
@@ -85,7 +85,7 @@ export function ProjectSchedules({ apiFetch, openId, newDates, onOpen, onChanged
 
   if (error) return <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>;
   if (!data) return <TableRecordsSkeleton rows={4} columns={4} />;
-  if (data.projects.length === 0) return <EmptyState title="No open projects" description="A project appears here after its site visit, when it has been created from Received POs." />;
+  if (data.projects.length === 0) return <EmptyState title="No open projects" description="A project appears here after its site visit, when its project initiation is done." />;
 
   const selected = data.projects.find((p) => p.id === openId) ?? null;
   return (
@@ -166,13 +166,13 @@ function ProjectSchedule({ project, newDates, needsReason, showMilestones, send 
   const [changing, setChanging] = useState(Boolean(newDates && active && !open));
 
   if (!project.readinessConfirmedAt && !active) {
-    return project.can.prepare ? <ReadinessForm project={project} send={send} /> : <EmptyState title="Waiting for the readiness check" description="The Branch Admin confirms people, materials and timing first." />;
+    return project.can.prepare || project.can.lead ? <ReadinessForm project={project} send={send} /> : <EmptyState title="Waiting for the readiness check" description="The project engineer or the Branch Admin confirms people, materials and timing first." />;
   }
   if (open && EDITABLE.includes(open.status) && (project.can.prepare || open.isMine) && (!shownId || shownId === open.id)) {
     return <ScheduleForm project={project} schedule={open} base={active} showMilestones={showMilestones} send={send} />;
   }
   if (changing || project.schedules.length === 0) {
-    if (!active && !project.can.prepare) return <EmptyState title="Waiting for the schedule" description="The Branch Admin prepares it next." />;
+    if (!active && !project.can.prepare && !project.can.lead) return <EmptyState title="Waiting for the schedule" description="The project engineer or the Branch Admin prepares it next." />;
     return <ScheduleForm project={project} base={active} newDates={newDates} showMilestones={showMilestones} send={send} onCancel={changing ? () => setChanging(false) : undefined} />;
   }
 
@@ -406,7 +406,7 @@ function ScheduleForm({ project, schedule, base, newDates, showMilestones, send,
       {sentBack && <p className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950/40 dark:text-rose-200"><span className="font-bold">Sent back by {sentBack.by}:</span> {sentBack.note}</p>}
       <p className="text-sm text-stone-600 dark:text-stone-300">
         {!base
-          ? "List the work with its first and last day. The Manager approves it, then the project engineer accepts it."
+          ? project.can.prepare ? "List the work with its first and last day. The Manager approves it, then the project engineer accepts it." : "List the work with its first and last day. The Branch Admin checks it, then the Manager approves it."
           : `This makes S${version}. S${base.version} stays in use until S${version} is approved, and is kept after that.`}
       </p>
       {base && (

@@ -289,8 +289,8 @@ export async function listAlerts(ctx: TenantContext): Promise<AlertItem[]> {
     if ((prepares || (leads && visit?.readyToStart)) && !w.projectId && visit?.status === "COMPLETED") {
       alerts.push({
         key: `visited:${visit.id}`, group: leads ? "MINE" : "PROJECTS", tone: "amber", path: "/projects#handover", date: visit.updatedAt,
-        title: visit.readyToStart ? `Create the job order: ${name}` : `Site not ready: ${name}`,
-        detail: visit.readyToStart ? "The visit report is verified" : visit.findings || "",
+        title: visit.readyToStart ? `Start the project: ${name}` : `Site not ready: ${name}`,
+        detail: visit.readyToStart ? "Check materials, labour and schedule" : visit.findings || "",
       });
     }
   }
@@ -428,9 +428,9 @@ function scheduleAlerts(ctx: TenantContext, p: ScheduledProject, who: { lead: bo
   const path = `/projects#schedule/${p.id}`;
   const alerts: AlertItem[] = [];
   const step = setupStep(p);
-  if (p.status === "OPEN" && who.prepares && (step === "READINESS" || step === "SCHEDULE") && !p.schedules.some((s) => s.status === "SENT_BACK")) {
+  if (p.status === "OPEN" && (who.prepares || who.lead) && (step === "READINESS" || step === "SCHEDULE") && !p.schedules.some((s) => s.status === "SENT_BACK")) {
     const readiness = step === "READINESS";
-    alerts.push({ key: `setup:${p.id}:${step}`, group: "PROJECTS", tone: "amber", title: `${readiness ? "Check readiness" : "Prepare the schedule"}: ${name}`, detail: readiness ? "Confirm people, materials and timing" : "Readiness is confirmed", date: p.readinessConfirmedAt ?? p.createdAt, path });
+    alerts.push({ key: `setup:${p.id}:${step}`, group: "PROJECTS", tone: "amber", title: `${readiness ? "Check readiness" : "Prepare the schedule"}: ${name}`, detail: readiness ? "Confirm materials, labour and timing" : "Readiness is confirmed", date: p.readinessConfirmedAt ?? p.createdAt, path });
   }
   for (const s of p.schedules) {
     if (s.status === "SENT_BACK" && (s.preparedById === ctx.userId || (who.prepares && s.version === 1))) {

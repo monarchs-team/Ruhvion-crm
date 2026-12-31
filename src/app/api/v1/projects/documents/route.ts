@@ -47,6 +47,7 @@ export async function GET(req: Request) {
     const order = await prisma.workOrder.findFirst({
       where: { id: params.get("workOrderId") || "", companyId: ctx.companyId, ...(own ? { AND: [own.workOrder] } : {}) },
       include: {
+        siteVisits: { where: { status: { in: ["SUBMITTED", "COMPLETED"] } }, orderBy: { createdAt: "desc" }, take: 1 },
         projectEngineer: engineer,
         siteEngineer: engineer,
         technicalEngineer: engineer,
@@ -67,11 +68,12 @@ export async function GET(req: Request) {
     if (!order) return NextResponse.json({ error: "Work order not found" }, { status: 404 });
     if (order.branchId && !canAccessBranchRecord(ctx, order.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
+    const checked = order.projectId ? await prisma.approvalHistory.findFirst({ where: { companyId: ctx.companyId, entityType: "INITIATION", entityId: order.projectId }, orderBy: { decidedAt: "desc" }, select: { approverName: true, decidedAt: true, comments: true } }) : null;
     const showPrices = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
     // People who may see prices can still ask for the engineer's copy, for example to print it.
     const full = showPrices && params.get("copy") !== "engineer";
     const showCosts = full && canViewCosts(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
-    const { quotation, project, ...fields } = order;
+    const { quotation, project, siteVisits: [visit], ...fields } = order;
     const enquiry = quotation?.enquiry;
     const estimation = quotation?.estimation;
     const panels = canPerform(ctx.role, "crm", "view") ? getAllowedCrmPanels(ctx.role, ctx.extraAccess) : [];
@@ -128,6 +130,8 @@ export async function GET(req: Request) {
         },
         bor: enquiry.bors[0] && { borNo: enquiry.bors[0].borNo, notes: withoutScope(enquiry.bors[0].notes) || null, items: enquiry.bors[0].lines.map((l) => ({ category: l.description, itemName: l.itemName, unit: l.unit, qty: num(l.qty), duration: l.notes })) },
       },
+      initiation: checked && { by: checked.approverName, at: checked.decidedAt, text: checked.comments },
+      visit: visit && { visitNo: visit.visitNo, visitedAt: visit.visitedAt, readyToStart: visit.readyToStart, scopeOfWorks: visit.scopeOfWorks, findings: visit.findings, measurements: visit.measurements, siteConditions: visit.siteConditions, files: visit.files, submittedBy: visit.submittedBy || visit.visitorName },
       site,
       commercial,
     });

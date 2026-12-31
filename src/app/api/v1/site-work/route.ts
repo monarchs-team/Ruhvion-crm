@@ -3,11 +3,12 @@ import { logged } from "@/lib/auditLog";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { canAccessBranchRecord, getBranchFilter, logAudit, requireTenant } from "@/lib/auth";
+import { getBranchFilter, logAudit, requireTenant } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
 import { canPerform, canViewPrices, canViewSiteWork } from "@/lib/permissions";
 import { getOwnProjectScope, projectRights } from "@/lib/projectScope";
 import { MONEY_INCLUDE, projectAdvanceProblem } from "@/lib/projectCosts";
+import { canUseJob, jobsInBranch } from "@/lib/branchScope";
 import { withPortfolio } from "@/lib/portfolio/record";
 import { busyPeriods, saveManpowerRequest } from "@/lib/manpower";
 import { addDays, isDay } from "@/lib/schedule";
@@ -44,9 +45,8 @@ export async function GET(req: Request) {
     const rows = await prisma.project.findMany({
       where: {
         companyId: ctx.companyId,
-        ...bf.where,
         status: { notIn: ["COMPLETED", "CANCELLED"] },
-        ...(own ? { AND: [own.project] } : {}),
+        AND: [jobsInBranch(bf.where), ...(own ? [own.project] : [])],
         OR: [{ status: "IN_PROGRESS" }, { schedules: { some: { status: "ACTIVE" } } }, { manpowerRequests: { some: {} } }, { dailyReports: { some: {} } }],
       },
       select: {
@@ -170,7 +170,7 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
       },
     });
     if (!project) return refuse("Project not found", 404);
-    if (!canAccessBranchRecord(ctx, project.branchId)) return refuse("Branch access denied");
+    if (!canUseJob(ctx, project.branchId)) return refuse("Branch access denied");
     if (["COMPLETED", "CANCELLED"].includes(project.status)) return refuse("This project is closed", 409);
 
     const rights = projectRights(ctx, project);

@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { CalendarPlus, Eye, FileText, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import { Eye, FileText, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useHashView } from "@/lib/useHashView";
 import { useJobCodes } from "@/lib/useJobCodes";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { EngineerFields, nextStep, PoHandover } from "@/components/app/PoHandover";
+import { EngineerFields, jobAction, PoHandover } from "@/components/app/PoHandover";
+import { VisitReport } from "@/components/app/VisitFiles";
 import { JobCode, JobLink } from "@/components/app/JobCode";
 import { HandoverDocuments } from "@/components/app/HandoverDocuments";
 import { ReasonDialog } from "@/components/app/ReasonDialog";
@@ -44,7 +46,8 @@ export default function ProjectsPage() {
   const [siteOf, setSiteOf] = useState<string | null>(null);
   const [newDates, setNewDates] = useState<{ code: string; finishDate: string } | null>(null);
   const [documentsOf, setDocumentsOf] = useState<string | null>(null);
-  const [startVisit, setStartVisit] = useState<string | null>(null);
+  const [request, setRequest] = useState<{ id: string; at: number } | null>(null);
+  const [report, setReport] = useState<any>(null);
   const jobs = useJobCodes(companySlug);
 
   const canCreate = can("projects", "create");
@@ -139,19 +142,64 @@ export default function ProjectsPage() {
     );
   }
 
-  /** The site visit of a work order: assign it, go to it, or say why there is none. */
-  function visitOf(w: any) {
-    const note = (text: string) => <span className="px-2 text-[11px] text-slate-500">{text}</span>;
-    if (w.status === "CANCELLED") return null;
-    if (w.projectId) return w.visitNo ? note(`${w.visitNo} done`) : note("Project already started, so no first visit");
-    const job = data.handover.find((h: any) => h.workOrder?.id === w.id);
-    if (!job) return note("No client PO is linked, so no visit can be assigned");
-    const go = () => { setStartVisit(w.id); setFocusPo(job.id); setTab("handover"); };
-    if (nextStep(job) !== "schedule_visit") return <Button size="sm" variant="secondary" onClick={go}>Site visit {w.visitNo}</Button>;
-    return data.canCreateFromPo ? <Button size="sm" onClick={go}><CalendarPlus className="h-3 w-3" /> Assign site visit</Button> : note("The Branch Admin assigns the site visit");
+  const rights = { isEngineer: role === "PROJECT_ENGINEER", canCreate: canCreate && role !== "PROJECT_ENGINEER", canEdit, canCreateProject: Boolean(data?.canCreateFromPo) };
+
+  /** The next button of a job before its project exists. The form opens here, over the tab the person is on. */
+  function jobButton(job: any) {
+    const action = jobAction(job, rights);
+    if (!action) return null;
+    if (action.kind === "crm") return <Link href={`/app/${companySlug}/crm#client-po/${job.id}`} className="px-2 text-xs font-semibold text-brand-700 hover:underline">{action.label}</Link>;
+    return (
+      <Button size="sm" onClick={() => {
+        if (action.kind === "form") return setRequest({ id: job.id, at: Date.now() });
+        setFocusPo(job.id);
+        setTab("handover");
+      }}>{action.label}</Button>
+    );
+  }
+
+  /** The next button of a project: what this person does now, and where. */
+  function projectButton(p: any) {
+    return p?.next && <Button size="sm" onClick={() => openInAddress(`${p.next.view}/${p.id}`)}>{p.next.label}</Button>;
+  }
+
+  /** The next button of a work order or site visit, through the job or project it belongs to. */
+  function nextOf(workOrderId: string, projectId: string | null) {
+    if (projectId) return projectButton(data.projects.find((p: any) => p.id === projectId));
+    const job = data.handover.find((h: any) => h.workOrder?.id === workOrderId);
+    return job ? jobButton(job) : <span className="px-2 text-[11px] text-slate-500">No client PO is linked, so nothing follows</span>;
+  }
+
+  /** Jobs that have not reached a tab yet, with where they stand and their next button. */
+  function notHereYet(jobs: any[], projects: any[] = []) {
+    if (jobs.length + projects.length === 0) return null;
+    const row = (id: string, name: string, number: string, stage: string, button: React.ReactNode) => (
+      <li key={id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-slate-900 dark:text-stone-100">{name}</p>
+          <p className="font-mono text-xs text-slate-500">{number}</p>
+          <JobCode id={id} className="max-w-none text-xs" />
+        </div>
+        <div className="flex flex-wrap items-center gap-2"><Badge status="PENDING" label={stage} />{button}</div>
+      </li>
+    );
+    return (
+      <Card className="p-4">
+        <p className="text-sm font-bold text-slate-900 dark:text-stone-100">On the way here</p>
+        <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
+          {jobs.map((j) => row(j.id, j.companyName, j.workOrder?.iwoNo || j.quoteNo, j.stage, jobButton(j)))}
+          {projects.map((p) => row(p.id, p.name, p.projectCode, p.stage, projectButton(p)))}
+        </ul>
+      </Card>
+    );
   }
 
   if (!data || !tab) return <PageRecordsSkeleton kpiCount={4} tabsCount={4} rows={7} columns={6} />;
+
+  // Only the newest visit of a work order leads on. The ones before it are history.
+  const isLatest = (v: any) => v.status !== "CANCELLED" && v.id === data.siteVisits.filter((x: any) => x.workOrderId === v.workOrderId && x.status !== "CANCELLED").sort((a: any, b: any) => (a.createdAt < b.createdAt ? 1 : -1))[0]?.id;
+  const openProjects = data.projects.filter((p: any) => !["COMPLETED", "CANCELLED"].includes(p.status));
+  const beforeSite = openProjects.filter((p: any) => p.status === "OPEN" && p.schedules.length === 0);
 
   return (
     <div className="space-y-5">
@@ -171,21 +219,23 @@ export default function ProjectsPage() {
 
       <Tabs
         active={tab}
-        onChange={(id) => { setStartVisit(null); setTab(id as TabId); }}
+        onChange={(id) => setTab(id as TabId)}
         tabs={[
           { id: "handover", label: "Client POs", count: data.handover.length + data.waiting.length },
           { id: "work_orders", label: "Work Orders (IWO)", count: data.workOrders.length },
           { id: "site_visits", label: "Site Visits", count: data.siteVisits.length },
           { id: "projects", label: "Projects & Jobcards", count: data.projects.length },
-          { id: "schedule", label: "Readiness & Schedule" },
-          ...(canViewSiteWork(role) ? [{ id: "site", label: "Site Work" }] : []),
+          { id: "schedule", label: "Readiness & Schedule", count: openProjects.length },
+          ...(canViewSiteWork(role) ? [{ id: "site", label: "Site Work", count: openProjects.length - beforeSite.length }] : []),
           { id: "drawings", label: "Drawings", count: data.drawings.length },
           ...(showCosts ? [{ id: "variance", label: "Cost Variance", count: data.projects.length }] : []),
         ]}
       />
 
-      {tab === "handover" && (
-        <PoHandover
+      {/* Also there on the other tabs, so a next button opens its form over the tab it is on. */}
+      <PoHandover
+          listed={tab === "handover"}
+          request={request}
           items={data.handover}
           waiting={data.waiting}
           isEngineer={role === "PROJECT_ENGINEER"}
@@ -197,12 +247,15 @@ export default function ProjectsPage() {
           canChoosePo={data.canChoosePo}
           base={`/app/${companySlug}`}
           focusId={focusPo}
-          startVisit={startVisit}
           apiFetch={apiFetch}
           reload={load}
-          onDone={(text) => { setFeedback({ type: "success", text }); setTab("schedule"); }}
+          onDone={(text) => setFeedback({ type: "success", text })}
         />
-      )}
+
+      {tab === "site_visits" && notHereYet(data.handover.filter((h: any) => !h.workOrder?.siteVisits.length))}
+      {tab === "work_orders" && notHereYet(data.handover.filter((h: any) => !h.workOrder))}
+      {["projects", "schedule"].includes(tab) && notHereYet(data.handover)}
+      {tab === "site" && notHereYet(data.handover, beforeSite)}
 
       {tab === "schedule" && (
         <ProjectSchedules
@@ -239,10 +292,14 @@ export default function ProjectsPage() {
                     <td className="py-2.5 pr-3"><p className="font-semibold text-slate-900">{v.workOrder.clientName || "—"}</p><p className="text-[10px] text-slate-500">{v.workOrder.siteLocation}</p></td>
                     <td className="py-2.5 pr-3">{v.visitorName}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{formatDate(v.visitedAt || v.scheduledAt)}</td>
-                    <td className="py-2.5 pr-3 max-w-xs">{v.findings || v.notes || "—"}</td>
+                    <td className="py-2.5 pr-3 max-w-xs"><p className="line-clamp-3 whitespace-pre-wrap">{v.findings || v.notes || "—"}</p></td>
                     <td className="py-2.5 pr-3"><Badge status={v.status} label={v.stage} /></td>
                     <td className="py-2.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                      {isLatest(v) && nextOf(v.workOrderId, v.workOrder.projectId)}
+                      {["SUBMITTED", "COMPLETED"].includes(v.status) && <Button size="sm" variant="secondary" onClick={() => setReport(v)}><Eye className="h-3 w-3" /> Report</Button>}
                       {canManage && ["SCHEDULED", "SUBMITTED"].includes(v.status) && <Button size="sm" variant="ghost" onClick={() => patch({ entity: "site_visit", id: v.id, status: "CANCELLED" }, `${v.visitNo} cancelled`)}>Cancel visit</Button>}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -254,7 +311,7 @@ export default function ProjectsPage() {
 
       {tab === "projects" && (
         <Card className="p-4 overflow-x-auto">
-          {data.projects.length === 0 ? <EmptyState title="No projects yet" description="Follow the handover flow: Client PO, work order, site visit, job order." /> : (
+          {data.projects.length === 0 ? <EmptyState title="No projects yet" description="Follow the handover flow: Client PO, work order, site visit, project initiation." /> : (
             <table className="w-full text-left text-xs">
               <thead><tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500"><th className="py-2 pr-3 whitespace-nowrap">Code</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Name / Client</th><th className="py-2 pr-3">Engineers</th>{showPrices && <><th className="py-2 pr-3 whitespace-nowrap">Quoted</th>{showCosts && <><th className="py-2 pr-3 whitespace-nowrap">Budget</th><th className="py-2 pr-3 whitespace-nowrap">Actual</th></>}</>}<th className="py-2 pr-3">Progress</th><th className="py-2 pr-3">Status</th><th className="py-2">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
@@ -284,6 +341,7 @@ export default function ProjectsPage() {
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
+                        {projectButton(p)}
                         {showCosts && <Button size="sm" variant="secondary" onClick={() => setSelected(p)}><Eye className="h-3 w-3" /> Costing</Button>}
                         {canManage && p.status === "IN_PROGRESS" && <Button size="sm" onClick={() => patch({ entity: "project_update", id: p.id, status: "COMPLETED" }, `${p.projectCode} is finished`)}>Finish</Button>}
                         {canManage && p.status === "ON_HOLD" && <Button size="sm" onClick={() => patch({ entity: "project_update", id: p.id, status: resumeTo(p) }, `${p.projectCode} goes on`)}>Resume</Button>}
@@ -319,7 +377,7 @@ export default function ProjectsPage() {
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        {visitOf(w)}
+                        {w.status !== "CANCELLED" && nextOf(w.id, w.projectId)}
                         {portfolioOf(w)}
                         <Button size="sm" variant="secondary" onClick={() => setDocumentsOf(w.id)}><FileText className="h-3 w-3" /> Documents</Button>
                         {canManage && !w.projectId && w.status !== "CANCELLED" && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setAsking({ title: `Cancel ${w.iwoNo}`, confirmLabel: "Cancel the work order", payload: { entity: "work_order_status", id: w.id, status: "CANCELLED" }, done: `${w.iwoNo} is cancelled` })}>Cancel</Button>}
@@ -400,6 +458,10 @@ export default function ProjectsPage() {
           )}
         </Card>
       )}
+
+      <Modal open={Boolean(report)} onClose={() => setReport(null)} title={report ? `Site visit report: ${report.workOrder.clientName || report.workOrder.iwoNo}` : ""} maxWidth="max-w-2xl">
+        {report && <VisitReport visit={report} />}
+      </Modal>
 
       {/* COSTING MODAL */}
       <Modal open={Boolean(selected)} onClose={() => setSelected(null)} title={selected ? `${selected.projectCode} — Costing & Schedule` : ""} maxWidth="max-w-2xl">

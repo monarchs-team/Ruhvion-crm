@@ -5,6 +5,7 @@ import Link from "next/link";
 import { FileText, Printer } from "lucide-react";
 import type { HandoverDocument } from "@/app/api/v1/projects/documents/route";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { VisitReport } from "@/components/app/VisitFiles";
 import { EnquiryDetails } from "@/components/app/EnquiryDetails";
 import { Modal, Skeleton } from "@/components/ui/primitives";
 
@@ -62,6 +63,19 @@ export function HandoverDocuments({ workOrderId, base, apiFetch, onClose }: { wo
       {data && (
         <div className="space-y-6">
           {data.job && <JobDetails job={data.job} />}
+          {data.visit && (
+            <section>
+              <h4 className="mb-2 text-sm font-bold text-slate-900 dark:text-stone-100">Site visit report</h4>
+              <VisitReport visit={data.visit} />
+            </section>
+          )}
+          {data.initiation && (
+            <section>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-stone-100">Project initiation</h4>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">Checked by {data.initiation.by}, {formatDate(data.initiation.at)}</p>
+              <p className="mt-2 whitespace-pre-wrap text-sm text-slate-900 dark:text-stone-100">{data.initiation.text}</p>
+            </section>
+          )}
           {data.full && list("With prices", "For the Accountant and management. Engineers don't see these.", data.commercial)}
           {data.budget.length > 0 && (
             <section>

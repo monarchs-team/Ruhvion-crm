@@ -44,5 +44,5 @@ test("a job is never complete before its PO is submitted", () => {
   assert.equal(handoverStage(wo()), "Site visit to be assigned");
   assert.equal(handoverStage(wo({})), "Engineer to accept the date");
   assert.equal(handoverStage(wo({ status: "SUBMITTED" })), "Visit report to be verified");
-  assert.equal(handoverStage(wo({ status: "COMPLETED", readyToStart: true })), "Visit verified, job order next");
+  assert.equal(handoverStage(wo({ status: "COMPLETED", readyToStart: true })), "Visit verified, project initiation next");
 });

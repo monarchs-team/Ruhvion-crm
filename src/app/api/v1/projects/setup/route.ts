@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { logged } from "@/lib/auditLog";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { canAccessBranchRecord, getBranchFilter, logAudit, requireTenant } from "@/lib/auth";
+import { getBranchFilter, logAudit, requireTenant } from "@/lib/auth";
 import { handleApiError } from "@/lib/api";
 import { canViewPrices, needsApprovalReason } from "@/lib/permissions";
 import { getOwnProjectScope, projectRights } from "@/lib/projectScope";
+import { canUseJob, jobsInBranch } from "@/lib/branchScope";
 import { withPortfolio } from "@/lib/portfolio/record";
 import { durationDays, scheduleProblem, type Activity } from "@/lib/schedule";
 
@@ -27,7 +28,7 @@ export async function GET(req: Request) {
   try {
     const own = await getOwnProjectScope(ctx);
     const projects = await prisma.project.findMany({
-      where: { companyId: ctx.companyId, ...bf.where, status: { notIn: ["COMPLETED", "CANCELLED"] }, ...(own ? { AND: [own.project] } : {}) },
+      where: { companyId: ctx.companyId, ...jobsInBranch(bf.where), status: { notIn: ["COMPLETED", "CANCELLED"] }, ...(own ? { AND: [own.project] } : {}) },
       select: {
         id: true, projectCode: true, name: true, clientName: true, siteLocation: true, status: true, startDate: true, dueDate: true,
         projectEngineerId: true, readinessConfirmedAt: true, readinessConfirmedBy: true,
@@ -129,13 +130,13 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
       },
     });
     if (!project) return refuse("Project not found", 404);
-    if (!canAccessBranchRecord(ctx, project.branchId)) return refuse("Branch access denied");
+    if (!canUseJob(ctx, project.branchId)) return refuse("Branch access denied");
     if (["COMPLETED", "CANCELLED"].includes(project.status)) return refuse("This project is closed", 409);
     const can = projectRights(ctx, project);
     const done = { ok: true, projectId: project.id };
 
     if (body.action === "confirm_readiness") {
-      if (!can.prepare) return refuse("Only a Branch Admin confirms that a project is ready");
+      if (!can.prepare && !can.lead) return refuse("The project engineer or a Branch Admin confirms that a project is ready");
       await prisma.project.update({ where: { id: project.id }, data: { readinessConfirmedAt: new Date(), readinessConfirmedBy: ctx.userName } });
       await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Project", project.id, `Confirmed people, materials and timing for ${project.projectCode}`);
       return NextResponse.json(done);
@@ -153,7 +154,7 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
         const versions = await tx.projectSchedule.findMany({ where: { projectId: project.id }, orderBy: { version: "desc" }, include: { items: true } });
         const active = versions.find((s) => s.status === "ACTIVE");
         const open = versions.find((s) => OPEN.includes(s.status));
-        if (!active && !can.prepare) return refuse("The Branch Admin prepares the first schedule");
+        if (!active && !can.prepare && !can.lead) return refuse("The project engineer or the Branch Admin prepares the first schedule");
         if (!can.prepare && !can.lead) return refuse("Only the project engineer or a Branch Admin can ask for new dates");
         if (!project.readinessConfirmedAt && !active) return refuse("Confirm that people, materials and timing are ready before you make the schedule", 409);
         if (open && !EDITABLE.includes(open.status)) return refuse(`S${open.version} is already waiting for a decision`, 409);
@@ -239,7 +240,9 @@ export const PATCH = logged(withPortfolio(async (req: Request) => {
 
       const now = new Date();
       // The engineer accepts S1. A later version was proposed or agreed with them, so it is used once the Manager approves it.
-      const next = sendsBack ? "SENT_BACK" : body.status === "PENDING_REVIEW" ? "PENDING_APPROVAL" : body.status === "PENDING_APPROVAL" && schedule.version === 1 ? "APPROVED" : "ACTIVE";
+      // An engineer who made S1 has already agreed with it, so it is used as well.
+      const fromEngineer = schedule.version > 1 || (await tx.approvalHistory.count({ where: { entityType: "SCHEDULE", entityId: schedule.id, stage: "BRANCH_REVIEW", decision: "APPROVED", decidedAt: { gte: schedule.submittedAt ?? schedule.createdAt } } })) > 0;
+      const next = sendsBack ? "SENT_BACK" : body.status === "PENDING_REVIEW" ? "PENDING_APPROVAL" : body.status === "PENDING_APPROVAL" && !fromEngineer ? "APPROVED" : "ACTIVE";
       if (next === "ACTIVE") await tx.projectSchedule.updateMany({ where: { projectId: project.id, status: "ACTIVE" }, data: { status: "SUPERSEDED" } });
       await tx.approvalHistory.create({
         data: {

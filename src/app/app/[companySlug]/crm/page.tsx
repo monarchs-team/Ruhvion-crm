@@ -1,10 +1,10 @@
 "use client";
 
 import { sellingRates } from "@/lib/quotePricing";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, ArrowRightCircle, Check, CheckCircle2, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Languages, Link2, Lock, Mail, MapPin, MessageSquare, Mic, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Square, Trash2, Upload, User, X, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowRightCircle, Check, CheckCircle2, Clock, Download, ExternalLink, Eye, FileSpreadsheet, FileText, Hash, Image as ImageIcon, Link2, Lock, Mail, MapPin, MessageSquare, Pencil, Phone, Plus, Printer, RefreshCcw, RefreshCw, Send, Settings, Trash2, Upload, User, X, XCircle } from "lucide-react";
 import { DocumentButtons } from "@/components/app/DocumentButtons";
 import { EmailDialog } from "@/components/app/EmailDialog";
 import { useHashView } from "@/lib/useHashView";
@@ -19,6 +19,7 @@ import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
 import { estimationTitle, followTitle, inspectionScope, latestScope, quotationScope, readScope, shortTitle, withoutScope } from "@/lib/jobScope";
 import { FormDraft } from "@/components/app/FormDraft";
+import { VoicePanel } from "@/components/app/VoicePanel";
 import { JobCode } from "@/components/app/JobCode";
 import { withoutSecrets } from "@/lib/drafts";
 import { LeadToEnquiry } from "@/components/app/LeadToEnquiry";
@@ -53,16 +54,6 @@ const FOLLOW_UP_TYPES = [
 
 const followUpLabel = (stage?: string | null) =>
   FOLLOW_UP_TYPES.find((t) => t.stage === stage)?.label ?? `Earlier type: ${(stage || "ENQUIRY").replace(/_/g, " ").toLowerCase()}`;
-
-const VOICE_LANGUAGES = [
-  { code: "en", speechLocale: "en-US", label: "English" },
-  { code: "ta", speechLocale: "ta-IN", label: "Tamil (தமிழ்)" },
-  { code: "ml", speechLocale: "ml-IN", label: "Malayalam (മലയാളം)" },
-  { code: "te", speechLocale: "te-IN", label: "Telugu (తెలుగు)" },
-  { code: "hi", speechLocale: "hi-IN", label: "Hindi (हिन्दी)" },
-  { code: "ar", speechLocale: "ar-AE", label: "Arabic (العربية)" },
-  { code: "ur", speechLocale: "ur-PK", label: "Urdu (اردو)" },
-];
 
 const IMAP_PRESETS: Record<string, { host: string; port: number; secure: boolean; guide: string[] }> = {
   GMAIL: {
@@ -216,11 +207,6 @@ export default function CrmPage() {
     reportPdfName: "",
     layoutDrawings: "",
   });
-  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
-  const [translatingVoice, setTranslatingVoice] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const speechRecRef = useRef<any>(null);
-  const voiceChunksRef = useRef<Blob[]>([]);
   const [borModal, setBorModal] = useState<any>(null);
   const decimalQty = useDecimalQty();
   const [viewBorId, setViewBorId] = useState<string | null>(null);
@@ -723,87 +709,6 @@ export default function CrmPage() {
     const { docs } = await uploadFilesToServer(files);
     if (docs[0]) onStored(docs[0].url);
     else setFeedback({ type: "error", text: "The PO file could not be uploaded. Try again, or save without it." });
-  }
-
-  async function translateVoiceText(text: string, sourceLang: string) {
-    if (!text.trim()) return;
-    setTranslatingVoice(true);
-    try {
-      const res = await apiFetch("/api/v1/translate", {
-        method: "POST",
-        body: JSON.stringify({ text, sourceLang }),
-      });
-      const en = res.translatedText || text;
-      setAddReportForm((prev) => ({
-        ...prev,
-        voiceTranscriptEn: en,
-        voiceNotesTranscript: en,
-      }));
-    } catch {
-      setAddReportForm((prev) => ({ ...prev, voiceTranscriptEn: text, voiceNotesTranscript: text }));
-    } finally {
-      setTranslatingVoice(false);
-    }
-  }
-
-  async function toggleVoiceRecording() {
-    if (isRecordingVoice) {
-      mediaRecorderRef.current?.stop();
-      try { speechRecRef.current?.stop(); } catch {}
-      setIsRecordingVoice(false);
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      voiceChunksRef.current = [];
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
-      };
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(voiceChunksRef.current, { type: rec.mimeType || "audio/webm" });
-        const file = new File([blob], `voice-note-${Date.now()}.webm`, { type: blob.type });
-        const fd = new FormData();
-        fd.append("file", file);
-        try {
-          const res = await fetch("/api/v1/files", { method: "POST", body: fd });
-          if (res.ok) {
-            const j = await res.json();
-            setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: j.url }));
-          }
-        } catch {
-          const url = URL.createObjectURL(blob);
-          setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: url }));
-        }
-      };
-      rec.start();
-      mediaRecorderRef.current = rec;
-      setIsRecordingVoice(true);
-
-      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRec) {
-        const sr = new SpeechRec();
-        const langMeta = VOICE_LANGUAGES.find((l) => l.code === addReportForm.voiceNoteLang) || VOICE_LANGUAGES[0];
-        sr.lang = langMeta.speechLocale;
-        sr.continuous = true;
-        sr.interimResults = false;
-        sr.onresult = (event: any) => {
-          const transcript = Array.from(event.results)
-            .map((r: any) => r[0]?.transcript || "")
-            .join(" ")
-            .trim();
-          if (transcript) {
-            setAddReportForm((prev) => ({ ...prev, voiceTranscriptNative: transcript }));
-            void translateVoiceText(transcript, addReportForm.voiceNoteLang);
-          }
-        };
-        sr.start();
-        speechRecRef.current = sr;
-      }
-    } catch {
-      setFeedback({ type: "error", text: "Microphone access denied or unavailable. You can upload an audio file or type notes directly." });
-    }
   }
 
   function exportEstimationAsImage(est: any) {
@@ -8275,79 +8180,34 @@ export default function CrmPage() {
                 <Field label="Site Conditions" required><Textarea rows={2} required value={addReportForm.siteConditions} onChange={(e) => setAddReportForm({ ...addReportForm, siteConditions: e.target.value })} placeholder="Access, parking, power, water, noise constraints" /></Field>
                 <Field label="Requirements" required><Textarea rows={2} required value={addReportForm.requirements} onChange={(e) => setAddReportForm({ ...addReportForm, requirements: e.target.value })} placeholder="Permits, scaffolding, crane, special tools, PPE" /></Field>
               </div>
-              <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
-                  Voice Note &amp; Multi-Language Translation (Tamil, Malayalam, Telugu, Hindi, Arabic, Urdu → English)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
-                  <Field label="Voice / Speech Language">
-                    <Select
-                      value={addReportForm.voiceNoteLang}
-                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceNoteLang: e.target.value })}
-                    >
-                      {VOICE_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>{l.label}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={isRecordingVoice ? "danger" : "secondary"}
-                      onClick={toggleVoiceRecording}
-                    >
-                      {isRecordingVoice ? <><Square className="h-3.5 w-3.5" /> Stop Recording</> : <><Mic className="h-3.5 w-3.5" /> Record Voice Note</>}
-                    </Button>
-                  </div>
-                  <Field label="Or Upload Audio Note">
-                    <Input
-                      type="file"
-                      accept=".webm,.mp3,.wav,.m4a,.ogg,audio/*"
-                      onChange={async (e) => {
-                        const { docs } = await uploadFilesToServer(e.target.files);
-                        if (docs[0]?.url) setAddReportForm({ ...addReportForm, voiceNoteUrl: docs[0].url });
-                      }}
-                    />
-                  </Field>
-                </div>
+              <VoicePanel
+                language={addReportForm.voiceNoteLang}
+                onLanguage={(voiceNoteLang) => setAddReportForm((prev) => ({ ...prev, voiceNoteLang }))}
+                original={addReportForm.voiceTranscriptNative}
+                onOriginal={(change) => setAddReportForm((prev) => ({ ...prev, voiceTranscriptNative: change(prev.voiceTranscriptNative) }))}
+                english={addReportForm.voiceTranscriptEn}
+                onEnglish={(change) => setAddReportForm((prev) => ({ ...prev, voiceTranscriptEn: change(prev.voiceTranscriptEn), voiceNotesTranscript: change(prev.voiceTranscriptEn) }))}
+                onSound={(file) => setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: file.url }))}
+                englishLabel="Spoken notes in English"
+                apiFetch={apiFetch}
+              />
+              <div className="grid items-end gap-3 sm:grid-cols-2">
+                <Field label="Or upload a recording">
+                  <Input
+                    type="file"
+                    accept=".webm,.mp3,.wav,.m4a,.ogg,audio/*"
+                    onChange={async (e) => {
+                      const { docs } = await uploadFilesToServer(e.target.files);
+                      if (docs[0]?.url) setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: docs[0].url }));
+                    }}
+                  />
+                </Field>
                 {addReportForm.voiceNoteUrl && (
-                  <div className="flex items-center gap-2 pt-1">
-                    <audio controls src={addReportForm.voiceNoteUrl} className="h-8 flex-1" />
-      <button type="button" onClick={() => setAddReportForm({ ...addReportForm, voiceNoteUrl: "" })} className="rounded p-1 text-slate-400 hover:text-rose-600" title="Remove voice note">
-                      <X className="h-4 w-4" />
-                    </button>
+                  <div className="flex items-center gap-2">
+                    <audio controls src={addReportForm.voiceNoteUrl} className="h-9 min-w-0 flex-1" />
+                    <button type="button" onClick={() => setAddReportForm((prev) => ({ ...prev, voiceNoteUrl: "" }))} className="rounded p-1 text-slate-400 hover:text-rose-600" title="Remove the recording"><X className="h-4 w-4" /></button>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <Field label="Native Transcript / Notes">
-                    <Textarea
-                      rows={2}
-                      value={addReportForm.voiceTranscriptNative}
-                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceTranscriptNative: e.target.value })}
-                      placeholder="Speak or type in Tamil, Malayalam, Telugu, Hindi, Arabic, Urdu..."
-                    />
-                  </Field>
-                  <Field label="English Translation (Auto / Editable)">
-                    <Textarea
-                      rows={2}
-                      value={addReportForm.voiceTranscriptEn}
-                      onChange={(e) => setAddReportForm({ ...addReportForm, voiceTranscriptEn: e.target.value, voiceNotesTranscript: e.target.value })}
-                      placeholder="Translated English text appears here..."
-                    />
-                  </Field>
-                </div>
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={translatingVoice || !addReportForm.voiceTranscriptNative.trim()}
-                    onClick={() => translateVoiceText(addReportForm.voiceTranscriptNative, addReportForm.voiceNoteLang)}
-                  >
-                    <Languages className="h-3.5 w-3.5" /> {translatingVoice ? "Translating..." : "Translate Native → English"}
-                  </Button>
-                </div>
               </div>
             </div>
 
