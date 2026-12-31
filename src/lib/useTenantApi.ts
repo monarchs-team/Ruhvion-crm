@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import { trackSave } from "@/lib/drafts";
 
 /** A refused request, with whatever the server sent along with the message. */
 export class ApiError extends Error {
@@ -34,7 +35,7 @@ export function useTenantApi(companySlug: string) {
         if (pending) return pending;
       }
 
-      const run = (async () => {
+      const request = async () => {
         const res = await fetch(url, {
           cache: "no-store",
           ...init,
@@ -52,7 +53,8 @@ export function useTenantApi(companySlug: string) {
           getCache.set(cacheKey, { data: json, expiresAt: Date.now() + GET_CACHE_TTL_MS });
         }
         return json;
-      })();
+      };
+      const run = method === "GET" ? request() : trackSave(request);
 
       if (method === "GET") {
         inflightGets.set(cacheKey, run);

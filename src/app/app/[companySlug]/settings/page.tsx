@@ -22,6 +22,7 @@ import {
 } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["profile", "company", "users", "tax", "masters", "email", "deleted"] as const;
 type TabId = (typeof TABS)[number];
@@ -274,6 +275,7 @@ export default function SettingsPage() {
               <Field label="Phone"><Input value={profileForm.phone || ""} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} /></Field>
               <Field label="Email"><Input disabled value={profileForm.email || ""} /></Field>
             </div>
+            <FormDraft id="my-profile" value={profileForm} onChange={setProfileForm} />
             <Button type="submit">Save Profile</Button>
           </form>
         </Card>
@@ -328,6 +330,7 @@ export default function SettingsPage() {
                 <Field label="Phone"><Input disabled={!canEdit} value={companyForm.phone || ""} onChange={(e) => setCompanyForm({ ...companyForm, phone: e.target.value })} /></Field>
               </div>
               <Field label="Address"><Input disabled={!canEdit} value={companyForm.address || ""} onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })} /></Field>
+              {canEdit && <FormDraft id="company-profile" value={companyForm} onChange={setCompanyForm} />}
               {canEdit && <Button type="submit">Save Company Profile</Button>}
             </form>
           </Card>
@@ -686,6 +689,7 @@ export default function SettingsPage() {
               <p className="mt-1 text-[11px] text-slate-500">Branch-restricted roles require at least one assigned branch.</p>
             </Field>
           )}
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Add User</Button></div>
         </form>
       </Modal>
@@ -818,6 +822,7 @@ export default function SettingsPage() {
               </div>
             </Field>
           </>)}
+            <FormDraft id={`user-access-${accessModalUser.id || accessModalUser.membershipId}`} value={accessForm} onChange={setAccessForm} />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" type="button" onClick={() => setAccessModalUser(null)}>Cancel</Button>
               <Button type="submit">Save Panels &amp; Access</Button>
@@ -831,6 +836,7 @@ export default function SettingsPage() {
           <Field label="Branch Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="Code" required><Input required value={form.code || ""} onChange={(e) => setForm({ ...form, code: e.target.value })} /></Field>
           <Field label="Address"><Input value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>
@@ -842,6 +848,7 @@ export default function SettingsPage() {
             <Field label="Code" required><Input required value={form.code || ""} onChange={(e) => setForm({ ...form, code: e.target.value })} /></Field>
             <Field label="Rate %" required><Input type="number" step="0.01" required value={form.rate ?? 5} onChange={(e) => setForm({ ...form, rate: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>
@@ -849,6 +856,7 @@ export default function SettingsPage() {
       <Modal open={modal === "sequence"} onClose={() => { setModal(null); setEditingId(null); }} title={`Edit Prefix — ${form.docType || ""}`}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("sequence", form); }}>
           <Field label="Prefix" required><Input required value={form.prefix || ""} onChange={(e) => setForm({ ...form, prefix: e.target.value })} /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Prefix</Button></div>
         </form>
       </Modal>
@@ -866,6 +874,7 @@ export default function SettingsPage() {
             <Field label="Reminder Days"><Input type="number" min={0} value={form.reminderDays ?? ""} onChange={(e) => setForm({ ...form, reminderDays: e.target.value || null })} placeholder="e.g. 30" /></Field>
           </div>
           <Field label="SMS Template (Optional)"><Input value={form.smsTemplate || ""} onChange={(e) => setForm({ ...form, smsTemplate: e.target.value })} placeholder="Auto-reminder SMS text..." /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Service</Button></div>
         </form>
       </Modal>
@@ -874,6 +883,7 @@ export default function SettingsPage() {
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("designation", form); }}>
           <Field label="Designation Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Site Engineer" /></Field>
           <Field label="Department (Optional)"><Input value={form.department || ""} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="e.g. Operations" /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Designation</Button></div>
         </form>
       </Modal>
@@ -881,6 +891,7 @@ export default function SettingsPage() {
       <Modal open={modal === "expense_header"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Expense Header" : "Add Expense Header"}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("expense_header", form); }}>
           <Field label="Header Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>
@@ -888,6 +899,7 @@ export default function SettingsPage() {
       <Modal open={modal === "grade_category"} onClose={() => { setModal(null); setEditingId(null); }} title={editingId ? "Edit Grade Category" : "Add Grade Category"}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("grade_category", form); }}>
           <Field label="Category Name" required><Input required value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+          <FormDraft id={`settings-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>

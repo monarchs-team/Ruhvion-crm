@@ -11,6 +11,7 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { canOrderSupplies, canSetOrderLimits, canViewBank } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["vendors", "pos", "bills", "inventory", "movements", "approval_levels", "vendor_soa"] as const;
 type TabId = (typeof TABS)[number];
@@ -387,6 +388,7 @@ export default function ProcurementPage() {
             <Field label="Required Approvers" required><Input type="number" min={1} required value={form.requiredApprovers ?? 1} onChange={(e) => setForm({ ...form, requiredApprovers: e.target.value })} /></Field>
           </div>
           <Field label="Required Designations"><Input value={form.requiredDesignations || ""} onChange={(e) => setForm({ ...form, requiredDesignations: e.target.value })} placeholder="e.g. Manager, Finance Director" /></Field>
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Level</Button></div>
         </form>
       </Modal>
@@ -402,6 +404,7 @@ export default function ProcurementPage() {
             <Field label="TRN Number"><Input value={form.trnNumber || ""} onChange={(e) => setForm({ ...form, trnNumber: e.target.value })} /></Field>
             {showPrices && <Field label="Old Balance"><Input type="number" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>}
           </div>
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>
@@ -422,6 +425,7 @@ export default function ProcurementPage() {
             <Field label="Status"><Select value={form.status || "APPROVED"} onChange={(e) => setForm({ ...form, status: e.target.value })}>{["DRAFT", "APPROVED", "ISSUED", "RECEIVED", "CLOSED", "CANCELLED"].map((s) => <option key={s} value={s}>{s}</option>)}</Select></Field>
           )}
           <Field label="Notes / Description"><Input value={form.notes || form.description || ""} onChange={(e) => setForm({ ...form, notes: e.target.value, description: e.target.value })} /></Field>
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save PO</Button></div>
         </form>
       </Modal>
@@ -439,6 +443,7 @@ export default function ProcurementPage() {
           <Field label="Base Amount" required><Input type="number" required value={form.baseAmount ?? ""} onChange={(e) => setForm({ ...form, baseAmount: e.target.value })} /></Field>
           <Field label="Particulars"><Input value={form.particulars || ""} onChange={(e) => setForm({ ...form, particulars: e.target.value })} /></Field>
           {over && <AskBudget over={over} apiFetch={apiFetch} onAsked={() => { setOver(null); setModal(null); setEditingId(null); setFeedback({ type: "success", text: "The Manager was asked for more budget. Enter the bill again after it is approved." }); }} />}
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => { setModal(null); setOver(null); }}>Cancel</Button><Button type="submit">Save Bill</Button></div>
         </form>
       </Modal>
@@ -455,6 +460,7 @@ export default function ProcurementPage() {
             {!editingId && <Field label="Initial Qty"><Input type="number" value={form.stockQty ?? 0} onChange={(e) => setForm({ ...form, stockQty: e.target.value })} /></Field>}
             <Field label="Reorder Level"><Input type="number" value={form.reorderLevel ?? 0} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Item</Button></div>
         </form>
       </Modal>
@@ -468,6 +474,7 @@ export default function ProcurementPage() {
             <Field label="Project"><Select value={form.projectId || ""} onChange={(e) => setForm({ ...form, projectId: e.target.value })}><option value="">Store</option>{data.projects.map((p: any) => <option key={p.id} value={p.id}>{p.projectCode}</option>)}</Select></Field>
           </div>
           <Field label="Notes"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <FormDraft id={`procurement-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Post Movement</Button></div>
         </form>
       </Modal>

@@ -16,28 +16,32 @@ import {
 } from "@/lib/permissions";
 
 interface RoleContextValue {
+  userId: string;
   role: string;
   extraAccess: UserExtraAccess;
 }
 
-const RoleCtx = createContext<RoleContextValue>({ role: "VIEWER", extraAccess: {} });
+const RoleCtx = createContext<RoleContextValue>({ userId: "", role: "VIEWER", extraAccess: {} });
 
 export function RoleProvider({
+  userId,
   role,
   extraAccess = {},
   children,
 }: {
+  userId: string;
   role: string;
   extraAccess?: UserExtraAccess;
   children: React.ReactNode;
 }) {
-  return <RoleCtx.Provider value={{ role, extraAccess }}>{children}</RoleCtx.Provider>;
+  return <RoleCtx.Provider value={{ userId, role, extraAccess }}>{children}</RoleCtx.Provider>;
 }
 
 export function usePermissions() {
-  const { role, extraAccess } = useContext(RoleCtx);
+  const { userId, role, extraAccess } = useContext(RoleCtx);
   const allowedPanels = getAllowedCrmPanels(role, extraAccess);
   return {
+    userId,
     role,
     extraAccess,
     allowedPanels,

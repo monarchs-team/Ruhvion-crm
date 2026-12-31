@@ -34,12 +34,14 @@ import {
   Select,
 } from "@/components/ui/primitives";
 import { downloadCsv, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
+import { withoutSecrets } from "@/lib/drafts";
 
 export default function VendorsPage() {
   const params = useParams<{ companySlug: string }>();
   const companySlug = params?.companySlug || "";
   const { apiFetch } = useTenantApi(companySlug);
-  const { can, showPrices } = usePermissions();
+  const { can, showPrices, userId } = usePermissions();
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canDelete = can("crm", "delete");
@@ -56,7 +58,7 @@ export default function VendorsPage() {
   const [confirmArchive, setConfirmArchive] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [cacheHydrated, setCacheHydrated] = useState(false);
-  const cacheKey = companySlug ? `ruhvion:vendors-cache:${companySlug}` : "";
+  const cacheKey = companySlug && userId ? `ruhvion:vendors-cache:${companySlug}:${userId}` : "";
 
   useEffect(() => {
     if (!cacheKey) return;
@@ -78,7 +80,7 @@ export default function VendorsPage() {
   useEffect(() => {
     if (!cacheHydrated || !cacheKey) return;
     try {
-      localStorage.setItem(cacheKey, JSON.stringify({ search, typeFilter, viewMode, modalOpen, editingId, form }));
+      localStorage.setItem(cacheKey, JSON.stringify({ search, typeFilter, viewMode, modalOpen, editingId, form: withoutSecrets(form) }));
     } catch {}
   }, [cacheHydrated, cacheKey, search, typeFilter, viewMode, modalOpen, editingId, form]);
 
@@ -342,6 +344,7 @@ export default function VendorsPage() {
             {showPrices && <Field label="Opening Balance"><Input type="number" step="0.01" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>}
           </div>
           <Field label="Address / Location"><Input value={form.address || ""} onChange={(e) => setForm({ ...form, address: e.target.value })} /></Field>
+          <FormDraft id={`vendor-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={busy}>{editingId ? "Save Changes" : "Create Vendor"}</Button>

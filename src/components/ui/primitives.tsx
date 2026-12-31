@@ -170,6 +170,9 @@ export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<H
   );
 }
 
+/** Closes the window around a form. Null outside a window. */
+export const ModalCloseContext = React.createContext<(() => void) | null>(null);
+
 export function Modal({
   open,
   onClose,
@@ -194,11 +197,14 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const body = React.useRef<HTMLDivElement>(null);
+
   if (!open) return null;
   return (
     <div
       className={`fixed inset-0 ${zIndexClass} !m-0 flex items-center justify-center bg-zinc-950/55 p-4 backdrop-blur-sm`}
-      onClick={onClose}
+      // A click beside a window with a form in it is mostly a slip, so only its buttons close it.
+      onClick={() => { if (!body.current?.querySelector("form, [data-draft-scope]")) onClose(); }}
     >
       <div
         className={cn(
@@ -218,7 +224,7 @@ export function Modal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 sm:p-6">{children}</div>
+        <div ref={body} className="flex-1 overflow-y-auto overflow-x-hidden p-5 sm:p-6"><ModalCloseContext.Provider value={onClose}>{children}</ModalCloseContext.Provider></div>
       </div>
     </div>
   );

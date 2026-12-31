@@ -6,6 +6,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 interface Task {
   id: string;
@@ -176,6 +177,7 @@ export default function TasksPage() {
                 </Select>
               </Field>
             )}
+            <FormDraft id={`task-${form.id || "new"}`} value={form} onChange={setForm} />
             <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setForm(null)}>Cancel</Button><Button type="submit" disabled={busy}>Save task</Button></div>
           </form>
         )}

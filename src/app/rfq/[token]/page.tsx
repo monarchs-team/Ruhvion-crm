@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Check, Clock, FileText, Lock, Upload, X } from "lucide-react";
+import { FormDraft } from "@/components/app/FormDraft";
+import { trackSave } from "@/lib/drafts";
 
 interface PublicHeader {
   companyName: string;
@@ -121,6 +123,7 @@ export default function SupplierRfqPortalPage() {
     setSavedMsg(null);
     setSubmitting(true);
     try {
+      const data = await trackSave(async () => {
       const res = await fetch(`/api/public/rfq/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -136,6 +139,8 @@ export default function SupplierRfqPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Submission failed");
+      return data;
+      });
       setHeader((prev) => (prev ? { ...prev, submittedAt: data.submittedAt, lastEditedAt: data.lastEditedAt } : prev));
       setSavedMsg("Your quotation has been submitted! You can reopen this same link with your 6-digit passcode anytime before expiry to edit.");
     } catch (err) {
@@ -414,6 +419,12 @@ export default function SupplierRfqPortalPage() {
               </div>
             </div>
 
+            <FormDraft
+              owner="supplier"
+              id={`quote-${token}`}
+              value={{ itemPrices, quoteValue, quotationDocName, quotationDocUrl, supplierNotes }}
+              onChange={(v) => { setItemPrices(v.itemPrices || {}); setQuoteValue(v.quoteValue); setQuotationDocName(v.quotationDocName); setQuotationDocUrl(v.quotationDocUrl); setSupplierNotes(v.supplierNotes); }}
+            />
             <div className="flex justify-end">
               <button
                 type="submit"

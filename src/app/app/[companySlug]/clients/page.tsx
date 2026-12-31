@@ -38,12 +38,14 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { downloadCsv, formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
+import { withoutSecrets } from "@/lib/drafts";
 
 export default function ClientsPage() {
   const params = useParams<{ companySlug: string }>();
   const companySlug = params?.companySlug || "";
   const { apiFetch } = useTenantApi(companySlug);
-  const { can, showPrices } = usePermissions();
+  const { can, showPrices, userId } = usePermissions();
   const canCreate = can("crm", "create");
   const canEdit = can("crm", "edit");
   const canDelete = can("crm", "delete");
@@ -63,7 +65,7 @@ export default function ClientsPage() {
   const [confirmArchive, setConfirmArchive] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [cacheHydrated, setCacheHydrated] = useState(false);
-  const clientsCacheKey = companySlug ? `ruhvion:clients-cache:${companySlug}` : "";
+  const clientsCacheKey = companySlug && userId ? `ruhvion:clients-cache:${companySlug}:${userId}` : "";
 
   useEffect(() => {
     if (!clientsCacheKey) return;
@@ -90,7 +92,7 @@ export default function ClientsPage() {
     try {
       localStorage.setItem(
         clientsCacheKey,
-        JSON.stringify({ search, gradeFilter, viewMode, modalOpen, editingId, form }),
+        JSON.stringify({ search, gradeFilter, viewMode, modalOpen, editingId, form: withoutSecrets(form) }),
       );
     } catch {
       // ignore
@@ -650,6 +652,7 @@ export default function ClientsPage() {
             <Field label="Amount" required>
               <Input type="number" step="0.01" min="0.01" required value={oldBalModal.amount} onChange={(e) => setOldBalModal({ ...oldBalModal, amount: e.target.value })} />
             </Field>
+            <FormDraft id={`old-balance-${oldBalModal.client.id}-${oldBalModal.mode}`} value={oldBalModal.amount} onChange={(amount) => setOldBalModal({ ...oldBalModal, amount })} />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => setOldBalModal(null)}>Cancel</Button>
               <Button type="submit">{oldBalModal.mode === "PAY" ? "Record Payment" : "Add Balance"}</Button>
@@ -723,6 +726,7 @@ export default function ClientsPage() {
           <Field label="Notes">
             <Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           </Field>
+          <FormDraft id={`client-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={busy}>{editingId ? "Save Changes" : "Create Client"}</Button>

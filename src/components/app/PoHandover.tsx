@@ -3,8 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Check } from "lucide-react";
-import { cn, formatDate } from "@/lib/utils";
+import { cn, formatDate, formatMoney } from "@/lib/utils";
 import { Button, Card, EmptyState, Field, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 type Step = "work_order" | "schedule_visit" | "record_visit" | "project";
@@ -93,6 +94,7 @@ export function PoHandover({
   canCreate,
   canEdit,
   canCreateProject,
+  canChoosePo,
   base,
   focusId,
   apiFetch,
@@ -104,6 +106,7 @@ export function PoHandover({
   canCreate: boolean;
   canEdit: boolean;
   canCreateProject: boolean;
+  canChoosePo: boolean;
   base: string;
   focusId: string | null;
   apiFetch: Api;
@@ -240,6 +243,7 @@ export function PoHandover({
     <>
       <div className="space-y-3">
         {items.map((it) => {
+          if (it.choices?.length) return <ChoosePo key={it.id} item={it} canChoose={canChoosePo} apiFetch={apiFetch} reload={reload} />;
           const next = nextStep(it);
           const done = doneCount[next];
           const visit = it.workOrder?.siteVisits[0];
@@ -423,6 +427,7 @@ export function PoHandover({
               </>
             )}
             {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+            <FormDraft key={`${active.step}-${item.id}`} id={`handover-${active.step}-${item.id}`} value={form} onChange={setForm} />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => setActive(null)}>Cancel</Button>
               <Button type="submit" disabled={busy}>{busy ? "Saving" : TITLES[active.step]}</Button>
@@ -432,6 +437,57 @@ export function PoHandover({
         )}
       </Modal>
     </>
+  );
+}
+
+/** A job with several received POs: the person says which one is real, and the job goes on with that one. */
+function ChoosePo({ item, canChoose, apiFetch, reload }: { item: any; canChoose: boolean; apiFetch: Api; reload: () => Promise<any> }) {
+  const [chosen, setChosen] = useState("");
+  const [number, setNumber] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const quote = item.choices.find((c: any) => c.id === chosen);
+  return (
+    <Card className="space-y-3 p-4 sm:p-5">
+      <div>
+        <p className="text-base font-bold text-slate-900 dark:text-stone-100">{item.companyName}{item.portfolioHash && <span className="ml-2 font-mono text-xs text-brand-700 dark:text-brand-400">{item.portfolioHash}</span>}</p>
+        <p className="mt-0.5 text-sm text-stone-600 dark:text-zinc-400">
+          {item.choices.length} quotations of this job are marked as PO received. {canChoose ? "Choose the one the client really ordered. The others stay on record as not selected." : "A Manager or Branch Admin has to choose the real one before the work order."}
+        </p>
+      </div>
+      <form
+        className="space-y-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "po_choose", id: chosen, clientPoNumber: number }) });
+            await reload();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not save. Try again.");
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="space-y-1.5">
+          {item.choices.map((c: any) => (
+            <label key={c.id} className={cn("flex items-center gap-2.5 rounded-lg border p-2.5 text-xs", chosen === c.id ? "border-brand-600" : "border-stone-200 dark:border-zinc-700", canChoose && "cursor-pointer")}>
+              {canChoose && <input type="radio" name={`po-${item.id}`} required className="accent-brand-600" checked={chosen === c.id} onChange={() => setChosen(c.id)} />}
+              <span className="font-mono font-bold text-slate-900 dark:text-stone-100">{c.quoteNo}</span>
+              <span className="min-w-0 flex-1 truncate text-stone-600 dark:text-zinc-400">{c.subject}</span>
+              <span className="text-stone-600 dark:text-zinc-400">{c.clientPoNumber || "No PO number"}</span>
+              {typeof c.grandTotal === "number" && <span className="font-semibold text-slate-900 dark:text-stone-100">{formatMoney(c.grandTotal, "")}</span>}
+            </label>
+          ))}
+        </div>
+        {canChoose && quote && !quote.clientPoNumber && (
+          <Field label="Client's PO number" required><Input required value={number} onChange={(e) => setNumber(e.target.value)} /></Field>
+        )}
+        {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+        {canChoose && <Button type="submit" size="sm" disabled={busy || !chosen}>{busy ? "Saving" : "Use this PO"}</Button>}
+      </form>
+    </Card>
   );
 }
 

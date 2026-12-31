@@ -8,6 +8,7 @@ import { Send } from "lucide-react";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { FilePicker } from "@/components/app/ExpenseHelpers";
 import { Button, Field, Input, Modal, TableRecordsSkeleton, Textarea } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 import type { EmailType } from "@/lib/printDoc";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { formatDate } from "@/lib/utils";
@@ -77,6 +78,7 @@ export function EmailDialog({ type, id, onClose, onSent, extra }: { type: EmailT
           {files.map((f, i) => <FilePicker key={f.url} name={f.name} url={f.url} onChange={() => setFiles(files.filter((_, x) => x !== i))} />)}
           {files.length < 5 && <FilePicker label="Attach a file" accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx,.dwg" onChange={(file) => file && setFiles([...files, file])} />}
           {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+          <FormDraft id={`email-${type}-${id}`} value={{ ...form, files }} onChange={({ files: kept, ...rest }) => { setForm(rest); setFiles(kept || []); }} />
           <div className="flex flex-wrap items-center justify-end gap-2">
             {extra}
             <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>

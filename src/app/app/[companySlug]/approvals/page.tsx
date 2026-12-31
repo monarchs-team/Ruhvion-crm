@@ -10,6 +10,7 @@ import type { ApprovalItem, ApprovalKind } from "@/lib/approvals";
 import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, EmptyState, Field, Modal, PageHeader, PageRecordsSkeleton, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Item = Omit<ApprovalItem, "waitingSince"> & { waitingSince: string };
 
@@ -169,6 +170,7 @@ export default function ApprovalsPage() {
                 <Textarea rows={3} required minLength={3} autoFocus value={request.text} onChange={(e) => setRequest({ ...request, text: e.target.value })} />
               </Field>
             )}
+            {keepsReason && <FormDraft id={`decision-${request.item.kind}-${request.item.key}-${request.decision}`} value={request.text} onChange={(text) => setRequest({ ...request, text })} />}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => setRequest(null)}>Cancel</Button>
               <Button type="submit" variant={request.decision === "approve" ? "primary" : "danger"} disabled={keepsReason && request.text.trim().length < 3}>

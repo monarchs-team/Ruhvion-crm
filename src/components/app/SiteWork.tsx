@@ -9,6 +9,7 @@ import { activityState, clash, localToday, type ActivityState, type BusyPeriod, 
 import { daysBetween, lastFinish } from "@/lib/schedule";
 import { DailyReportForm } from "@/components/app/DailyReportForm";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, TableRecordsSkeleton, Tabs, Textarea } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 export type Send = (body: Record<string, unknown>, message: string) => Promise<void>;
@@ -229,11 +230,12 @@ function People({ project: p, data, today, send }: { project: SiteProject; data:
             })}
           </ul>
           {r.status === "PENDING" && data.confirms && (
-            <div className="space-y-3 border-t border-stone-200 pt-3 dark:border-zinc-700">
+            <div data-draft-scope className="space-y-3 border-t border-stone-200 pt-3 dark:border-zinc-700">
               <Field label="Note (needed when you ask for a change)"><Textarea rows={2} value={comments} onChange={(e) => setComments(e.target.value)} /></Field>
+              <FormDraft id={`people-decision-${r.id}`} value={comments} onChange={setComments} />
               <div className="flex justify-end gap-2">
-                <Button variant="secondary" disabled={busy} onClick={() => (comments.trim().length < 3 ? setError("Write what needs to change") : run(() => send({ action: "decide_people", requestId: r.id, decision: "SEND_BACK", comments: comments.trim() }, "The engineer is asked for a change.")))}>Ask for a change</Button>
-                <Button disabled={busy} onClick={() => run(() => send({ action: "decide_people", requestId: r.id, decision: "CONFIRM", comments: comments.trim() }, `${people(r.people.length)} confirmed for ${p.projectCode}.`))}>Confirm people</Button>
+                <Button data-draft-send variant="secondary" disabled={busy} onClick={() => (comments.trim().length < 3 ? setError("Write what needs to change") : run(() => send({ action: "decide_people", requestId: r.id, decision: "SEND_BACK", comments: comments.trim() }, "The engineer is asked for a change.")))}>Ask for a change</Button>
+                <Button data-draft-send disabled={busy} onClick={() => run(() => send({ action: "decide_people", requestId: r.id, decision: "CONFIRM", comments: comments.trim() }, `${people(r.people.length)} confirmed for ${p.projectCode}.`))}>Confirm people</Button>
               </div>
             </div>
           )}
@@ -300,6 +302,11 @@ function PeopleForm({ project: p, request, data, today, send, onDone }: { projec
       </ul>
       <Field label="Note for HR (optional)"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <ErrorNote text={error} />
+      <FormDraft
+        id={`people-${p.id}-${request?.id ?? "new"}`}
+        value={{ from, to, chosen, note }}
+        onChange={(v) => { setFrom(v.from); setTo(v.to); setChosen(v.chosen); setNote(v.note); }}
+      />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onDone}>Cancel</Button>
         <Button type="submit" disabled={busy}>{busy ? "Sending..." : `Ask HR for ${people(free.length)}`}</Button>

@@ -10,6 +10,7 @@ import { canApprovePayroll, canEditEmployees } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { SiteWork } from "@/components/app/SiteWork";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["employees", "attendance", "manpower", "leaves", "payroll", "fleet"] as const;
 type TabId = (typeof TABS)[number];
@@ -384,6 +385,7 @@ export default function WorkforcePage() {
             <Field label="Notice (Days)"><Input type="number" value={form.noticeDays ?? 30} onChange={(e) => setForm({ ...form, noticeDays: e.target.value })} /></Field>
           </div>
           <label className="flex items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(form.isSupervisor)} onChange={(e) => setForm({ ...form, isSupervisor: e.target.checked })} /> Mark as Supervisor</label>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Employee</Button></div>
         </form>
       </Modal>
@@ -408,6 +410,7 @@ export default function WorkforcePage() {
             <Field label="Break (Hrs)"><Input type="number" step="0.5" value={form.breakHours ?? 0} onChange={(e) => setForm({ ...form, breakHours: e.target.value })} /></Field>
             <Field label="Overtime Hours"><Input type="number" step="0.5" value={form.overtimeHours ?? 0} onChange={(e) => setForm({ ...form, overtimeHours: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Log</Button></div>
         </form>
       </Modal>
@@ -430,6 +433,7 @@ export default function WorkforcePage() {
               </div>
             ))}
           </div>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save All Attendance</Button></div>
         </form>
       </Modal>
@@ -443,6 +447,7 @@ export default function WorkforcePage() {
             <Field label="End" required><Input type="date" required value={form.endDate || ""} onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></Field>
           </div>
           <Field label="Days"><Input type="number" value={form.days || 1} onChange={(e) => setForm({ ...form, days: e.target.value })} /></Field>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Submit Request</Button></div>
         </form>
       </Modal>
@@ -453,6 +458,7 @@ export default function WorkforcePage() {
             <Field label="Month (1-12)" required><Input type="number" min={1} max={12} required value={form.month || 12} onChange={(e) => setForm({ ...form, month: e.target.value })} /></Field>
             <Field label="Year" required><Input type="number" required value={form.year || 2026} onChange={(e) => setForm({ ...form, year: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Generate</Button></div>
         </form>
       </Modal>
@@ -475,6 +481,7 @@ export default function WorkforcePage() {
             <Field label="Mulkiya Expiry"><Input type="date" value={form.mulkiyaExpiry || ""} onChange={(e) => setForm({ ...form, mulkiyaExpiry: e.target.value })} /></Field>
             <Field label="Insurance Expiry"><Input type="date" value={form.insuranceExpiry || ""} onChange={(e) => setForm({ ...form, insuranceExpiry: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Vehicle</Button></div>
         </form>
       </Modal>
@@ -500,6 +507,7 @@ export default function WorkforcePage() {
           </div>
           <Field label="Date Out" required><Input type="date" required value={form.dateOut || ""} onChange={(e) => setForm({ ...form, dateOut: e.target.value })} /></Field>
           <Field label="Notes"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <FormDraft id={`workforce-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Assign Driver</Button></div>
         </form>
       </Modal>

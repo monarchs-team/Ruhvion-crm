@@ -10,6 +10,7 @@ import {
   type CostCategory, type ProjectCosts, type StageInput, type StageState, type StageTrigger,
 } from "@/lib/projectMoney";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, TableRecordsSkeleton, Textarea } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 type Send = (body: Record<string, unknown>, message: string) => Promise<void>;
@@ -187,6 +188,7 @@ function StagesForm({ project: p, send, onDone, onCancel }: { project: MoneyProj
         <p className={cn("text-sm font-bold", total === 100 ? good : bad)}>Total {total}%</p>
       </div>
       <ErrorNote text={error} />
+      <FormDraft id={`billing-stages-${p.id}`} value={rows} onChange={setRows} />
       <div className="flex justify-end gap-2">
         {onCancel && <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>}
         <Button type="submit" disabled={busy}>{busy ? "Saving..." : "Save stages"}</Button>
@@ -279,13 +281,14 @@ function Request({ project: p, request: x, data, send }: { project: MoneyProject
     run(() => send({ action: "decide_budget", projectId: p.id, requestId: x.id, decision, comments: comments.trim() }, decision === "APPROVE" ? "The extra budget is approved." : "The extra budget is refused."));
   };
   return (
-    <section className="space-y-3 rounded-2xl border border-stone-200 p-4 dark:border-zinc-700">
+    <section data-draft-scope className="space-y-3 rounded-2xl border border-stone-200 p-4 dark:border-zinc-700">
       <p className="text-sm"><span className={strong}>{x.requestedByName} asks for {money(x.amount)} more for {CATEGORY_LABELS[x.category].toLowerCase()}.</span> {x.reason}</p>
       {data.canApproveBudget ? (
         <>
           <Field label={data.needsReason ? "Reason" : "Reason (needed to refuse)"}><Textarea rows={2} value={comments} onChange={(e) => setComments(e.target.value)} /></Field>
           <ErrorNote text={error} />
-          <div className="flex justify-end gap-2"><Button variant="secondary" disabled={busy} onClick={() => decide("REJECT")}>Refuse</Button><Button disabled={busy} onClick={() => decide("APPROVE")}>Approve</Button></div>
+          <FormDraft id={`budget-decision-${x.id}`} value={comments} onChange={setComments} />
+          <div className="flex justify-end gap-2"><Button data-draft-send variant="secondary" disabled={busy} onClick={() => decide("REJECT")}>Refuse</Button><Button data-draft-send disabled={busy} onClick={() => decide("APPROVE")}>Approve</Button></div>
         </>
       ) : <p className={muted}>Waiting for the Manager</p>}
     </section>
@@ -304,6 +307,7 @@ function AskForm({ project: p, send }: { project: MoneyProject; send: Send }) {
       </div>
       <Field label="Why is it needed?" required><Textarea rows={2} required minLength={3} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} /></Field>
       <ErrorNote text={error} />
+      <FormDraft id={`ask-budget-${p.id}`} value={form} onChange={setForm} />
       <div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setForm(null)}>Cancel</Button><Button type="submit" disabled={busy}>Ask the Manager</Button></div>
     </form>
   );

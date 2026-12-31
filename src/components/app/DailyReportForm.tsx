@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Camera, Mic, Paperclip, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { addDays } from "@/lib/schedule";
 import { REPORT_EDIT_DAYS, workedHours, type SiteFile } from "@/lib/siteWork";
 import { SiteFiles, type Send, type SiteProject } from "@/components/app/SiteWork";
-import { Button, Field, Input, Select, Textarea } from "@/components/ui/primitives";
+import { Button, Field, Input, ModalCloseContext, Select, Textarea } from "@/components/ui/primitives";
+import { usePermissions } from "@/components/app/PermissionsContext";
 
 interface Entry { employeeId: string; name: string; designation: string; status: string; timeIn: string; timeOut: string }
 interface Draft { workDone: string; problems: string; progress: Record<string, number>; people: Entry[]; files: SiteFile[] }
@@ -14,7 +15,7 @@ interface Draft { workDone: string; problems: string; progress: Record<string, n
 const PHOTO_SIZE = 1600;
 const DEFAULT_IN = "08:00";
 const DEFAULT_OUT = "17:00";
-const draftKey = (projectId: string, date: string) => `ruhvion:daily-report:${projectId}:${date}`;
+const draftKey = (userId: string, projectId: string, date: string) => `ruhvion:daily-report:${userId}:${projectId}:${date}`;
 
 function readDraft(key: string): Draft | null {
   try {
@@ -25,9 +26,9 @@ function readDraft(key: string): Draft | null {
 }
 
 /** The report as it stands: what was typed on this phone, else what was sent, else everybody present all day. */
-function openReport(project: SiteProject, date: string, crew: { employeeId: string; name: string; designation: string }[]): Draft {
+function openReport(userId: string, project: SiteProject, date: string, crew: { employeeId: string; name: string; designation: string }[]): Draft {
   const sent = project.reports.find((r) => r.date === date);
-  const draft = readDraft(draftKey(project.id, date));
+  const draft = readDraft(draftKey(userId, project.id, date));
   const base: Draft = draft ?? {
     workDone: sent?.workDone ?? "",
     problems: sent?.problems ?? "",
@@ -70,9 +71,12 @@ async function upload(file: File, kind: SiteFile["kind"]): Promise<SiteFile> {
 const kindOf = (file: File): SiteFile["kind"] => (file.type.startsWith("image/") && !file.type.includes("dwg") ? "photo" : file.type.startsWith("video/") ? "video" : "document");
 
 export function DailyReportForm({ project, firstDate, today, crewOn, send }: { project: SiteProject; firstDate: string; today: string; crewOn: (date: string) => { employeeId: string; name: string; designation: string }[]; send: Send }) {
+  const { userId } = usePermissions();
+  const closeModal = useContext(ModalCloseContext);
   const [date, setDate] = useState(firstDate);
-  const [draft, setDraft] = useState<Draft>(() => openReport(project, firstDate, crewOn(firstDate)));
-  const [touched, setTouched] = useState(false);
+  const [draft, setDraft] = useState<Draft>(() => openReport(userId, project, firstDate, crewOn(firstDate)));
+  const [touched, setTouched] = useState(() => Boolean(readDraft(draftKey(userId, project.id, firstDate))));
+  const [clearing, setClearing] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -86,17 +90,24 @@ export function DailyReportForm({ project, firstDate, today, crewOn, send }: { p
   useEffect(() => {
     if (!touched) return;
     try {
-      localStorage.setItem(draftKey(project.id, date), JSON.stringify(draft));
+      localStorage.setItem(draftKey(userId, project.id, date), JSON.stringify(draft));
     } catch {
       // Without storage the form still works.
     }
-  }, [draft, touched, date, project.id]);
+  }, [draft, touched, date, project.id, userId]);
 
   const openDate = (next: string) => {
     if (!next) return;
-    setTouched(false);
+    setTouched(Boolean(readDraft(draftKey(userId, project.id, next))));
     setDate(next);
-    setDraft(openReport(project, next, crewOn(next)));
+    setDraft(openReport(userId, project, next, crewOn(next)));
+  };
+
+  const clear = () => {
+    localStorage.removeItem(draftKey(userId, project.id, date));
+    setTouched(false);
+    setClearing(false);
+    setDraft(openReport(userId, project, date, crewOn(date)));
   };
 
   const add = async (files: File[], kind?: SiteFile["kind"]) => {
@@ -134,7 +145,7 @@ export function DailyReportForm({ project, firstDate, today, crewOn, send }: { p
         },
         "The daily report was sent to the Branch Admin, HR and the Accountant.",
       );
-      localStorage.removeItem(draftKey(project.id, date));
+      localStorage.removeItem(draftKey(userId, project.id, date));
     } catch (err) {
       setError(err instanceof Error ? `${err.message}. Your report is still here.` : "Not sent. Your report is still here.");
       setSending(false);
@@ -213,6 +224,15 @@ export function DailyReportForm({ project, firstDate, today, crewOn, send }: { p
       </div>
 
       {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/70 pt-3 text-[11px] text-stone-500 dark:border-zinc-800 dark:text-zinc-400">
+        <span role="status">{clearing ? "Clear everything you typed here?" : touched ? "Draft saved on this device" : "Saves as a draft by itself while you type"}</span>
+        <span className="flex gap-1.5">
+          <Button type="button" size="sm" variant="ghost" onClick={() => setClearing(!clearing)}>{clearing ? "Keep" : "Clear"}</Button>
+          {clearing
+            ? <Button type="button" size="sm" variant="danger" onClick={clear}>Yes, clear</Button>
+            : <Button type="button" size="sm" variant="secondary" disabled={uploading > 0} onClick={() => { setTouched(true); setTimeout(() => closeModal?.(), 50); }}>Save as draft</Button>}
+        </span>
+      </div>
       <Button type="submit" className="w-full" disabled={sending || uploading > 0}>{sending ? "Sending..." : "Send report"}</Button>
     </form>
   );

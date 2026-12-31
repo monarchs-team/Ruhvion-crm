@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { cn, formatDate } from "@/lib/utils";
 import { inboxChanged } from "@/lib/useInbox";
 import { Badge, Button, Card, Field, Input, Select, TableRecordsSkeleton } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 interface Account { fromName: string; address: string; host: string; port: number; username: string; verifiedAt: string | null }
@@ -101,6 +102,11 @@ function AccountForm({ account, companyName, apiFetch, onSaved, onCancel }: { ac
       </div>
       <label className="flex items-center gap-2 text-sm text-slate-800 dark:text-stone-200"><input type="checkbox" checked={ownSignIn} onChange={(e) => setOwnSignIn(e.target.checked)} /> The sign-in name is not the email address</label>
       {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+      <FormDraft
+        id="email-account"
+        value={{ ...form, provider: provider.id, ownSignIn }}
+        onChange={({ provider: kept, ownSignIn: own, ...rest }) => { setProvider(PROVIDERS.find((p) => p.id === kept) ?? provider); setOwnSignIn(own); setForm({ password: "", ...rest }); }}
+      />
       <div className="flex justify-end gap-2">
         {onCancel && <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>}
         <Button type="submit" disabled={busy}>{busy ? "Signing in..." : "Check and save"}</Button>

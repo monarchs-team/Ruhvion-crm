@@ -13,6 +13,7 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { canViewBank } from "@/lib/permissions";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["invoices", "billing", "payments", "receivables", "expenses", "cheques", "accounts", "pnl", "daybook"] as const;
 type TabId = (typeof TABS)[number];
@@ -410,6 +411,7 @@ export default function FinancePage() {
             <Field label="LPO No"><Input value={form.lpoNumber || ""} onChange={(e) => setForm({ ...form, lpoNumber: e.target.value })} /></Field>
           </div>
           <Field label="Notes"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Post Invoice</Button></div>
         </form>
       </Modal>
@@ -419,6 +421,7 @@ export default function FinancePage() {
           <Field label="LPO Number"><Input value={form.lpoNumber || ""} onChange={(e) => setForm({ ...form, lpoNumber: e.target.value })} /></Field>
           <Field label="Due Date"><Input type="date" value={form.dueDate || ""} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} /></Field>
           <Field label="Notes"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Changes</Button></div>
         </form>
       </Modal>
@@ -427,6 +430,7 @@ export default function FinancePage() {
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit("client_old_balance", form); }}>
           <Field label="Opening / Old Balance"><Input type="number" step="0.01" value={form.oldBalance ?? 0} onChange={(e) => setForm({ ...form, oldBalance: e.target.value })} /></Field>
           <Field label="Credit Limit"><Input type="number" step="0.01" value={form.creditLimit ?? 0} onChange={(e) => setForm({ ...form, creditLimit: e.target.value })} /></Field>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Changes</Button></div>
         </form>
       </Modal>
@@ -442,6 +446,7 @@ export default function FinancePage() {
           <Field label="Account"><Select value={form.accountId || ""} onChange={(e) => setForm({ ...form, accountId: e.target.value })}><option value="">Default Cash</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
           <Field label="Amount" required><Input type="number" required value={form.amount || ""} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field>
           <Field label="Remarks"><Input value={form.remarks || ""} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></Field>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Post Payment</Button></div>
         </form>
       </Modal>
@@ -475,6 +480,7 @@ export default function FinancePage() {
             </>
           )}
           {over && <AskBudget over={over} apiFetch={apiFetch} onAsked={() => { setOver(null); setModal(null); setEditingId(null); setFeedback({ type: "success", text: "The Manager was asked for more budget. Enter the expense again after it is approved." }); }} />}
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Expense</Button></div>
         </form>
       </Modal>
@@ -491,6 +497,7 @@ export default function FinancePage() {
             <Field label="Cheque Date" required><Input type="date" required value={form.chequeDate || ""} onChange={(e) => setForm({ ...form, chequeDate: e.target.value })} /></Field>
             <Field label="Amount" required><Input type="number" required value={form.amount ?? ""} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field>
           </div>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Cheque</Button></div>
         </form>
       </Modal>
@@ -504,6 +511,7 @@ export default function FinancePage() {
             <Field label="Account Number"><Input value={form.accountNumber || ""} onChange={(e) => setForm({ ...form, accountNumber: e.target.value })} /></Field>
           </div>
           {!editingId && <Field label="Opening Balance"><Input type="number" value={form.openingBalance ?? 0} onChange={(e) => setForm({ ...form, openingBalance: e.target.value })} /></Field>}
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Account</Button></div>
         </form>
       </Modal>
@@ -514,6 +522,7 @@ export default function FinancePage() {
           <Field label="To Account" required><Select required value={form.toAccountId || ""} onChange={(e) => setForm({ ...form, toAccountId: e.target.value })}><option value="">Select</option>{data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
           <Field label="Amount" required><Input type="number" required value={form.amount || ""} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field>
           <Field label="Description"><Input value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
+          <FormDraft id={`finance-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Transfer</Button></div>
         </form>
       </Modal>

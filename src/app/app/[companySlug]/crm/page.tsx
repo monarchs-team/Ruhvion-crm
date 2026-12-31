@@ -16,6 +16,14 @@ import { usePermissions } from "@/components/app/PermissionsContext";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, KpiTile, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { amountToWords } from "@/lib/amountToWords";
 import { downloadCsv, formatDate, formatMoney as money } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
+import { withoutSecrets } from "@/lib/drafts";
+import { LeadToEnquiry } from "@/components/app/LeadToEnquiry";
+import type { LeadFile } from "@/lib/leadFiles";
+import { EnquiryDetails } from "@/components/app/EnquiryDetails";
+import { DecimalsBox, QtyInput, useDecimalQty } from "@/components/app/QtyInput";
+import { borStep } from "@/lib/borState";
+import { hasClientPo, isPoReceived, jobKey } from "@/lib/clientPo";
 
 type TabId = "leads" | "enquiries" | "inspections" | "report_creation" | "bor" | "estimations" | "quotations" | "purchase_orders" | "activities";
 
@@ -131,7 +139,7 @@ export default function CrmPage() {
     },
     [sendRequest, askForNote],
   );
-  const { can, canSeeCrmPanel, allowedPanels, canApproveStage, needsReason, showPrices, role } = usePermissions();
+  const { can, canSeeCrmPanel, allowedPanels, canApproveStage, needsReason, showPrices, role, userId } = usePermissions();
   // An amount that this person may not see is a dash, not a misleading zero.
   const formatMoney: typeof money = (value, currency) => (showPrices ? money(value, currency) : "—");
   const [tab, setTab] = useState<TabId>("leads");
@@ -206,6 +214,7 @@ export default function CrmPage() {
   const speechRecRef = useRef<any>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
   const [borModal, setBorModal] = useState<any>(null);
+  const decimalQty = useDecimalQty();
   const [viewBorId, setViewBorId] = useState<string | null>(null);
   const [preEstQuotes, setPreEstQuotes] = useState<Record<string, any[]>>({});
   const [preEstRemarks, setPreEstRemarks] = useState<Record<string, string>>({});
@@ -265,7 +274,7 @@ export default function CrmPage() {
   const [busy, setBusy] = useState(false);
   const [cacheHydrated, setCacheHydrated] = useState(false);
   const [cachedReportInspId, setCachedReportInspId] = useState<string | null>(null);
-  const crmCacheKey = companySlug ? `ruhvion:crm-cache:${companySlug}` : "";
+  const crmCacheKey = companySlug && userId ? `ruhvion:crm-cache:${companySlug}:${userId}` : "";
 
   useEffect(() => {
     if (!crmCacheKey) return;
@@ -313,7 +322,7 @@ export default function CrmPage() {
           search,
           modal,
           editingId,
-          form,
+          form: withoutSecrets(form),
           addReportForm,
           addReportInspId: addReportInsp?.id || null,
           borModal,
@@ -475,6 +484,13 @@ export default function CrmPage() {
     const manualQuote = sheet?.quoteValue !== "" && sheet?.quoteValue !== undefined && sheet?.quoteValue !== null ? Number(sheet.quoteValue) : NaN;
     const quoteValue = !Number.isNaN(manualQuote) && manualQuote > 0 ? manualQuote : grandTotal;
     return { costTotal, profitAmt, taxAmt, commissionAmt, grandTotal, quoteValue };
+  }
+
+  /** What a supplier's quote holds besides its prices. */
+  function vqDetails(vq: any) {
+    let notes: any = {};
+    try { notes = JSON.parse(vq?.notes || "{}") || {}; } catch {}
+    return { pocName: notes.pocName || "", pocPhone: vq?.vendorPhone || "", pocEmail: vq?.vendorEmail || "", passedItems: notes.passedItems || {}, remarks: notes.remarks || "", validUntil: notes.validUntil || "" };
   }
 
   function parseVendorQuoteText(rawText: string, borLines: any[]): Record<number, string> {
@@ -1044,21 +1060,24 @@ export default function CrmPage() {
     return patch({ entity: "activity_toggle", id: act.id, remarks }, "Follow-up closed");
   }
 
-  async function moveLeadToEnquiry(lead: any, direct: boolean, includeAttachments: boolean) {
-    if (busy) return;
+  async function moveLeadToEnquiry(lead: any, direct: boolean, includeAttachments: boolean, addedFiles: LeadFile[]) {
+    if (busy) return false;
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: lead.id, direct, includeAttachments }) });
+      const res = await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "lead_confirm_to_enquiry", leadId: lead.id, direct, includeAttachments, addedFiles }) });
       await load();
+      setLeadTransferModal(null);
       setViewLeadId(null);
       setFeedback({ type: "success", text: `${lead.leadNo} is now enquiry ${res.enquiry?.inquiryNo}${res.missingFields ? ` (still missing: ${res.missingFields})` : ""}` });
       if (res.enquiry?.id && canSeeCrmPanel("enquiries")) {
         setTab("enquiries");
         openPortfolio(res.enquiry.id);
       }
+      return true;
     } catch (e) {
       setFeedback({ type: "error", text: e instanceof Error ? e.message : "Failed" });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1103,9 +1122,14 @@ export default function CrmPage() {
 
   const enquiryFollowUp = (e: any) => followUpIcon({ stage: "ENQUIRY", id: e.id, label: `${e.inquiryNo} (${e.companyName})`, openFollowUp: openFollowUpOf(e) });
 
+  /** The job follows the PO on another quotation, so this one no longer waits for a PO. */
+  const notSelected = (qt: any) =>
+    qt.poStatus === "NOT_SELECTED" ||
+    (!hasClientPo(qt) && !isPoReceived(qt) && (data.quotations || []).some((x: any) => x.id !== qt.id && jobKey(x) === jobKey(qt) && (hasClientPo(x) || isPoReceived(x))));
+
   /** From the day a quotation is sent until the client's PO is in. Quotations made from one estimation share a follow-up. */
   function quotationFollowUp(qt: any) {
-    if (qt.clientStage !== "SENT" || ["TO_VERIFY", "RECEIVED"].includes(qt.poStatus)) return null;
+    if (qt.clientStage !== "SENT" || hasClientPo(qt) || notSelected(qt)) return null;
     const shared = qt.estimationId ? (data.quotations || []).filter((x: any) => x.estimationId === qt.estimationId) : [qt];
     return followUpIcon({ stage: "QUOTATION", id: qt.id, label: `${qt.quoteNo} (${qt.companyName})`, openFollowUp: shared.map((x: any) => openFollowUpOf(x, "QUOTATION")).find(Boolean) });
   }
@@ -1135,8 +1159,7 @@ export default function CrmPage() {
       stage: "LEAD", id: lead.id, label: `${lead.leadNo} (${lead.companyName || lead.senderName || "Unknown"})`, assignedUserId: lead.assignedUserId,
       openFollowUp: openFollowUpOf(lead, "LEAD"),
     };
-    const toEnquiry = (direct: boolean) =>
-      lead.attachmentDocs || lead.attachmentNames ? setLeadTransferModal({ lead, direct }) : void moveLeadToEnquiry(lead, direct, false);
+    const toEnquiry = (direct: boolean) => setLeadTransferModal({ lead, direct });
     return (
       <>
         {step !== "ENQUIRY" && (
@@ -1152,6 +1175,19 @@ export default function CrmPage() {
       </>
     );
   }
+
+  const enquiryOf = (insp: any) => (data.enquiries || []).find((e: any) => e.id === insp.enquiryId) || insp.enquiry;
+
+  /** The form starts with the category and unit it shows, so they are saved as shown. */
+  function openBor(b: any) {
+    const lines = (b.lines || []).length ? b.lines : [{ itemName: "", unit: "NOS", qty: 1, unitPrice: 0 }];
+    setBorModal({ ...b, lines: lines.map((l: any) => ({ ...l, description: l.description || "PURCHASE", qty: Number(l.qty ?? 1) })) });
+  }
+
+  /** The row shows "Add details" in place of Assign Insp. */
+  const asksForDetails = (e: any) =>
+    canCreate && role !== "SITE_INSPECTOR" && e.inspectionRequired !== false && !hasOpenClarification(e) && !openFollowUpOf(e) && missingForInspection(e).length > 0 &&
+    !(data.inspections || []).some((i: any) => i.enquiryId === e.id && i.status !== "CANCELLED");
 
   /** Assign Insp shows once the details are complete and no clarification or follow-up is open. Before that, it names what is missing. */
   function assignInspectionButton(e: any, className = "") {
@@ -1304,36 +1340,6 @@ export default function CrmPage() {
         />
       </div>
 
-      {/* PHASE 1 DOCUMENT FLOW STEPPER */}
-      <Card className="p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Phase 1 Document Flow (Enquiry → Quotation Submission)</span>
-          <span className="text-[11px] text-slate-400">Click any stage to open</span>
-        </div>
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-8 text-[11px]">
-          {[
-            { label: "A. Intake", count: data.enquiries.filter((e: any) => e.status === "RECEIVED").length, target: "enquiries" as TabId },
-            { label: "B. Clarify", count: data.enquiries.filter((e: any) => (e.clarifications || []).some((c: any) => c.status === "OPEN")).length, target: "enquiries" as TabId },
-            { label: "C. Inspect", count: data.inspections.filter((i: any) => i.status === "SCHEDULED" || i.status === "ACCEPTED").length, target: "inspections" as TabId },
-            { label: "D. Report", count: data.inspections.filter((i: any) => ["COMPLETED", "REPORT_CREATED", "REPORT_VERIFIED", "VERIFIED"].includes(i.status) || i.findings || i.measurements || i.voiceNoteUrl).length, target: "report_creation" as TabId },
-            { label: "E. BOR", count: (data.bors || []).length, target: "bor" as TabId },
-            { label: "F. Estimate", count: data.estimations.length, target: "estimations" as TabId },
-            { label: "G. Quote", count: data.quotations.filter((qt: any) => qt.approvalStatus !== "APPROVED").length, target: "quotations" as TabId },
-            { label: "H. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED").length, target: "purchase_orders" as TabId },
-          ].filter((st) => canSeeCrmPanel(st.target as any)).map((st) => (
-            <button
-              key={st.label}
-              type="button"
-              onClick={() => setTab(st.target)}
-              className="flex flex-col items-start rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-left hover:border-brand-300 hover:bg-brand-50/50 transition"
-            >
-              <span className="font-medium text-slate-600 truncate w-full">{st.label}</span>
-              <span className="text-sm font-bold text-slate-900">{st.count}</span>
-            </button>
-          ))}
-        </div>
-      </Card>
-
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs
           active={tab}
@@ -1346,7 +1352,7 @@ export default function CrmPage() {
             { id: "bor", label: "5. BOR", count: (data.bors || []).length },
             { id: "estimations", label: "6. Estimations", count: (data.estimations || []).length },
             { id: "quotations", label: "7. Quotations", count: data.quotations.length },
-            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED").length },
+            { id: "purchase_orders", label: "8. PO", count: data.quotations.filter((qt: any) => qt.poStatus !== "NOT_SELECTED" && (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED")).length },
             { id: "activities", label: "9. Follow-ups", count: data.activities.filter((a: any) => a.status === "OPEN").length },
           ].filter((t) => canSeeCrmPanel(t.id as any))}
         />
@@ -1847,7 +1853,7 @@ export default function CrmPage() {
                       </div>
                       {eq.attachmentNames || eq.drawings?.length || (eq.inspections || []).some((i: any) => i.attachmentNames || i.reportPdfName) ? (
                         <div className="flex flex-wrap gap-2">
-                          {(eq.attachmentNames ? eq.attachmentNames.split(",") : []).map((name: string) => (
+                          {(eq.attachmentNames ? eq.attachmentNames.split(",") : []).filter((name: string) => !(eq.drawings || []).some((d: any) => d.label.replace(/,/g, " ") === name.trim())).map((name: string) => (
               <button
                               key={name}
                               type="button"
@@ -1874,7 +1880,7 @@ export default function CrmPage() {
               <button
                               key={d.id}
                               type="button"
-                              onClick={() => openDocPreview(d.fileUrl || `${d.label} (${d.version})`, `Enquiry ${eq.inquiryNo} · Drawing`, `${d.label} (${d.version})`)}
+                              onClick={() => openDocPreview(d.url || `${d.label} (${d.version})`, `Enquiry ${eq.inquiryNo} · Drawing`, `${d.label} (${d.version})`, d.url)}
                               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:border-brand-300 hover:bg-brand-50 transition"
                             >
                               <Eye className="h-3.5 w-3.5 text-brand-600" /> {d.label} ({d.version})
@@ -1983,7 +1989,7 @@ export default function CrmPage() {
                 {portfolioTab === "clarifications" && (
                   <Card className="p-4 space-y-3">
                       <form
-                        className="flex flex-col gap-2 sm:flex-row sm:items-end"
+                        className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end"
                         onSubmit={async (ev) => {
                           ev.preventDefault();
                           if (!clarifyQuestion.trim()) return;
@@ -2006,6 +2012,7 @@ export default function CrmPage() {
                           </Field>
                         </div>
                         <Button size="sm" type="submit">Send / Log</Button>
+                        <FormDraft className="w-full" id={`clarify-${eq.id}`} value={{ question: clarifyQuestion, channel: clarifyChannel }} onChange={(v) => { setClarifyQuestion(v.question); setClarifyChannel(v.channel); }} />
                       </form>
                     <div className="space-y-2">
                       {!(eq.clarifications?.length) ? <p className="text-xs text-slate-500">No clarifications recorded.</p> : eq.clarifications.map((c: any) => (
@@ -2180,7 +2187,8 @@ export default function CrmPage() {
                               )}
                             </Button>
                           )}
-                          {canEdit && role !== "SITE_INSPECTOR" && (
+                          {/* "Add details" already opens the same form. */}
+                          {canEdit && role !== "SITE_INSPECTOR" && !asksForDetails(e) && (
                             <Button size="sm" variant="ghost" className="w-7 justify-center px-0" aria-label="Edit enquiry" onClick={() => openEdit("enquiry", e)}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
@@ -2274,6 +2282,7 @@ export default function CrmPage() {
                 )}
               </div>
             </Card>
+            <EnquiryDetails enquiry={enquiryOf(insp)} openDoc={openDocPreview} />
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2 space-y-4">
                 <Card className="p-4 space-y-2 text-xs">
@@ -3050,6 +3059,8 @@ export default function CrmPage() {
                       </div>
                     </div>
 
+                    <EnquiryDetails enquiry={enquiryOf(i)} openDoc={openDocPreview} folded />
+
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5">
                       <div><span className="text-[10px] font-semibold uppercase text-slate-400">Measurements</span><div className="mt-0.5 text-slate-700">{i.measurements || "—"}</div></div>
                       <div><span className="text-[10px] font-semibold uppercase text-slate-400">Site Conditions</span><div className="mt-0.5 text-slate-700">{i.siteConditions || "—"}</div></div>
@@ -3111,7 +3122,7 @@ export default function CrmPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">BOR — Bill of Requirements</h3>
-              <p className="text-[11px] text-slate-500">Define project items &amp; target prices. Revise or Finalize to link directly into Estimation.</p>
+              <p className="text-[11px] text-slate-500">Fill in the items and save, then verify. A verified BOR opens in Pre-Estimation, where the supplier quotes are compared.</p>
             </div>
             {canCreate && (
               <Button
@@ -3123,8 +3134,7 @@ export default function CrmPage() {
                     companyName: "",
                     projectTitle: "",
                     notes: "",
-                    lines: [{ itemName: "", description: "", unit: "NOS", qty: 1, unitPrice: 0 }],
-                    supplierOffers: [],
+                    lines: [{ itemName: "", description: "PURCHASE", unit: "NOS", qty: 1, unitPrice: 0 }],
                   })
                 }
               >
@@ -3142,7 +3152,6 @@ export default function CrmPage() {
                   <th className="py-2 pr-3">Company</th>
                   <th className="py-2 pr-3">Project / Scope</th>
                   <th className="py-2 pr-3">Items</th>
-                  <th className="py-2 pr-3">Supplier Offers</th>
                   <th className="py-2 pr-3">Total Value</th>
                   <th className="py-2 pr-3">Rev</th>
                   <th className="py-2 pr-3">Status</th>
@@ -3156,26 +3165,25 @@ export default function CrmPage() {
                     <td className="py-2.5 pr-3 font-semibold">{b.companyName}<div className="text-[10px] text-slate-400">{b.enquiry?.inquiryNo || ""}</div></td>
                     <td className="py-2.5 pr-3 max-w-xs truncate text-slate-600">{b.projectTitle || "—"}</td>
                     <td className="py-2.5 pr-3">{(b.lines || []).length}</td>
-                    <td className="py-2.5 pr-3">{(b.supplierOffers || []).length || "None"}</td>
                     <td className="py-2.5 pr-3 font-mono font-bold">{formatMoney(b.totalAmount || 0, "AED")}</td>
                     <td className="py-2.5 pr-3">Rev {b.revision || 1}</td>
-                    <td className="py-2.5 pr-3"><Badge status={b.status} /></td>
+                    <td className="py-2.5 pr-3"><Badge status={b.status} label={{ FILL: b.status === "REVISED" ? "Revised" : "To fill in", VERIFY: "To verify", REVISE: "Verified" }[borStep(b)]} /></td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        {canEdit && b.status !== "FINALIZED" && (
-                          <Button size="sm" variant="secondary" onClick={() => setBorModal({ ...b, lines: (b.lines || []).length ? b.lines : [{ itemName: "", description: "", unit: "NOS", qty: 1, unitPrice: 0 }] })}><Pencil className="h-3 w-3" /> Edit</Button>
+                        {canEdit && borStep(b) === "FILL" && <Button size="sm" onClick={() => openBor(b)}><Pencil className="h-3 w-3" /> Fill details</Button>}
+                        {canEdit && borStep(b) === "VERIFY" && <Button size="sm" variant="secondary" onClick={() => openBor(b)}><Pencil className="h-3 w-3" /> Edit</Button>}
+                        {canEdit && borStep(b) === "REVISE" && (
+                          <Button size="sm" variant="secondary" onClick={() => patch({ entity: "bor", id: b.id, action: "REVISE" }, `${b.borNo} is open again. Change the details and save, then verify.`)}><RefreshCcw className="h-3 w-3" /> Revise</Button>
                         )}
-                        {canEdit && (
-                          <Button size="sm" variant="secondary" onClick={() => patch({ entity: "bor", id: b.id, action: "REVISE" }, `${b.borNo} moved to Revised`)}><RefreshCcw className="h-3 w-3" /> Revise</Button>
-                        )}
-                        {canEdit && b.status !== "FINALIZED" && (
+                        {canEdit && borStep(b) === "VERIFY" && (
                           <Button
                             size="sm"
                             disabled={busy}
                             onClick={async () => {
-                              const res = await patch({ entity: "bor", id: b.id, action: "FINALIZE" }, `${b.borNo} verified — moved to Estimation`);
-                              if (res) {
+                              const res = await patch({ entity: "bor", id: b.id, action: "FINALIZE" }, `${b.borNo} verified and moved to Pre-Estimation`);
+                              if (res && canSeeCrmPanel("estimations")) {
                                 setTab("estimations");
+                                if (res.estimation?.id) setPreEstId(res.estimation.id);
                               }
                             }}
                           >
@@ -3226,6 +3234,7 @@ export default function CrmPage() {
             quotationDocName: vq?.quotationDocName || "",
             quotationDocUrl: vq?.quotationDocUrl || "",
             itemPrices: parseVqNotes(vq?.notes),
+            ...vqDetails(vq),
           }));
 
           const setRows = (nextRows: any[]) => setPreEstQuotes((prev) => ({ ...prev, [est.id]: nextRows }));
@@ -3273,7 +3282,7 @@ export default function CrmPage() {
           const isRanked = existingVqs.length > 0;
 
           return (
-            <div className="space-y-4 text-xs">
+            <div data-draft-scope className="space-y-4 text-xs">
               {/* Project Header + Actions */}
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                 <div className="space-y-1">
@@ -3620,6 +3629,7 @@ export default function CrmPage() {
                 />
               </div>
 
+              <FormDraft id={`supplier-comparison-${est.id}`} value={{ quotes: preEstQuotes[est.id], remarks: preEstRemarks[est.id] }} onChange={(v) => { setPreEstQuotes((prev) => ({ ...prev, [est.id]: v.quotes && [...v.quotes, ...rows.filter((r) => !v.quotes.some((x: any) => x.vendorName === r.vendorName))] })); setPreEstRemarks((prev) => ({ ...prev, [est.id]: v.remarks })); }} />
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                 <span className="text-[11px] text-slate-500">
                   {optimalItemTotal > 0
@@ -3631,6 +3641,7 @@ export default function CrmPage() {
                     Close
                   </Button>
                   <Button
+                    data-draft-send
                     size="sm"
                     disabled={busy || (!canVerify && activeVendors.length > 0)}
                     onClick={async () => {
@@ -3649,6 +3660,7 @@ export default function CrmPage() {
                               passedItems: vq.passedItems || {},
                               pocName: vq.pocName || "",
                               remarks: vq.remarks || remarksText,
+                              validUntil: vq.validUntil || undefined,
                               quotedCount: Object.keys(vq.itemPrices || {}).length,
                               totalItems: borLines.length,
                             }),
@@ -3722,13 +3734,15 @@ export default function CrmPage() {
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
+              // Offers saved with older BORs stay as they are and go to Pre-Estimation when it is verified.
+              const { supplierOffers: _offers, enquiry: _enquiry, ...bor } = borModal;
               try {
                 if (borModal.id) {
-                  await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "bor", ...borModal }) });
-                  setFeedback({ type: "success", text: `Updated ${borModal.borNo}` });
+                  await apiFetch("/api/v1/crm", { method: "PATCH", body: JSON.stringify({ entity: "bor", ...bor }) });
+                  setFeedback({ type: "success", text: `${borModal.borNo} saved. Verify it to move it to Pre-Estimation.` });
                 } else {
-                  await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "bor", ...borModal }) });
-                  setFeedback({ type: "success", text: "BOR created successfully." });
+                  await apiFetch("/api/v1/crm", { method: "POST", body: JSON.stringify({ entity: "bor", ...bor }) });
+                  setFeedback({ type: "success", text: "BOR saved. Verify it to move it to Pre-Estimation." });
                 }
                 setBorModal(null);
                 setTab("bor");
@@ -3772,8 +3786,8 @@ export default function CrmPage() {
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold uppercase text-slate-500">Requirement Items</span>
-                <span className="text-[11px] text-slate-400">Enter: next field (new row on Duration) · Arrows: move left/right/up/down</span>
+                <span className="flex flex-wrap items-center gap-3"><span className="font-semibold uppercase text-slate-500">Requirement Items</span><DecimalsBox decimals={decimalQty(`bor-${borModal.id || "new"}`, borModal.lines)} /></span>
+                <span className="hidden text-[11px] text-slate-400 sm:inline">Enter: next field (new row on Duration) · Arrows: move left/right/up/down</span>
               </div>
               <div className="grid grid-cols-12 gap-2 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 <span className="col-span-2">Category</span>
@@ -3889,12 +3903,10 @@ export default function CrmPage() {
                         onKeyDown={onCellKeyDown(2)}
                         onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, unit: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
                       />
-                      <Input
+                      <QtyInput
                         data-bor-cell={`${idx}-3`}
+                        decimals={decimalQty(`bor-${borModal.id || "new"}`, borModal.lines)}
                         className="col-span-1"
-                        type="number"
-                        step="0.01"
-                        placeholder="Qty"
                         value={ln.qty ?? 1}
                         onKeyDown={onCellKeyDown(3)}
                         onChange={(e) => { const next = [...borModal.lines]; next[idx] = { ...ln, qty: e.target.value }; setBorModal({ ...borModal, lines: next }); }}
@@ -3959,70 +3971,10 @@ export default function CrmPage() {
               </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold uppercase text-slate-500">Supplier Offers</span>
-                <span className="text-[11px] text-slate-400">Copied into the estimation when this BOR is verified</span>
-              </div>
-              {(borModal.supplierOffers || []).map((offer: any, idx: number) => {
-                const setOffer = (changes: Record<string, any>) =>
-                  setBorModal((prev: any) => prev && { ...prev, supplierOffers: prev.supplierOffers.map((o: any, i: number) => (i === idx ? { ...o, ...changes } : o)) });
-                return (
-                  <div key={idx} className="grid grid-cols-1 items-end gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-2 sm:grid-cols-12">
-                    <div className="sm:col-span-3"><Field label="Supplier" required>
-                      <Input
-                        required
-                        list="crm-bor-suppliers-list"
-                        value={offer.vendorName || ""}
-                        onChange={(e) => {
-                          const vendor = (data.vendors || []).find((v: any) => v.name.toLowerCase() === e.target.value.trim().toLowerCase());
-                          setOffer({ vendorName: e.target.value, vendorId: vendor?.id || null });
-                        }}
-                      />
-                    </Field></div>
-                    <div className="sm:col-span-2"><Field label="Offer Value">
-                      <Input type="number" min="0" step="0.01" value={offer.quoteValue ?? ""} onChange={(e) => setOffer({ quoteValue: e.target.value })} />
-                    </Field></div>
-                    <div className="sm:col-span-2"><Field label="Valid Until">
-                      <Input type="date" value={offer.validUntil ? String(offer.validUntil).slice(0, 10) : ""} onChange={(e) => setOffer({ validUntil: e.target.value })} />
-                    </Field></div>
-                    <div className="sm:col-span-2"><Field label="Offer File">
-                      {offer.quotationDocUrl ? (
-                        <span className="flex items-center gap-1 text-[11px]">
-                          <button type="button" className="truncate text-brand-700 hover:underline" onClick={() => openDocPreview(offer.quotationDocName || "Supplier offer", offer.vendorName || "Supplier offer", undefined, offer.quotationDocUrl)}>{offer.quotationDocName || "View file"}</button>
-                          <button type="button" aria-label="Remove offer file" onClick={() => setOffer({ quotationDocName: "", quotationDocUrl: "" })} className="rounded p-0.5 text-slate-400 hover:text-rose-600"><X className="h-3 w-3" /></button>
-                        </span>
-                      ) : (
-                        <input
-                          type="file"
-                          accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
-                          className="w-full text-[11px]"
-                          onChange={async (e) => {
-                            const { docs } = await uploadFilesToServer(e.target.files);
-                            if (docs[0]) setOffer({ quotationDocName: docs[0].name, quotationDocUrl: docs[0].url });
-                            else setFeedback({ type: "error", text: "The offer file could not be uploaded" });
-                          }}
-                        />
-                      )}
-                    </Field></div>
-                    <div className="sm:col-span-2"><Field label="Notes">
-                      <Input value={offer.notes || ""} onChange={(e) => setOffer({ notes: e.target.value })} />
-                    </Field></div>
-                    <button type="button" aria-label="Remove supplier offer" className="mb-2 justify-self-center rounded p-0.5 text-rose-500 hover:bg-rose-50 sm:col-span-1" onClick={() => setBorModal({ ...borModal, supplierOffers: borModal.supplierOffers.filter((_: any, i: number) => i !== idx) })}><X className="h-3.5 w-3.5" /></button>
-                  </div>
-                );
-              })}
-              <datalist id="crm-bor-suppliers-list">
-                {(data.vendors || []).map((v: any) => <option key={v.id} value={v.name} />)}
-              </datalist>
-              <Button type="button" size="sm" variant="secondary" onClick={() => setBorModal({ ...borModal, supplierOffers: [...(borModal.supplierOffers || []), { vendorName: "", quoteValue: "", validUntil: "", notes: "" }] })}>
-                <Plus className="h-3.5 w-3.5" /> Add Supplier Offer
-              </Button>
-            </div>
-
             <Field label="Notes">
               <Textarea rows={2} value={borModal.notes || ""} onChange={(e) => setBorModal({ ...borModal, notes: e.target.value })} />
             </Field>
+            <FormDraft id={`bor-${borModal.id || borModal.enquiryId || "new"}`} value={borModal} onChange={setBorModal} />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => setBorModal(null)}>Cancel</Button>
               <Button type="submit">{borModal.id ? "Save BOR" : "Create BOR"}</Button>
@@ -4601,7 +4553,7 @@ export default function CrmPage() {
           (qt.clientStage === "SENT" || qt.poStatus === "AWAITING_PO" || qt.poStatus === "TO_VERIFY" || qt.poStatus === "RECEIVED" || qt.poStatus === "REVISED") &&
           (!q || qt.quoteNo.toLowerCase().includes(q) || qt.companyName.toLowerCase().includes(q) || (qt.clientPoNumber || "").toLowerCase().includes(q)),
         );
-        const receivedPoCount = (data.quotations || []).filter((qt: any) => qt.poStatus === "RECEIVED").length;
+        const receivedPoCount = new Set((data.quotations || []).filter((qt: any) => qt.poStatus === "RECEIVED").map(jobKey)).size;
         return (
           <Card className="p-4 overflow-x-auto space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4641,7 +4593,7 @@ export default function CrmPage() {
                       </td>
                       <td className="py-2.5 pr-3 font-semibold">{qt.companyName}</td>
                       <td className="py-2.5 pr-3 font-bold">{formatMoney(qt.grandTotal, "")}</td>
-                      <td className="py-2.5 pr-3"><Badge status={qt.poStatus || "AWAITING_PO"} label={qt.poStatus === "TO_VERIFY" ? "To verify" : undefined} /></td>
+                      <td className="py-2.5 pr-3">{notSelected(qt) ? <Badge status="CANCELLED" label="Not selected" /> : <Badge status={qt.poStatus || "AWAITING_PO"} label={qt.poStatus === "TO_VERIFY" ? "To verify" : undefined} />}</td>
                       <td className="py-2.5 pr-3">
                         {qt.clientPoNumber ? (
                           <div className="space-y-0.5">
@@ -4653,13 +4605,13 @@ export default function CrmPage() {
                               </button>
                             )}
                           </div>
-                        ) : "Awaiting PO"}
+                        ) : notSelected(qt) ? "The job follows another quotation's PO" : "Awaiting PO"}
                       </td>
                       <td className="py-2.5 pr-3 max-w-[200px] truncate text-slate-600">{qt.poRemarks || "—"}</td>
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           {quotationFollowUp(qt)}
-                          {canEdit && qt.poStatus !== "RECEIVED" && (
+                          {canEdit && qt.poStatus !== "RECEIVED" && !notSelected(qt) && (
                             <Button
                               size="sm"
                               onClick={() => {
@@ -4675,7 +4627,7 @@ export default function CrmPage() {
                               <Upload className="h-3 w-3" /> {qt.poStatus === "TO_VERIFY" ? "Change PO" : "PO Received"}
                             </Button>
                           )}
-                          {canEdit && (
+                          {canEdit && !notSelected(qt) && (
                             <Button
                               size="sm"
                               variant="secondary"
@@ -4904,6 +4856,7 @@ export default function CrmPage() {
             >
               Test Connection
             </Button>
+            <FormDraft id="lead-mailbox" value={imapForm} onChange={setImapForm} />
             <div className="flex gap-2">
               <Button type="button" variant="secondary" onClick={() => setImapOpen(false)}>Close</Button>
               <Button type="submit">Save & Sync Now</Button>
@@ -5013,7 +4966,7 @@ export default function CrmPage() {
                   setForm((prev) => ({
                     ...prev,
                     attachmentNames: prev.attachmentNames ? `${prev.attachmentNames}, ${names}` : names,
-                    attachmentDocs: JSON.stringify(docs),
+                    attachmentDocs: JSON.stringify([...JSON.parse(prev.attachmentDocs || "[]"), ...docs]),
                   }));
                 }
               }}
@@ -5025,7 +4978,7 @@ export default function CrmPage() {
       <button type="button" onClick={() => openDocPreview(n, "New Lead")} className="inline-flex items-center gap-1 hover:text-brand-700">
                       <Eye className="h-3 w-3" /> {n.trim()}
                     </button>
-      <button type="button" aria-label={`Cancel ${n.trim()}`} onClick={() => setForm({ ...form, attachmentNames: removeAttachedFile(form.attachmentNames, n) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
+      <button type="button" aria-label={`Cancel ${n.trim()}`} onClick={() => setForm({ ...form, attachmentNames: removeAttachedFile(form.attachmentNames, n), attachmentDocs: JSON.stringify(JSON.parse(form.attachmentDocs || "[]").filter((d: LeadFile) => d.name !== n.trim())) })} className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
                       <X className="h-3 w-3" />
                     </button>
                   </span>
@@ -5033,6 +4986,7 @@ export default function CrmPage() {
               </div>
             )}
           </Field>
+          <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Lead</Button></div>
         </form>
       </Modal>
@@ -5055,6 +5009,7 @@ export default function CrmPage() {
           <Field label="Reason" required>
             <Textarea rows={2} required value={leadActionModal?.reason || ""} onChange={(e) => leadActionModal && setLeadActionModal({ ...leadActionModal, reason: e.target.value })} placeholder="Why is this lead being held or closed?" />
           </Field>
+          <FormDraft id={`lead-${leadActionModal?.status}-${leadActionModal?.id}`} value={leadActionModal} onChange={setLeadActionModal} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setLeadActionModal(null)}>Cancel</Button>
             <Button type="submit" variant={leadActionModal?.status === "CLOSED" ? "danger" : "primary"}>Confirm</Button>
@@ -5197,6 +5152,7 @@ export default function CrmPage() {
             <Field label="Deferral / Skip Reason"><Input value={form.deferredReason || ""} onChange={(e) => setForm({ ...form, deferredReason: e.target.value })} placeholder="e.g. Site unavailable before PO (post-PO follow-up)" /></Field>
           )}
           <Field label="Remarks"><Textarea rows={2} value={form.remarks || ""} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></Field>
+          <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Save Enquiry"}</Button></div>
         </form>
       </Modal>
@@ -5247,6 +5203,7 @@ export default function CrmPage() {
               </Select>
             </Field>
           </div>
+          <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Save Client"}</Button></div>
         </form>
       </Modal>
@@ -5355,6 +5312,7 @@ export default function CrmPage() {
                 <Field label="Notes for Inspector"><Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Special instructions, parking, access, etc." /></Field>
               </div>
 
+              <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
               <div className="flex justify-end gap-2">
                 <Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button>
                 <Button type="submit">Assign Inspection</Button>
@@ -5423,6 +5381,7 @@ export default function CrmPage() {
                 <Field label="Notes for Inspector"><Input value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Special instructions, parking, access" /></Field>
                 <Field label="Reschedule / Return Reason"><Input value={form.rescheduleReason || ""} onChange={(e) => setForm({ ...form, rescheduleReason: e.target.value })} /></Field>
               </div>
+              <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
               <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save Changes</Button></div>
             </>
           )}
@@ -5473,6 +5432,7 @@ export default function CrmPage() {
                   itemPrices: parsed?.itemPrices || {},
                   passedItems: parsed?.passedItems || {},
                   remarks: parsed?.remarks || "",
+                  validUntil: parsed?.validUntil || "",
                   remarksOnly: Boolean(parsed?.remarksOnly),
                 };
               });
@@ -5599,6 +5559,9 @@ export default function CrmPage() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Offer valid until (optional)">
+                  <Input type="date" value={draft.validUntil || ""} onChange={(e) => updateDraft({ validUntil: e.target.value })} />
+                </Field>
                 <Field label="Supplier Total (auto-calculated from items or lump-sum)">
                   <Input
                     type="number"
@@ -5725,6 +5688,7 @@ export default function CrmPage() {
                 />
               </Field>
 
+              <FormDraft id={`supplier-quote-${supplierQuoteModal!.estId}-${supplierQuoteModal!.slotIdx ?? "new"}`} value={draft} onChange={(next) => setSupplierQuoteModal((prev) => prev && { ...prev, draft: next })} local />
               <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <Button type="button" variant="secondary" size="sm" onClick={() => setSupplierQuoteModal(null)}>Cancel</Button>
                 <Button type="submit" size="sm">Save Supplier Quote</Button>
@@ -5789,6 +5753,7 @@ export default function CrmPage() {
             <Field label="TRN / Tax ID"><Input value={vendorForm.trnNumber} onChange={(e) => setVendorForm({ ...vendorForm, trnNumber: e.target.value })} /></Field>
             <Field label="Address / Location"><Input value={vendorForm.address} onChange={(e) => setVendorForm({ ...vendorForm, address: e.target.value })} /></Field>
           </div>
+          <FormDraft id="new-supplier" value={vendorForm} onChange={setVendorForm} />
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" onClick={() => setVendorModal(null)}>Cancel</Button>
             <Button type="submit" disabled={busy}>Save Vendor</Button>
@@ -5855,6 +5820,7 @@ export default function CrmPage() {
               />
             </Field>
           </div>
+          <FormDraft id="new-inspector" value={inspectorForm} onChange={setInspectorForm} />
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" onClick={() => setInspectorModal(false)}>Cancel</Button>
             <Button type="submit" disabled={busy}>Save Inspector</Button>
@@ -6447,6 +6413,7 @@ export default function CrmPage() {
                     </div>
 
                     <div className="p-3 overflow-x-auto space-y-2">
+                      <DecimalsBox decimals={decimalQty(`est-${editingId || "new"}-${sIdx}`, sheet.lines)} />
                       <div className="grid grid-cols-12 gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400 min-w-[740px] px-1">
                         <span className="col-span-1">SL</span>
                         <span className="col-span-3">Service Description</span>
@@ -6505,9 +6472,9 @@ export default function CrmPage() {
                               <option value="TRANSIT_INSURANCE">Transit Insurance</option>
                               <option value="TRANSPORTATION">Transportation</option>
                             </Select>
-                            <Input
+                            <QtyInput
                               className="col-span-1"
-                              type="number"
+                              decimals={decimalQty(`est-${editingId || "new"}-${sIdx}`, sheet.lines)}
                               value={ln.qty ?? 1}
                               onChange={(e) => {
                                 const nextLines = [...(sheet.lines || [])];
@@ -6776,9 +6743,10 @@ export default function CrmPage() {
                 <Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Assumptions, exclusions, notes..." />
               </Field>
 
+              <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={{ ...form, selectedQuotes: estSelectedQuotes }} onChange={({ selectedQuotes, ...rest }) => { setForm(rest); setEstSelectedQuotes(selectedQuotes || {}); }} saveButton={false} />
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button>
-                <Button variant="secondary" type="button" onClick={() => saveEstimation("DRAFT")}>Save as Draft</Button>
+                <Button variant="secondary" type="button" data-draft-send onClick={() => saveEstimation("DRAFT")}>Save as Draft</Button>
                 <Button type="submit">Completed</Button>
               </div>
             </form>
@@ -6958,7 +6926,7 @@ export default function CrmPage() {
                         <th className="py-2 px-2 w-10">SL</th>
                         <th className="py-2 px-2">Service</th>
                         <th className="py-2 px-2 w-32">Head</th>
-                        <th className="py-2 px-2 w-28">Qty / Unit</th>
+                        <th className="py-2 px-2 w-28">Qty / Unit<DecimalsBox decimals={decimalQty(`boq-${editingId || "new"}`, lines)} /></th>
                         <th className="py-2 px-2 w-24">Price</th>
                         <th className="py-2 px-2 w-28 border-r border-slate-200">Total</th>
                         <th className="py-2 px-2 w-28">Amount</th>
@@ -7021,9 +6989,9 @@ export default function CrmPage() {
                             </td>
                             <td className="py-1.5 px-1.5">
                               <div className="flex gap-1">
-                                <Input
+                                <QtyInput
                                   className="w-14"
-                                  type="number"
+                                  decimals={decimalQty(`boq-${editingId || "new"}`, lines)}
                                   value={ln.qty ?? 1}
                                   onChange={(e) => {
                                     const q = Number(e.target.value) || 0;
@@ -7223,9 +7191,10 @@ export default function CrmPage() {
                 <Textarea rows={2} value={form.remarks || ""} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Internal notes about this BOQ (procurement strategy, vendor instructions, ...)" />
               </Field>
 
+              <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} saveButton={false} />
               <div className="flex flex-wrap justify-end gap-2 pt-1">
                 <Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button>
-                <Button variant="secondary" type="button" onClick={() => submitBoq("DRAFT")}>Save Draft</Button>
+                <Button variant="secondary" type="button" data-draft-send onClick={() => submitBoq("DRAFT")}>Save Draft</Button>
                 <Button type="submit">{editingId ? "Save Changes" : "Create BOQ"}</Button>
               </div>
             </form>
@@ -7361,7 +7330,7 @@ export default function CrmPage() {
           )}
           <div className="rounded-lg border border-slate-200 p-2.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">Commercial Offer Line Items</span>
+              <span className="flex flex-wrap items-center gap-3"><span className="text-xs font-semibold text-slate-700">Commercial Offer Line Items</span><DecimalsBox decimals={decimalQty(`quote-${editingId || "new"}`, form.lines)} /></span>
               <Button
                 type="button"
                 size="sm"
@@ -7382,7 +7351,7 @@ export default function CrmPage() {
                 <Input className="col-span-2" type="number" placeholder="Unit Rate" value={ln.unitPrice ?? 0} onChange={(e) => {
                   const next = [...form.lines]; next[idx] = { ...ln, unitPrice: e.target.value }; updateQuoteLines(next);
                 }} />
-                <Input className="col-span-2" type="number" placeholder="Qty" value={ln.qty ?? 1} onChange={(e) => {
+                <QtyInput className="col-span-2" decimals={decimalQty(`quote-${editingId || "new"}`, form.lines)} value={ln.qty ?? 1} onChange={(e) => {
                   const next = [...form.lines]; next[idx] = { ...ln, qty: e.target.value }; updateQuoteLines(next);
                 }} />
                 <Input className="col-span-1" placeholder="Unit" value={ln.unit || "LOT"} onChange={(e) => {
@@ -7533,7 +7502,7 @@ export default function CrmPage() {
                       <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                         <Input className="col-span-5" placeholder="Description" value={ol.description} onChange={(e) => { const next = [...optLines]; next[idx] = { ...ol, description: e.target.value }; setForm({ ...form, optionalOfferLines: JSON.stringify(next) }); }} />
                         <Input className="col-span-2" placeholder="Duration" value={ol.duration || ""} onChange={(e) => { const next = [...optLines]; next[idx] = { ...ol, duration: e.target.value }; setForm({ ...form, optionalOfferLines: JSON.stringify(next) }); }} />
-                        <Input className="col-span-2" type="number" placeholder="Qty" value={ol.qty} onChange={(e) => { const next = [...optLines]; next[idx] = { ...ol, qty: Number(e.target.value) }; setForm({ ...form, optionalOfferLines: JSON.stringify(next) }); }} />
+                        <QtyInput className="col-span-2" decimals={decimalQty(`quote-${editingId || "new"}`, form.lines)} value={ol.qty} onChange={(e) => { const next = [...optLines]; next[idx] = { ...ol, qty: Number(e.target.value) }; setForm({ ...form, optionalOfferLines: JSON.stringify(next) }); }} />
                         <Input className="col-span-2" type="number" step="0.01" placeholder="Rate" value={ol.unitPrice} onChange={(e) => { const next = [...optLines]; next[idx] = { ...ol, unitPrice: Number(e.target.value) }; setForm({ ...form, optionalOfferLines: JSON.stringify(next) }); }} />
                         <button type="button" onClick={() => { const next = optLines.filter((_, i) => i !== idx); setForm({ ...form, optionalOfferLines: next.length ? JSON.stringify(next) : "" }); }} className="col-span-1 text-rose-500 hover:text-rose-700"><X className="h-3.5 w-3.5" /></button>
                       </div>
@@ -7543,6 +7512,7 @@ export default function CrmPage() {
               </div>
             );
           })()}
+          <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Create Quotation"}</Button></div>
         </form>
       </Modal>
@@ -7584,6 +7554,7 @@ export default function CrmPage() {
           </div>
           <Field label="Title" required={Boolean(editingId)}><Input required={Boolean(editingId)} value={form.title || ""} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Leave empty to use the record's name" /></Field>
           <Field label="Notes"><Textarea rows={2} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+          <FormDraft id={`${modal}-${editingId || form.enquiryId || form.recordId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit" disabled={busy}>Save</Button></div>
         </form>
       </Modal>
@@ -7623,6 +7594,7 @@ export default function CrmPage() {
                 <Field label={activeEnq.isFinalized ? "Question for Client (Post-Finalization / Site Clarification)" : "Question for Client"} required>
                   <Textarea rows={2} required value={clarifyQuestion} onChange={(e) => setClarifyQuestion(e.target.value)} placeholder="Ask missing site/scope/drawing details..." />
                 </Field>
+                <FormDraft id={`clarify-${clarifyEnqId}`} value={{ question: clarifyQuestion, channel: clarifyChannel }} onChange={(v) => { setClarifyQuestion(v.question); setClarifyChannel(v.channel); }} />
                 <div className="flex justify-end"><Button size="sm" type="submit">Send / Log Question</Button></div>
               </form>
               <div className="space-y-2">
@@ -7751,6 +7723,7 @@ export default function CrmPage() {
             <Field label="Remarks" required={scopeForm.decision === "REWORK_REQUIRED"}>
               <Textarea rows={2} required={scopeForm.decision === "REWORK_REQUIRED"} value={scopeForm.clientConfirmNotes} onChange={(e) => setScopeForm({ ...scopeForm, clientConfirmNotes: e.target.value })} placeholder="Notes for the inspector / project manager" />
             </Field>
+            <FormDraft id={`verify-inspection-${scopeInsp.id}`} value={scopeForm} onChange={setScopeForm} />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" type="button" onClick={() => setScopeInsp(null)}>Cancel</Button>
               <Button type="submit" variant={scopeForm.decision === "REWORK_REQUIRED" ? "danger" : "primary"}>{scopeForm.decision === "REWORK_REQUIRED" ? "Mark Needs Rework" : "Verify, Send Report & Move to Estimation"}</Button>
@@ -7795,6 +7768,7 @@ export default function CrmPage() {
             <Field label="What did the client say?" required>
               <Textarea rows={3} required minLength={3} autoFocus value={noteRequest.text} onChange={(e) => setNoteRequest({ ...noteRequest, text: e.target.value })} placeholder="For example: Called the client, they agreed to go ahead" />
             </Field>
+            <FormDraft id={`note-${noteRequest.title}`} value={noteRequest.text} onChange={(text) => setNoteRequest({ ...noteRequest, text })} local />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" type="button" onClick={() => noteRequest.resolve(null)}>Cancel</Button>
               <Button type="submit" disabled={noteRequest.text.trim().length < 3}>{noteRequest.action}</Button>
@@ -7834,6 +7808,7 @@ export default function CrmPage() {
               placeholder={rejectModal?.entity === "po_verify" ? "For example: the amount on the PO is lower than our quotation" : "Specify required cost, scope, or pricing corrections..."}
             />
           </Field>
+          <FormDraft id={`send-back-${rejectModal?.entity}-${rejectModal?.id}`} value={rejectModal} onChange={setRejectModal} />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" type="button" onClick={() => setRejectModal(null)}>Cancel</Button>
             <Button type="submit" variant="danger">{rejectModal?.entity === "po_verify" ? "Send back" : "Return for Rework"}</Button>
@@ -7858,6 +7833,7 @@ export default function CrmPage() {
               {(data.clients || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
           </Field>
+          <FormDraft id={`link-client-${linkClientEnq?.id}`} value={linkClientId} onChange={setLinkClientId} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setLinkClientEnq(null)}>Cancel</Button>
             <Button type="submit">Link Client</Button>
@@ -7896,6 +7872,7 @@ export default function CrmPage() {
             )}
           </Field>
           <Field label="Remarks"><Textarea rows={2} value={poForm.poRemarks} onChange={(e) => setPoForm({ ...poForm, poRemarks: e.target.value })} placeholder="Optional notes on received PO" /></Field>
+          <FormDraft id={`client-po-${poModalQuote?.id}`} value={poForm} onChange={setPoForm} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoModalQuote(null)}>Cancel</Button>
             <Button type="submit">Save PO</Button>
@@ -7922,6 +7899,7 @@ export default function CrmPage() {
           <Field label="Revision / Follow-up Remarks" required>
             <Textarea required rows={3} minLength={3} value={poReviseRemarks} onChange={(e) => setPoReviseRemarks(e.target.value)} placeholder="Explain what changed or client feedback from follow-up..." />
           </Field>
+          <FormDraft id={`revise-po-${poReviseQuote?.id}`} value={poReviseRemarks} onChange={setPoReviseRemarks} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoReviseQuote(null)}>Cancel</Button>
             <Button type="submit">Confirm Revise → Estimation</Button>
@@ -7930,32 +7908,15 @@ export default function CrmPage() {
       </Modal>
 
       {/* LEAD → ENQUIRY (WITH OR WITHOUT ATTACHMENTS) */}
-      <Modal open={Boolean(leadTransferModal)} onClose={() => setLeadTransferModal(null)} title={`Send ${leadTransferModal?.lead?.leadNo || ""} to Enquiry`}>
-        {leadTransferModal && (
-          <div className="space-y-4 text-xs">
-            <p className="text-slate-700">
-              This lead has attachments. Choose whether to carry the attachments into the Enquiry&apos;s <strong>Lead Attachments</strong> panel.
-              (Lead History always keeps all original attachments.)
-            </p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="secondary" type="button" onClick={() => setLeadTransferModal(null)}>Cancel</Button>
-              <Button
-                variant="secondary"
-                type="button"
-                onClick={() => { const { lead, direct } = leadTransferModal; setLeadTransferModal(null); void moveLeadToEnquiry(lead, direct, false); }}
-              >
-                Without Attachments
-              </Button>
-              <Button
-                type="button"
-                onClick={() => { const { lead, direct } = leadTransferModal; setLeadTransferModal(null); void moveLeadToEnquiry(lead, direct, true); }}
-              >
-                With Attachments
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {leadTransferModal && (
+        <LeadToEnquiry
+          lead={leadTransferModal.lead}
+          onClose={() => setLeadTransferModal(null)}
+          onUpload={async (files) => (await uploadFilesToServer(files)).docs}
+          onPreview={(file) => openDocPreview(file.name, `Lead ${leadTransferModal.lead.leadNo}`, undefined, file.url)}
+          onMove={(withFiles, added) => moveLeadToEnquiry(leadTransferModal.lead, leadTransferModal.direct, withFiles, added)}
+        />
+      )}
 
       {/* FOLLOW-UP PORTFOLIO MODAL */}
       <Modal
@@ -8036,6 +7997,7 @@ export default function CrmPage() {
                   <Field label="Remarks" required>
                     <Textarea required rows={2} value={dailyLogForm.remarks} onChange={(e) => setDailyLogForm({ ...dailyLogForm, remarks: e.target.value })} placeholder="Client feedback, call summary, next step..." />
                   </Field>
+                  <FormDraft id={`follow-up-log-${act.id}`} value={dailyLogForm} onChange={setDailyLogForm} />
                   <div className="flex justify-end"><Button type="submit" size="sm">Save Daily Log</Button></div>
                 </form>
               )}
@@ -8084,6 +8046,7 @@ export default function CrmPage() {
               <Field label="Today's Follow-up Remarks" required>
                 <Textarea required rows={2} value={dailyLogForm.remarks} onChange={(e) => setDailyLogForm({ ...dailyLogForm, remarks: e.target.value })} placeholder="Call outcome, client response, next action..." />
               </Field>
+              <FormDraft id={`follow-up-log-${dailyLogActivity.id}`} value={dailyLogForm} onChange={setDailyLogForm} />
               <div className="flex justify-end gap-2">
                 {canEdit && (!dailyLogActivity.status || dailyLogActivity.status === "OPEN") && <Button type="submit" size="sm" variant="secondary" value="close" disabled={busy}>Save and close follow-up</Button>}
                 <Button type="submit" size="sm" disabled={busy}>Save Log</Button>
@@ -8187,6 +8150,8 @@ export default function CrmPage() {
               <div><div className="text-[10px] uppercase text-slate-500">Company</div><div className="font-semibold text-slate-900">{addReportInsp.enquiry?.companyName}</div></div>
               <div><div className="text-[10px] uppercase text-slate-500">Inspector</div><div className="font-semibold text-slate-900">{addReportInsp.inspectorName}</div></div>
             </div>
+
+            <EnquiryDetails enquiry={enquiryOf(addReportInsp)} openDoc={openDocPreview} />
 
             <div className="space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Visit Details</div>
@@ -8315,6 +8280,7 @@ export default function CrmPage() {
               </Field>
             </div>
 
+            <FormDraft id={`inspection-report-${addReportInsp.id}`} value={addReportForm} onChange={setAddReportForm} />
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="secondary" type="button" onClick={() => setAddReportInsp(null)}>Cancel</Button>
               <Button type="submit">Save Inspection Report</Button>
@@ -8636,6 +8602,7 @@ export default function CrmPage() {
                   </div>
                 </div>
               </div>
+              <FormDraft id={`quote-template-${editingTemplate.id || editingTemplate.formatType}`} value={editingTemplate} onChange={setEditingTemplate} />
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="secondary" onClick={() => setEditingTemplate(null)}>Cancel</Button>
                 <Button type="submit">Save Template</Button>
@@ -8659,6 +8626,7 @@ export default function CrmPage() {
           <Field label="Estimation Number" required>
             <Input required value={renumberEst?.estNo || ""} onChange={(e) => renumberEst && setRenumberEst({ ...renumberEst, estNo: e.target.value })} />
           </Field>
+          <FormDraft id={`renumber-${renumberEst?.id}`} value={renumberEst} onChange={setRenumberEst} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setRenumberEst(null)}>Cancel</Button>
             <Button type="submit">Save Number</Button>

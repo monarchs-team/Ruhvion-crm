@@ -1,3 +1,5 @@
+import { hasClientPo } from "@/lib/clientPo";
+import { refuseSecondPo } from "@/lib/jobPo";
 import { NextResponse } from "next/server";
 import { logged } from "@/lib/auditLog";
 import { z } from "zod";
@@ -100,6 +102,8 @@ async function postHandler(req: Request) {
       const draft = await draftEmail(ctx, body.type, body.id);
       if (!draft) return refuse("Document not found", 404);
       if (draft.problem) return refuse(draft.problem, 409);
+      const second = await refuseSentTwice(ctx, body.type, body.id);
+      if (second) return second;
       if (body.attachments.some((a) => !ownFileKey(ctx.companyId, a.url))) return refuse("One of the attachments can't be used. Add it again.", 400);
       if (!(await prisma.emailAccount.count({ where: { companyId: ctx.companyId } }))) return refuse("The company's email is not set up yet. Ask an Admin to do this in Settings, Email.", 409);
 
@@ -120,6 +124,8 @@ async function postHandler(req: Request) {
         if (isRefusal(doc)) return refuse(doc.error, doc.status);
         const draft = await draftEmail(ctx, message.kind, message.entityId);
         if (!draft || draft.problem) return refuse(draft?.problem ?? "The document no longer exists", 409);
+        const second = await refuseSentTwice(ctx, message.kind, message.entityId);
+        if (second) return second;
         await prisma.emailMessage.updateMany({ where: { id: message.id, status: { in: ["WAITING", "FAILED"] } }, data: { html: emailHtml(message.message, doc), attachments: attachmentsOf(message) } });
       }
       return finish(ctx, message.id);
@@ -157,6 +163,12 @@ async function postHandler(req: Request) {
 }
 
 export const POST = logged(postHandler);
+
+/** A quotation of a job that already follows the PO on another quotation is not sent any more. */
+async function refuseSentTwice(ctx: TenantContext, kind: string, id: string) {
+  const quote = kind === "quotation" ? await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } }) : null;
+  return quote && !hasClientPo(quote) ? refuseSecondPo(quote) : null;
+}
 
 /** Sends the message now and moves the quotation on when it was one. */
 async function finish(ctx: TenantContext, messageId: string) {

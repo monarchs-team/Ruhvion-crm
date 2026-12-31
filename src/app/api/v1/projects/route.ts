@@ -5,7 +5,7 @@ import { prepareAssignments, sendAssignments } from "@/lib/assignmentEmail";
 import { prisma } from "@/lib/prisma";
 import { canAccessBranchRecord, getBranchFilter, logAudit, nextDocNumber, requireTenant, resolveBranchIdForWrite } from "@/lib/auth";
 import { handleApiError, num, round2 } from "@/lib/api";
-import { canViewCosts, canPerform, canViewPrices, canViewSalaries } from "@/lib/permissions";
+import { canApproveQuotation, canViewCosts, canPerform, canViewPrices, canViewSalaries } from "@/lib/permissions";
 import { getOwnProjectScope } from "@/lib/projectScope";
 import { drawingsInBranch, refuseOtherBranch } from "@/lib/branchScope";
 import { deleteWithCopy } from "@/lib/recycleBin";
@@ -16,6 +16,7 @@ import { startProblem } from "@/lib/siteWork";
 import { shortHash } from "@/lib/portfolio/chain";
 import { withPortfolio } from "@/lib/portfolio/record";
 import { isPoReceived, PO_RECEIVED_WHERE } from "@/lib/clientPo";
+import { hasOtherReceivedPo, oneCardPerJob, otherHasWork } from "@/lib/jobPo";
 
 const ENGINEER_KEYS = ["projectEngineerId", "siteEngineerId", "technicalEngineerId"] as const;
 
@@ -75,7 +76,7 @@ export async function GET(req: Request) {
           ],
         },
         select: {
-          id: true, quoteNo: true, companyName: true, projectName: true, subject: true, enquiryId: true, clientPoNumber: true, clientPoDate: true, clientPoUrl: true, confirmedAt: true, scopeIncludes: true, scopeExcludes: true, paymentTerms: true, termsConditions: true,
+          id: true, quoteNo: true, companyName: true, projectName: true, subject: true, grandTotal: true, enquiryId: true, estimationId: true, clientPoNumber: true, clientPoDate: true, clientPoUrl: true, confirmedAt: true, scopeIncludes: true, scopeExcludes: true, paymentTerms: true, termsConditions: true,
           enquiry: { select: { location: true, address: true, scopeOfWorks: true, projectTitle: true } },
           workOrders: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "asc" }, take: 1, include: { siteVisits: { where: { status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" } } } },
         },
@@ -116,9 +117,13 @@ export async function GET(req: Request) {
       },
       select: { enquiryId: true, quotationId: true, genesisHash: true },
     });
-    const handover = handoverQuotes.map(({ workOrders: orders, enquiryId, ...q }) => {
+    const handover = (await oneCardPerJob(companyId, handoverQuotes)).map(({ quote: { workOrders: orders, enquiryId, estimationId: _estimation, grandTotal: _total, ...q }, choices }) => {
       const portfolio = portfolios.find((p) => (enquiryId ? p.enquiryId === enquiryId : p.quotationId === q.id));
-      return { ...q, workOrder: orders[0] ?? null, portfolioHash: portfolio ? shortHash(portfolio.genesisHash) : null };
+      return {
+        ...q,
+        choices: choices.map((c) => ({ id: c.id, quoteNo: c.quoteNo, subject: c.subject, clientPoNumber: c.clientPoNumber, grandTotal: num(c.grandTotal) })),
+        workOrder: orders[0] ?? null, portfolioHash: portfolio ? shortHash(portfolio.genesisHash) : null,
+      };
     });
 
     const priced = <T,>(value: T): T => (showPrices ? value : hidePrices(value));
@@ -126,6 +131,7 @@ export async function GET(req: Request) {
       showPrices,
       projects: showPrices && !showCosts ? hideCosts(enrichedProjects) : priced(enrichedProjects),
       handover: priced(handover),
+      canChoosePo: canApproveQuotation(ctx.role, ctx.isSystemAdmin),
       canCreateFromPo: canPerform(ctx.role, "projects", "approve"),
       workOrders: priced(workOrders),
       siteVisits,
@@ -205,6 +211,8 @@ async function postHandler(req: Request) {
       if (!quote) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, quote.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
       if (!isPoReceived(quote)) return NextResponse.json({ error: quote.poStatus === "TO_VERIFY" ? "The Manager still has to verify the client's purchase order" : "Record the client's purchase order before creating a work order" }, { status: 409 });
+      if (await otherHasWork(quote)) return NextResponse.json({ error: "Work already started on another quotation of this job. One job has one PO." }, { status: 409 });
+      if (await hasOtherReceivedPo(quote)) return NextResponse.json({ error: "This job has more than one received PO. Choose the real one first." }, { status: 409 });
 
       const iwoNo = await nextDocNumber(ctx.companyId, "WORK_ORDER", "IWO-");
       const wo = await prisma.$transaction(async (tx) => {

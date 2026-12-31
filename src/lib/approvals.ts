@@ -76,6 +76,7 @@ export async function listApprovals(ctx: TenantContext): Promise<ApprovalItem[]>
             ...branch.where,
             approvalStatus: { in: ["DRAFT", "PENDING"] },
             clientStage: "OPEN",
+            poStatus: { not: "NOT_SELECTED" },
             // While its estimation is being revised, a quotation still shows the old price.
             OR: [{ estimationId: null }, { estimation: { status: "APPROVED" } }],
           },

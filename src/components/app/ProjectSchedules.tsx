@@ -10,6 +10,7 @@ import {
   type Activity, type ScheduleStatus, type SetupStep,
 } from "@/lib/schedule";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, TableRecordsSkeleton, Textarea } from "@/components/ui/primitives";
+import { FormDraft } from "@/components/app/FormDraft";
 
 type Api = (url: string, init?: RequestInit) => Promise<any>;
 
@@ -299,6 +300,7 @@ function ReadinessForm({ project, send }: { project: ScheduledProject; send: Sen
         ))}
       </div>
       <ErrorNote text={error} />
+      <FormDraft id={`readiness-${project.id}`} value={ticks} onChange={setTicks} />
       <div className="flex justify-end"><Button type="submit" disabled={busy || !Object.values(ticks).every(Boolean)}>{busy ? "Saving..." : "Confirm readiness"}</Button></div>
     </form>
   );
@@ -456,10 +458,16 @@ function ScheduleForm({ project, schedule, base, newDates, showMilestones, send,
       </Field>
 
       <ErrorNote text={error} />
+      <FormDraft
+        id={`schedule-${project.id}-${schedule?.id ?? `S${version}`}`}
+        value={{ activities, reason, file }}
+        onChange={(v) => { setActivities(v.activities); setReason(v.reason); setFile(v.file); }}
+        saveButton={false}
+      />
       <div className="flex flex-wrap justify-end gap-2">
         {schedule && <Button type="button" variant="ghost" className="mr-auto text-rose-700" disabled={busy} onClick={() => run(() => send({ action: "withdraw", scheduleId: schedule.id }, `S${version} was withdrawn.`))}>Withdraw S{version}</Button>}
         {onCancel && <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>}
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
+        <Button type="button" variant="secondary" data-draft-send disabled={busy} onClick={() => save(false)}>Save draft</Button>
         <Button type="submit" disabled={busy}>{busy ? "Saving..." : project.can.prepare ? "Send to Manager" : "Send to Branch Admin"}</Button>
       </div>
     </form>
@@ -495,8 +503,9 @@ function DecisionForm({ project, schedule, needsReason, send }: { project: Sched
         <Textarea rows={2} value={comments} onChange={(e) => setComments(e.target.value)} />
       </Field>
       <ErrorNote text={error} />
+      <FormDraft id={`schedule-decision-${schedule.id}-${status}`} value={comments} onChange={setComments} />
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => decide("SEND_BACK")}>Send back</Button>
+        <Button type="button" data-draft-send variant="secondary" disabled={busy} onClick={() => decide("SEND_BACK")}>Send back</Button>
         <Button type="submit" disabled={busy}>{busy ? "Saving..." : `${verb} S${version}`}</Button>
       </div>
     </form>

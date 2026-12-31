@@ -15,6 +15,7 @@ import { hidePrices } from "@/lib/redact";
 import { handleApiError, num, round2 } from "@/lib/api";
 import { withPortfolio } from "@/lib/portfolio/record";
 import { hasClientPo, isPoReceived, poDetailsChanged } from "@/lib/clientPo";
+import { withLeadFiles } from "@/lib/leadFiles";
 import { isBelowFloor } from "@/lib/approvals";
 import {
   cancelFollowUps, closeFollowUp, findFollowUpRecord, findMember, FOLLOW_UP_STAGES, FollowUpStage, followUpTitle, isFollowUpStage,
@@ -24,13 +25,15 @@ import { markQuotationSent } from "@/lib/quotationSent";
 import { missingForInspection } from "@/lib/enquiryReady";
 import { canVisitSites, crmJobsOf, isVisitingJob } from "@/lib/nameLists";
 import { computeEnquiryMissingFields, maybeAutoSyncLeads, syncLeadsFromImap, testImapConnection } from "@/lib/imapLeads";
+import { borStep } from "@/lib/borState";
+import { deselectOthers, otherHasWork, refuseSecondPo, reselectOthers } from "@/lib/jobPo";
 
 /** Records that carry amounts. People who cannot see prices cannot change them either. */
 const PRICED_ENTITIES = new Set([
   "bor", "boq", "boq_status",
   "estimation", "estimation_revise", "estimation_renumber", "estimation_submit",
   "quotation", "quotation_revise", "quotation_send", "quotation_status", "quote_template",
-  "po_receive", "po_verify", "po_revise", "client_old_balance_adjust",
+  "po_receive", "po_verify", "po_choose", "po_revise", "client_old_balance_adjust",
 ]);
 
 function refusePricedEntity(ctx: TenantContext, entity: string) {
@@ -137,7 +140,7 @@ async function carryOffersToEstimation(companyId: string, borId: string, estimat
   if (added.length === 0) return;
   await saveRankedVendorQuotes(companyId, estimationId, [
     ...quotes,
-    ...added.map((o) => ({ ...o, notes: o.notes ? JSON.stringify({ remarks: o.notes }) : null })),
+    ...added.map((o) => ({ ...o, notes: o.notes || o.validUntil ? JSON.stringify({ remarks: o.notes || "", validUntil: o.validUntil?.toISOString().slice(0, 10) || "" }) : null })),
   ]);
 }
 
@@ -915,6 +918,9 @@ async function postHandler(req: Request) {
       const lead = await prisma.lead.findFirst({ where: { id: leadId, companyId: ctx.companyId } });
       if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
       if (lead.enquiryId) return NextResponse.json({ error: "Lead already moved to an enquiry" }, { status: 409 });
+      const includeAttachments = body.includeAttachments !== false;
+      const addedFiles = z.array(z.object({ name: z.string().min(1).max(300), url: z.string().max(1000).startsWith("/api/v1/files?key="), mimeType: z.string().max(200).optional(), size: z.number().optional(), kind: z.string().max(40).optional() })).max(40).parse(includeAttachments ? body.addedFiles ?? [] : []);
+      const files = withLeadFiles(lead, addedFiles);
       // A lead that nobody follows up yet may go straight to an enquiry. Once a follow-up exists, it has to be closed first.
       const isDirect = body.direct === true && !(await prisma.activity.count({ where: { companyId: ctx.companyId, stage: "LEAD", leadId: lead.id, status: { not: "CANCELLED" } } }));
       const waiting = isDirect ? null : await refuseUntilFollowedUp(ctx.companyId, "LEAD", lead.id, "turn it into an enquiry");
@@ -938,7 +944,6 @@ async function postHandler(req: Request) {
         location: lead.location,
       });
 
-      const includeAttachments = body.includeAttachments !== false;
       const inquiryNo = await nextDocNumber(ctx.companyId, "ENQUIRY", "INQ-");
       const enq = await prisma.enquiry.create({
         data: {
@@ -954,8 +959,8 @@ async function postHandler(req: Request) {
           location: lead.location || matchedClient?.location || null,
           address: matchedClient?.address || null,
           scopeOfWorks: lead.scopeOfWorks?.trim() || lead.subject?.trim() || "TBD — clarify scope with client",
-          attachmentNames: includeAttachments ? (lead.attachmentNames || null) : null,
-          leadAttachments: includeAttachments ? (lead.attachmentDocs || null) : null,
+          attachmentNames: includeAttachments ? files.attachmentNames : null,
+          leadAttachments: includeAttachments ? files.attachmentDocs : null,
           leadSource: lead.source === "EMAIL" ? "Email" : lead.source === "MANUAL" ? "Manual" : lead.source,
           missingFields,
           status: missingFields ? "CLARIFICATION_REQUIRED" : "RECEIVED",
@@ -963,9 +968,9 @@ async function postHandler(req: Request) {
         },
       });
 
-      if (includeAttachments && lead.attachmentDocs) {
+      if (includeAttachments && files.attachmentDocs) {
         try {
-          const docs = JSON.parse(lead.attachmentDocs) as Array<{ name?: string; url?: string }>;
+          const docs = JSON.parse(files.attachmentDocs) as Array<{ name?: string; url?: string }>;
           if (Array.isArray(docs) && docs.length > 0) {
             await prisma.drawing.createMany({
               data: docs
@@ -989,6 +994,7 @@ async function postHandler(req: Request) {
         data: {
           status: "CONFIRMED",
           enquiryId: enq.id,
+          ...files,
           missingFields,
           reviewedBy: ctx.userName,
           reviewedAt: new Date(),
@@ -1408,7 +1414,7 @@ async function postHandler(req: Request) {
           projectTitle: data.projectTitle?.trim() || null,
           totalAmount,
           revision: 1,
-          status: "DRAFT",
+          status: data.lines.length ? "READY" : "DRAFT",
           notes: data.notes?.trim() || null,
           lines: {
             create: data.lines.map((l) => ({
@@ -1891,7 +1897,7 @@ async function patchHandler(req: Request) {
   if (!id) return NextResponse.json({ error: "id is required" }, { status: 400 });
 
   const verifiesInspection = (entity === "inspection" || entity === "inspection_update") && ["VERIFIED", "REPORT_VERIFIED"].includes(String(body.status));
-  const needsApprove = entity === "estimation_approve" || entity === "estimation_reject" || verifiesInspection || entity === "inspection_confirm_scope" || entity === "po_verify" || (entity === "quotation_status" && Boolean(body.approvalStatus));
+  const needsApprove = entity === "estimation_approve" || entity === "estimation_reject" || verifiesInspection || entity === "inspection_confirm_scope" || entity === "po_verify" || entity === "po_choose" || (entity === "quotation_status" && Boolean(body.approvalStatus));
   const auth = await requireTenant(req, undefined, { module: "crm", action: needsApprove ? "approve" : "edit" });
   if ("error" in auth) return auth.error;
   const { ctx } = auth;
@@ -1899,7 +1905,7 @@ async function patchHandler(req: Request) {
   if (ctx.role === Role.SITE_INSPECTOR && !["inspection", "inspection_update", "activity", "activity_toggle"].includes(entity)) {
     return NextResponse.json({ error: "Site Inspector can only update inspections and follow-up activities" }, { status: 403 });
   }
-  const refused = (needsApprove ? null : refuseOtherPanel(ctx, entity)) || refusePricedEntity(ctx, entity) || (needsApprove ? refuseWithoutReason(ctx, body) : null);
+  const refused = (needsApprove ? null : refuseOtherPanel(ctx, entity)) || refusePricedEntity(ctx, entity) || (needsApprove && entity !== "po_choose" ? refuseWithoutReason(ctx, body) : null);
   if (refused) return refused;
   // Someone who cannot see a balance gets a blank one back, which must not overwrite the real figure.
   const canSetBalances = canViewPrices(ctx.role, ctx.isSystemAdmin, ctx.extraAccess);
@@ -2606,13 +2612,17 @@ async function patchHandler(req: Request) {
     }
 
     if (entity === "bor") {
-      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId } });
+      const existing = await prisma.bor.findFirst({ where: { id, companyId: ctx.companyId }, include: { lines: true } });
       if (!existing) return NextResponse.json({ error: "BOR not found" }, { status: 404 });
       if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
 
       if (body.action === "FINALIZE") {
         const notReady = await refuseBorStart(ctx.companyId, existing.enquiryId);
         if (notReady) return notReady;
+        const step = borStep(existing);
+        if (step !== "VERIFY") {
+          return NextResponse.json({ error: step === "REVISE" ? "This BOR is already verified" : "Fill in the BOR details and save them first" }, { status: 409 });
+        }
         const updated = await prisma.bor.update({
           where: { id: existing.id },
           data: { status: "FINALIZED", finalizedBy: ctx.userName, finalizedAt: new Date() },
@@ -2701,6 +2711,7 @@ async function patchHandler(req: Request) {
       }
 
       if (body.action === "REVISE") {
+        if (existing.status !== "FINALIZED") return NextResponse.json({ error: "Only a verified BOR can be revised" }, { status: 409 });
         const updated = await prisma.bor.update({
           where: { id: existing.id },
           data: { status: "REVISED", revision: existing.revision + 1 },
@@ -2727,6 +2738,7 @@ async function patchHandler(req: Request) {
           projectTitle: body.projectTitle !== undefined ? String(body.projectTitle || "") || null : existing.projectTitle,
           notes: body.notes !== undefined ? String(body.notes || "") || null : existing.notes,
           totalAmount,
+          ...(incomingLines?.length ? { status: "READY" } : {}),
           ...(incomingLines
             ? {
                 lines: {
@@ -2797,7 +2809,7 @@ async function patchHandler(req: Request) {
           // Replace any unconfirmed draft quotations for this estimation so Verify always matches current selections
           if (updated.quotations.length > 0) {
             await prisma.quotation.deleteMany({
-              where: { companyId: ctx.companyId, estimationId: existing.id, clientStage: { not: "CONFIRMED" }, poStatus: { not: "TO_VERIFY" } },
+              where: { companyId: ctx.companyId, estimationId: existing.id, clientStage: { not: "CONFIRMED" }, poStatus: { notIn: ["TO_VERIFY", "NOT_SELECTED"] } },
             });
           }
 
@@ -3430,6 +3442,8 @@ async function patchHandler(req: Request) {
       if (existing.approvalStatus !== "APPROVED") {
         return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
       }
+      const second = hasClientPo(existing) ? null : await refuseSecondPo(existing);
+      if (second) return second;
       await markQuotationSent(ctx, existing);
       await logAudit(ctx.companyId, ctx.userId, "SEND", "Quotation", existing.id, `Marked quotation ${existing.quoteNo} as sent to the client`);
       return NextResponse.json({ ok: true });
@@ -3445,6 +3459,10 @@ async function patchHandler(req: Request) {
       }
       if (body.clientStage === "SENT" && (body.approvalStatus || existing.approvalStatus) !== "APPROVED") {
         return NextResponse.json({ error: "Quotation must be approved by Manager or GM before sending to client" }, { status: 409 });
+      }
+      if (body.clientStage === "SENT" && !hasClientPo(existing)) {
+        const second = await refuseSecondPo(existing);
+        if (second) return second;
       }
       const data: Record<string, unknown> = {};
       if (body.approvalStatus) {
@@ -3494,6 +3512,8 @@ async function patchHandler(req: Request) {
       if (!recorded && (existing.approvalStatus !== "APPROVED" || existing.clientStage !== "SENT")) {
         return NextResponse.json({ error: "Approve this quotation and send it to the client before recording their purchase order" }, { status: 409 });
       }
+      const second = received ? null : await refuseSecondPo(existing);
+      if (second) return second;
       const waiting = recorded ? null : await refuseUntilFollowedUp(ctx.companyId, "QUOTATION", existing.id, "record the client's purchase order");
       if (waiting) return waiting;
 
@@ -3517,6 +3537,7 @@ async function patchHandler(req: Request) {
           confirmedAt: poStatus === "TO_VERIFY" ? null : staysVerified ? existing.confirmedAt : new Date(),
         },
       });
+      if (poStatus === "RECEIVED" && !received) await deselectOthers(existing);
       if (poStatus === "RECEIVED" && !staysVerified) {
         await recordApproval(ctx, { branchId: existing.branchId, entityType: "CLIENT_PO", entityId: existing.id, revision: existing.revision }, "PO_VERIFICATION", body);
       }
@@ -3555,6 +3576,9 @@ async function patchHandler(req: Request) {
         return NextResponse.json({ error: "This purchase order was changed meanwhile. Look at it again before you decide." }, { status: 409 });
       }
 
+      const second = verified ? await refuseSecondPo(existing) : null;
+      if (second) return second;
+
       const decided = await prisma.quotation.updateMany({
         where: { id: existing.id, poStatus: "TO_VERIFY", updatedAt: existing.updatedAt },
         data: verified
@@ -3562,6 +3586,7 @@ async function patchHandler(req: Request) {
           : { poStatus: "AWAITING_PO", poRemarks: `Sent back by ${ctx.userName}: ${note}` },
       });
       if (!decided.count) return NextResponse.json({ error: "This purchase order is not waiting to be verified" }, { status: 409 });
+      if (verified) await deselectOthers(existing);
 
       await recordApproval(ctx, { branchId: existing.branchId, entityType: "CLIENT_PO", entityId: existing.id, revision: existing.revision }, "PO_VERIFICATION", body, verified ? "APPROVED" : "REJECTED");
       await prisma.workflowTransitionLog.create({
@@ -3578,6 +3603,22 @@ async function patchHandler(req: Request) {
         },
       });
       await logAudit(ctx.companyId, ctx.userId, verified ? "APPROVE" : "REJECT", "Quotation", existing.id, `${verified ? "Verified" : "Sent back"} client PO ${existing.clientPoNumber} for ${existing.quoteNo}${note ? `: ${note}` : ""}`);
+      return NextResponse.json({ ok: true });
+    }
+
+    // Older jobs can hold more than one received PO. The person says which one is real, and the others are set aside.
+    if (entity === "po_choose") {
+      const existing = await prisma.quotation.findFirst({ where: { id, companyId: ctx.companyId } });
+      if (!existing) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
+      if (!canAccessBranchRecord(ctx, existing.branchId)) return NextResponse.json({ error: "Branch access denied" }, { status: 403 });
+      if (!canApproveQuotation(ctx.role, ctx.isSystemAdmin)) return NextResponse.json({ error: `Role ${ctx.role} cannot choose the client's purchase order` }, { status: 403 });
+      if (!isPoReceived(existing)) return NextResponse.json({ error: `${existing.quoteNo} has no verified PO` }, { status: 409 });
+      if (await otherHasWork(existing)) return NextResponse.json({ error: "Work already started on another quotation of this job" }, { status: 409 });
+      const clientPoNumber = existing.clientPoNumber || String(body.clientPoNumber || "").trim();
+      if (!clientPoNumber) return NextResponse.json({ error: "Enter the client's PO number" }, { status: 400 });
+      await prisma.quotation.update({ where: { id: existing.id }, data: { clientPoNumber, poStatus: "RECEIVED" } });
+      await deselectOthers(existing);
+      await logAudit(ctx.companyId, ctx.userId, "UPDATE", "Quotation", existing.id, `Chose ${existing.quoteNo} as the job's client PO (${clientPoNumber}). The other quotations are marked as not selected.`);
       return NextResponse.json({ ok: true });
     }
 
@@ -3599,6 +3640,7 @@ async function patchHandler(req: Request) {
           approvalStatus: "DRAFT",
         },
       });
+      await reselectOthers(existing);
       const followUpRecord = await findFollowUpRecord(ctx.companyId, "QUOTATION", existing.id);
       if (followUpRecord) await cancelFollowUps(followUpRecord);
 

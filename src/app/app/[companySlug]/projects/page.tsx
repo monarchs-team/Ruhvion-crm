@@ -14,6 +14,7 @@ import { canViewSiteWork } from "@/lib/permissions";
 import { CATEGORY_LABELS, COST_CATEGORIES } from "@/lib/projectMoney";
 import { AlertBanner, Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, PageRecordsSkeleton, Select, Tabs, Textarea } from "@/components/ui/primitives";
 import { formatDate, formatMoney } from "@/lib/utils";
+import { FormDraft } from "@/components/app/FormDraft";
 
 const TABS = ["handover", "site_visits", "projects", "schedule", "site", "work_orders", "drawings", "variance"] as const;
 type TabId = (typeof TABS)[number];
@@ -157,6 +158,7 @@ export default function ProjectsPage() {
           canCreate={canCreate && role !== "PROJECT_ENGINEER"}
           canEdit={canEdit}
           canCreateProject={data.canCreateFromPo}
+          canChoosePo={data.canChoosePo}
           base={`/app/${companySlug}`}
           focusId={focusPo}
           apiFetch={apiFetch}
@@ -410,6 +412,7 @@ export default function ProjectsPage() {
           </div>}
           <Field label="Site Location"><Input value={form.siteLocation || ""} onChange={(e) => setForm({ ...form, siteLocation: e.target.value })} /></Field>
           {editingId && <EngineerFields form={form} employees={data.employees} onChange={(key, value) => setForm({ ...form, [key]: value })} />}
+          <FormDraft id={`projects-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Create"}</Button></div>
         </form>
       </Modal>
@@ -424,6 +427,7 @@ export default function ProjectsPage() {
             <Field label="Assigned To"><Input value={form.assignedTo || ""} onChange={(e) => setForm({ ...form, assignedTo: e.target.value })} /></Field>
           </div>
           <Field label="Scope of Works"><Textarea rows={2} value={form.scopeOfWorks || ""} onChange={(e) => setForm({ ...form, scopeOfWorks: e.target.value })} /></Field>
+          <FormDraft id={`projects-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">{editingId ? "Save Changes" : "Issue Work Order"}</Button></div>
         </form>
       </Modal>
@@ -438,6 +442,7 @@ export default function ProjectsPage() {
             <Field label="Version"><Input value={form.version || "v1"} onChange={(e) => setForm({ ...form, version: e.target.value })} /></Field>
           </div>
           <Field label="Drawing URL" required><Input required value={form.url || ""} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://..." /></Field>
+          <FormDraft id={`projects-${modal}-${editingId || "new"}`} value={form} onChange={setForm} />
           <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={() => setModal(null)}>Cancel</Button><Button type="submit">Save</Button></div>
         </form>
       </Modal>

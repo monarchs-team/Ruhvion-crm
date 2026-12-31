@@ -33,6 +33,7 @@ import { useInbox } from "@/lib/useInbox";
 import { AlertRow } from "@/components/app/AlertRow";
 import { Button, Field, Input, Modal } from "@/components/ui/primitives";
 import { RoleProvider } from "@/components/app/PermissionsContext";
+import { DraftKeptNote } from "@/components/app/FormDraft";
 import { PortfolioExplorer } from "@/components/app/PortfolioExplorer";
 import { canApproveAnything, canOpenPage, canPerform, canViewDirectory, type AppAction, type AppModule, type UserExtraAccess } from "@/lib/permissions";
 
@@ -173,7 +174,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
   }
 
   return (
-    <RoleProvider role={user.role} extraAccess={user.extraAccess || {}}>
+    <RoleProvider userId={user.id} role={user.role} extraAccess={user.extraAccess || {}}>
       <div className="min-h-screen bg-[#f0eee9] text-slate-900 transition-colors duration-200 dark:bg-[#171615] dark:text-stone-100 print:!bg-white">
         {/* Sunrow Top Navbar (Two-row spatial layout) */}
         <header className="no-print sticky top-0 z-30 border-b border-stone-200/70 bg-[#f0eee9]/85 backdrop-blur-xl dark:border-zinc-800/80 dark:bg-[#171615]/85">
@@ -352,11 +353,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
               <nav
                 ref={navRef}
                 aria-label="Primary navigation"
-                className={cn(
-                  "flex items-center gap-1 overflow-x-auto rounded-full border border-stone-200/80 bg-white/75 p-1 shadow-xs backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/80",
-                  // A full menu fills the row; a short one is only as wide as its pages.
-                  nav.length > 6 ? "w-full" : "w-fit max-w-full",
-                )}
+                className="mx-auto flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full border border-stone-200/80 bg-white/75 p-1 shadow-xs backdrop-blur-md [scrollbar-width:none] dark:border-zinc-800 dark:bg-zinc-900/80"
               >
                 {nav.map((item) => {
                   const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -367,7 +364,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-150",
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-all duration-150",
                         active
                           ? "bg-[#181b1a] text-white shadow-sm dark:bg-white dark:text-zinc-950"
                           : "text-stone-600 hover:bg-stone-200/60 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-stone-100",
@@ -553,6 +550,7 @@ export function WorkspaceShell({ company, user, companies, children }: ShellProp
           </form>
         </Modal>
       </div>
+      <DraftKeptNote />
     </RoleProvider>
   );
 }
