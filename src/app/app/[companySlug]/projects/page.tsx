@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Eye, FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarPlus, Eye, FileText, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useHashView } from "@/lib/useHashView";
+import { useJobCodes } from "@/lib/useJobCodes";
 import { useTenantApi } from "@/lib/useTenantApi";
 import { usePermissions } from "@/components/app/PermissionsContext";
-import { EngineerFields, PoHandover } from "@/components/app/PoHandover";
+import { EngineerFields, nextStep, PoHandover } from "@/components/app/PoHandover";
 import { JobCode } from "@/components/app/JobCode";
 import { HandoverDocuments } from "@/components/app/HandoverDocuments";
 import { ReasonDialog } from "@/components/app/ReasonDialog";
@@ -43,6 +45,8 @@ export default function ProjectsPage() {
   const [siteOf, setSiteOf] = useState<string | null>(null);
   const [newDates, setNewDates] = useState<{ code: string; finishDate: string } | null>(null);
   const [documentsOf, setDocumentsOf] = useState<string | null>(null);
+  const [startVisit, setStartVisit] = useState<string | null>(null);
+  const jobs = useJobCodes(companySlug);
 
   const canCreate = can("projects", "create");
   const canEdit = can("projects", "edit");
@@ -124,6 +128,30 @@ export default function ProjectsPage() {
     }
   }
 
+  /** The whole job of a work order: its number opens it in #portfolio. */
+  function portfolioOf(w: any) {
+    const code = jobs.codes[w.id] ?? jobs.codes[w.projectId];
+    if (!jobs.canOpen) return null;
+    if (!code) return <span className="px-2 text-[11px] text-slate-500">No portfolio: made without an enquiry or PO</span>;
+    return (
+      <Link href={`/app/${companySlug}/dashboard#portfolio/${code}`} className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100">
+        <FolderOpen className="h-3 w-3" /> Portfolio
+      </Link>
+    );
+  }
+
+  /** The site visit of a work order: assign it, go to it, or say why there is none. */
+  function visitOf(w: any) {
+    const note = (text: string) => <span className="px-2 text-[11px] text-slate-500">{text}</span>;
+    if (w.status === "CANCELLED") return null;
+    if (w.projectId) return w.visitNo ? note(`${w.visitNo} done`) : note("Project already started, so no first visit");
+    const job = data.handover.find((h: any) => h.workOrder?.id === w.id);
+    if (!job) return note("No client PO is linked, so no visit can be assigned");
+    const go = () => { setStartVisit(w.id); setFocusPo(job.id); setTab("handover"); };
+    if (nextStep(job) !== "schedule_visit") return <Button size="sm" variant="secondary" onClick={go}>Site visit {w.visitNo}</Button>;
+    return data.canCreateFromPo ? <Button size="sm" onClick={go}><CalendarPlus className="h-3 w-3" /> Assign site visit</Button> : note("The Branch Admin assigns the site visit");
+  }
+
   if (!data || !tab) return <PageRecordsSkeleton kpiCount={4} tabsCount={4} rows={7} columns={6} />;
 
   return (
@@ -144,7 +172,7 @@ export default function ProjectsPage() {
 
       <Tabs
         active={tab}
-        onChange={(id) => setTab(id as TabId)}
+        onChange={(id) => { setStartVisit(null); setTab(id as TabId); }}
         tabs={[
           { id: "handover", label: "Client POs", count: data.handover.length + data.waiting.length },
           { id: "work_orders", label: "Work Orders (IWO)", count: data.workOrders.length },
@@ -170,6 +198,7 @@ export default function ProjectsPage() {
           canChoosePo={data.canChoosePo}
           base={`/app/${companySlug}`}
           focusId={focusPo}
+          startVisit={startVisit}
           apiFetch={apiFetch}
           reload={load}
           onDone={(text) => { setFeedback({ type: "success", text }); setTab("schedule"); }}
@@ -291,6 +320,8 @@ export default function ProjectsPage() {
                     </td>
                     <td className="py-2.5 whitespace-nowrap">
                       <div className="flex items-center gap-1">
+                        {visitOf(w)}
+                        {portfolioOf(w)}
                         <Button size="sm" variant="secondary" onClick={() => setDocumentsOf(w.id)}><FileText className="h-3 w-3" /> Documents</Button>
                         {canManage && !w.projectId && w.status !== "CANCELLED" && <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => setAsking({ title: `Cancel ${w.iwoNo}`, confirmLabel: "Cancel the work order", payload: { entity: "work_order_status", id: w.id, status: "CANCELLED" }, done: `${w.iwoNo} is cancelled` })}>Cancel</Button>}
                         {canManage && <Button size="sm" variant="ghost" aria-label="Edit work order" onClick={() => { setEditingId(w.id); setForm(w); setModal("work_order"); }}><Pencil className="h-3.5 w-3.5" /></Button>}

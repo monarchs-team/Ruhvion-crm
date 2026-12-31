@@ -20,7 +20,7 @@ type Step = "submit_po" | "work_order" | "schedule_visit" | "record_visit" | "ve
 const STEPS = ["Client PO", "Work order", "Site visit", "Job order"];
 
 /** The next thing to do for a received PO, worked out from what exists already. */
-function nextStep(item: any): Step {
+export function nextStep(item: any): Step {
   if (!item.workOrder) return item.clientPoNumber ? "work_order" : "submit_po";
   const visit = item.workOrder.siteVisits[0];
   if (!visit) return "schedule_visit";
@@ -120,6 +120,7 @@ export function PoHandover({
   canChoosePo,
   base,
   focusId,
+  startVisit,
   apiFetch,
   reload,
   onDocuments,
@@ -138,17 +139,21 @@ export function PoHandover({
   canChoosePo: boolean;
   base: string;
   focusId: string | null;
+  /** "Assign site visit" on a work order leads here, straight into its form. */
+  startVisit: string | null;
   apiFetch: Api;
   reload: () => Promise<any>;
   onDone: (message: string) => void;
 }) {
   // "Start work order" in CRM & Sales leads here with the PO in the address, straight into its form.
   const [asked] = useState<any>(() => {
+    const visitFor = canCreateProject && startVisit && items.find((i) => i.workOrder?.id === startVisit && nextStep(i) === "schedule_visit");
+    if (visitFor) return visitFor;
     const po = canCreate && new URLSearchParams(window.location.search).get("po");
     return items.find((i) => i.id === po && i.clientPoNumber && !i.workOrder && !i.choices?.length) ?? null;
   });
-  const [active, setActive] = useState<{ step: Step; item: any } | null>(() => asked && { step: "work_order", item: asked });
-  const [form, setForm] = useState<Record<string, any>>(() => (asked ? initialForm("work_order", asked, employees) : {}));
+  const [active, setActive] = useState<{ step: Step; item: any } | null>(() => asked && { step: nextStep(asked), item: asked });
+  const [form, setForm] = useState<Record<string, any>>(() => (asked ? initialForm(nextStep(asked), asked, employees) : {}));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");

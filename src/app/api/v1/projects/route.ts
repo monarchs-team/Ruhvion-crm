@@ -90,8 +90,8 @@ export async function GET(req: Request) {
       prisma.employee.findMany({ where: { companyId, isActive: true }, select: { id: true, fullName: true, designation: true }, orderBy: { fullName: "asc" } }),
       // Sent to the client, but the PO is not in or not verified yet. Engineers come in after the work order.
       own ? [] : prisma.quotation.findMany({
-        where: { companyId, ...(Object.keys(bf.where).length ? { AND: [{ OR: [{ branchId: null }, bf.where] }] } : {}), clientStage: "SENT", poStatus: { in: ["AWAITING_PO", "TO_VERIFY"] } },
-        select: { id: true, quoteNo: true, companyName: true, projectName: true, subject: true, enquiryId: true, estimationId: true, poStatus: true, sentAt: true, sentOffline: true, sentNote: true, clientPoNumber: true },
+        where: { companyId, ...(Object.keys(bf.where).length ? { AND: [{ OR: [{ branchId: null }, bf.where] }] } : {}), clientStage: "SENT", poStatus: { in: ["NONE", "AWAITING_PO", "TO_VERIFY"] }, projects: { none: {} } },
+        select: { id: true, quoteNo: true, companyName: true, projectName: true, subject: true, enquiryId: true, estimationId: true, approvalStatus: true, poStatus: true, sentAt: true, sentOffline: true, sentNote: true, clientPoNumber: true },
         orderBy: { updatedAt: "desc" },
       }),
     ]);
@@ -145,7 +145,7 @@ export async function GET(req: Request) {
       waiting,
       canChoosePo: canApproveQuotation(ctx.role, ctx.isSystemAdmin),
       canCreateFromPo: canPerform(ctx.role, "projects", "approve"),
-      workOrders: priced(workOrders.map(({ siteVisits: visits, ...w }) => ({ ...w, stage: (w.projectId && stageOfProject.get(w.projectId)) || handoverStage({ workOrder: { status: w.status, siteVisits: visits } }) }))),
+      workOrders: priced(workOrders.map(({ siteVisits: visits, ...w }) => ({ ...w, visitNo: visits.find((v) => v.status !== "CANCELLED")?.visitNo ?? null, stage: (w.projectId && stageOfProject.get(w.projectId)) || handoverStage({ workOrder: { status: w.status, siteVisits: visits } }) }))),
       siteVisits: siteVisits.map((v) => ({ ...v, stage: v.workOrder.projectId && v.status === "COMPLETED" ? "Visit verified" : visitStage(v) })),
       drawings,
       clients: own ? [] : clients,

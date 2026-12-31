@@ -36,6 +36,8 @@ test("a job is never complete before its PO is submitted", () => {
   const visit = { status: "SCHEDULED", readyToStart: null, dateStatus: "PROPOSED", dateWith: "VISITOR" };
   const wo = (v?: { status?: string; readyToStart?: boolean }) => ({ workOrder: { status: "OPEN", siteVisits: v ? [{ ...visit, ...v }] : [] } });
   assert.equal(handoverStage({ poStatus: "AWAITING_PO" }), "Waiting for the client's PO");
+  assert.equal(handoverStage({ poStatus: "NONE", approvalStatus: "APPROVED" }), "Waiting for the client's PO");
+  assert.equal(handoverStage({ poStatus: "NONE", approvalStatus: "PENDING" }), "Quotation to be approved first");
   assert.equal(handoverStage({ poStatus: "RECEIVED", poNumber: null }), "PO not submitted yet");
   assert.equal(handoverStage({ poStatus: "TO_VERIFY", poNumber: "1" }), "PO submitted, waiting for the Manager");
   assert.equal(handoverStage({ poStatus: "RECEIVED", poNumber: "1" }), "PO received, work order next");

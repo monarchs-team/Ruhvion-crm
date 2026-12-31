@@ -1142,10 +1142,18 @@ export default function CrmPage() {
     (qt.clientStage === "SENT" || ["AWAITING_PO", "TO_VERIFY", "RECEIVED", "REVISED"].includes(qt.poStatus)) &&
     (!supplierCopy(qt) || ((hasClientPo(qt) || isPoReceived(qt)) && !(data.quotations || []).some((x: any) => (hasClientPo(x) || isPoReceived(x)) && isSupplierCopy(qt, [x]))));
 
+  /** The client's PO can only follow an approved quotation. */
+  const needsApprovalFirst = (qt: any) => qt.approvalStatus !== "APPROVED" && !hasClientPo(qt) && !isPoReceived(qt) && !notSelected(qt) && !supplierCopy(qt);
+
   /** What comes after the client's PO: the work order, or what it still waits for. */
   function workOrderStep(qt: any) {
     const note = (text: string) => <span className="whitespace-nowrap text-[11px] font-medium text-slate-500">{text}</span>;
     if (qt.poStatus === "TO_VERIFY") return canVerifyPo ? null : note("Waiting for the Manager to verify the PO");
+    if (needsApprovalFirst(qt)) {
+      return canVerifyPo ? (
+        <Button size="sm" disabled={busy} onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, `${qt.quoteNo} approved. Now submit the client's PO.`)}><Check className="h-3 w-3" /> Approve quotation</Button>
+      ) : note("Waiting for the Manager to approve the quotation");
+    }
     if (!isPoReceived(qt)) return null;
     if (qt.projects?.length) return note(`Project ${qt.projects[0].projectCode}`);
     if (qt.workOrders?.length) return note(`Work order ${qt.workOrders[0].iwoNo}`);
@@ -4676,10 +4684,11 @@ export default function CrmPage() {
                         <div className="flex items-center gap-1.5">
                           {workOrderStep(qt)}
                           {quotationFollowUp(qt)}
-                          {canEdit && (qt.poStatus !== "RECEIVED" || !qt.clientPoNumber) && !notSelected(qt) && (!supplierCopy(qt) || isPoReceived(qt)) && (
+                          {canEdit && (qt.poStatus !== "RECEIVED" || !qt.clientPoNumber) && !notSelected(qt) && (!supplierCopy(qt) || isPoReceived(qt)) && !needsApprovalFirst(qt) && (
                             <Button
                               size="sm"
                               onClick={() => {
+                                setFeedback(null);
                                 setPoModalQuote(qt);
                                 setPoForm({
                                   clientPoNumber: qt.clientPoNumber || "",
@@ -7896,8 +7905,9 @@ export default function CrmPage() {
             e.preventDefault();
             if (!poModalQuote) return;
             const saved = await patch({ entity: "po_receive", id: poModalQuote.id, ...poForm });
-            setPoModalQuote(null);
+            // When it wasn't saved, the form stays open and says why.
             if (!saved) return;
+            setPoModalQuote(null);
             const verified = saved.poStatus === "RECEIVED";
             setFeedback({ type: "success", text: verified ? `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} received and verified` : `Client PO ${saved.clientPoNumber} for ${poModalQuote.quoteNo} submitted. It now waits for the Manager to verify it.` });
             if (verified && canStartWorkOrder) openWorkOrder(poModalQuote.id);
@@ -7919,6 +7929,7 @@ export default function CrmPage() {
             )}
           </Field>
           <Field label="Remarks"><Textarea rows={2} value={poForm.poRemarks} onChange={(e) => setPoForm({ ...poForm, poRemarks: e.target.value })} placeholder="Optional notes on received PO" /></Field>
+          {feedback?.type === "error" && <p role="alert" className="rounded-lg bg-rose-50 p-2.5 text-sm font-medium text-rose-700">Not saved: {feedback.text}</p>}
           <FormDraft id={`client-po-${poModalQuote?.id}`} value={poForm} onChange={setPoForm} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPoModalQuote(null)}>Cancel</Button>
