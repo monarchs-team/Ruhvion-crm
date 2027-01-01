@@ -247,7 +247,7 @@ export default function CrmPage() {
   const [scopeInsp, setScopeInsp] = useState<any>(null);
   const [scopeForm, setScopeForm] = useState({ reportPdfName: "inspection-report.pdf", decision: "VERIFIED" as "VERIFIED" | "REWORK_REQUIRED", clientConfirmedScope: "", clientConfirmMethod: "Email", clientConfirmNotes: "" });
   const [reasonRequest, setReasonRequest] = useState<{ text: string; resolve: (reason: string | null) => void } | null>(null);
-  const [rejectModal, setRejectModal] = useState<{ entity: "estimation_reject" | "quotation_status" | "po_verify"; id: string; stage?: string; label: string; reason: string } | null>(null);
+  const [rejectModal, setRejectModal] = useState<{ entity: "estimation_reject" | "quotation_status" | "po_verify" | "inspection_update"; id: string; stage?: string; label: string; reason: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [cacheHydrated, setCacheHydrated] = useState(false);
   const [cachedReportInspId, setCachedReportInspId] = useState<string | null>(null);
@@ -279,7 +279,8 @@ export default function CrmPage() {
   // Runs after the cached tab is restored, so a link to a record wins over it.
   useHashView((view, id) => {
     if (view === "follow-ups") return setTab("activities");
-    if (view === "inspections") return setTab("inspections");
+    if (view === "leads" || view === "enquiries" || view === "inspections" || view === "bor" || view === "estimations") return setTab(view);
+    if (view === "reports") return setTab("report_creation");
     if (!id) return;
     if (view === "inspection") { setTab("inspections"); setViewInspectionId(id); }
     if (view === "estimation") { setTab("estimations"); setViewEstimationId(id); }
@@ -1057,12 +1058,13 @@ export default function CrmPage() {
   const needsApprovalFirst = (qt: any) => qt.approvalStatus !== "APPROVED" && !hasClientPo(qt) && !isPoReceived(qt) && !notSelected(qt) && !supplierCopy(qt);
 
   /** What comes after the client's PO: the work order, or what it still waits for. */
-  function workOrderStep(qt: any) {
+  function workOrderStep(qt: any, inPoPanel = false) {
     const note = (text: string) => <span className="whitespace-nowrap text-[11px] font-medium text-slate-500">{text}</span>;
     if (qt.poStatus === "TO_VERIFY") return canVerifyPo ? null : note("Waiting for the Manager to verify the PO");
     if (needsApprovalFirst(qt)) {
-      return canVerifyPo ? (
-        <Button size="sm" disabled={busy} onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, `${qt.quoteNo} approved. Now submit the client's PO.`)}><Check className="h-3 w-3" /> Approve quotation</Button>
+// A quotation is approved in its own panel.
+      return canVerifyPo ? inPoPanel && (
+        <Button size="sm" variant="secondary" onClick={() => { window.location.hash = `quotation/${qt.id}`; }}>Approve it in Quotations</Button>
       ) : note("Waiting for the Manager to approve the quotation");
     }
     if (!isPoReceived(qt)) return null;
@@ -1111,7 +1113,9 @@ export default function CrmPage() {
     return (
       <>
         {step !== "ENQUIRY" && (
-          <Button size="sm" disabled={busy} title={step === "FOLLOW_UP" ? "Add a log or close the follow-up" : "Start a follow-up"} onClick={() => followUp(on)}><Phone className="h-3 w-3" /> Follow-up</Button>
+          <Button size="sm" disabled={busy} title={step === "FOLLOW_UP" ? "Add a log or close the follow-up" : "Start a follow-up"} onClick={() => followUp(on)}>
+            <Phone className={step === "FOLLOW_UP" ? "h-3 w-3 text-amber-300" : "h-3 w-3"} /> {step === "FOLLOW_UP" ? "Log +" : "Follow-up"}
+          </Button>
         )}
         {step === "CHOOSE" && (
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => toEnquiry(true)}><ArrowRightCircle className="h-3 w-3" /> Direct Enquiry</Button>
@@ -1920,8 +1924,6 @@ export default function CrmPage() {
                               </div>
                               <div className="flex items-center gap-1.5">
                                 <Badge status={est.status} />
-                                {canApproveManager && (est.status === "SUBMITTED" || est.status === "REVISED" || est.status === "DRAFT") && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "MANAGER" }, "First approval given")}>Approve</Button>}
-                                {canApproveFinal && est.status === "MANAGER_APPROVED" && <Button size="sm" onClick={() => patch({ entity: "estimation_approve", id: est.id, stage: "GENERAL_MANAGER" }, "Final approval given")}>Final approve</Button>}
                               </div>
                             </div>
                           ))}
@@ -1939,7 +1941,6 @@ export default function CrmPage() {
                           <div className="flex items-center gap-1.5">
                             <Badge status={qt.approvalStatus} />
                             <Badge status={qt.clientStage} />
-                            {canApprove && qt.approvalStatus !== "APPROVED" && <Button size="sm" variant="secondary" onClick={() => patch({ entity: "quotation_status", id: qt.id, approvalStatus: "APPROVED" }, "Quotation approved")}>Approve</Button>}
                             {supplierCopy(qt) && <Badge label="Supplier copy, print only" />}
                             {canEdit && qt.approvalStatus === "APPROVED" && qt.clientStage === "OPEN" && !supplierCopy(qt) && <Button size="sm" variant="secondary" onClick={() => setEmailModalQuote(qt)}><Send className="h-3 w-3" /> Send</Button>}
                           </div>
@@ -2995,6 +2996,9 @@ export default function CrmPage() {
                         <DocumentButtons type="site-report" id={i.id} number={i.enquiry?.inquiryNo || ""} label="Print report" />
                         {i.externalReportName && (
                           <Button size="sm" variant="secondary" onClick={() => openDocPreview(i.externalReportName, "External Report", undefined, i.externalReportUrl)}><FileText className="h-3.5 w-3.5" /> Preview Report</Button>
+                        )}
+                        {canApprove && i.externalReportName && ["COMPLETED", "REPORT_CREATED", "VERIFIED"].includes(i.status) && (
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRejectModal({ entity: "inspection_update", id: i.id, label: `the report of ${i.enquiry?.inquiryNo || i.inspectorName}`, reason: "" })}>Send back</Button>
                         )}
                         {canApprove && i.externalReportName && i.status !== "REPORT_VERIFIED" && (
                           <Button
@@ -4598,7 +4602,7 @@ export default function CrmPage() {
                       <td className="py-2.5 pr-3 max-w-[200px] truncate text-slate-600">{[qt.sentOffline && `Off sent: ${qt.sentNote}`, qt.poRemarks].filter(Boolean).join(". ") || "—"}</td>
                       <td className="py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
-                          {workOrderStep(qt)}
+                          {workOrderStep(qt, true)}
                           {quotationFollowUp(qt)}
                           {canEdit && (qt.poStatus !== "RECEIVED" || !qt.clientPoNumber) && !notSelected(qt) && (!supplierCopy(qt) || isPoReceived(qt)) && !needsApprovalFirst(qt) && (
                             <Button
@@ -7784,6 +7788,8 @@ export default function CrmPage() {
             } else if (rejectModal.entity === "po_verify") {
               const qt = data.quotations.find((x: any) => x.id === rejectModal.id);
               if (qt) await patch({ ...poDecision(qt, "SEND_BACK"), comments: rejectModal.reason }, "Client PO sent back");
+            } else if (rejectModal.entity === "inspection_update") {
+              await patch({ entity: "inspection_update", id: rejectModal.id, status: "REWORK_REQUIRED", notes: rejectModal.reason }, "Report sent back to the inspector");
             } else {
               await patch({ entity: "quotation_status", id: rejectModal.id, approvalStatus: "REJECTED", comments: rejectModal.reason }, "Quotation returned to BA");
             }
